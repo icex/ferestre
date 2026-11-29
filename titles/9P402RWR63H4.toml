@@ -1,0 +1,38 @@
+# RuneScape: Dragonwilds -- Microsoft Store / Game Pass
+#
+# An Unreal Engine 5.6 WinGDK title. The package's RSDragonwilds.exe is only a
+# bootstrap that starts the real game and, under Wine, exits 41 without
+# starting anything. Launching the shipping executable directly, as the other
+# Unreal WinGDK recipes do, starts the game.
+
+schema = 1
+
+[title]
+product-id       = "9P402RWR63H4"
+name             = "RuneScape: Dragonwilds"
+slug             = "runescape-dragonwilds"
+publisher        = "Jagex Limited"
+package-identity = "JagexLimited.Dominion"
+title-id         = "7e206507"
+install-size-gb  = 41.0
+
+[launch]
+executable = 'RSDragonwilds\Binaries\WinGDK\RSDragonwilds-WinGDK-Shipping.exe'
+
+[runtime]
+requires = [
+    "loader.memfd-main-image",
+    "xgameruntime.user",
+]
+wants = ["appmodel.package-identity"]
+
+[status]
+state         = "playable"
+summary       = "Plays; more than an hour of play confirmed by the player."
+last-verified = 2026-11-29
+verified-with = "Xbox PC package 100.202.0.0, launched from Raesir through Ferestre 0.1.28."
+
+[[issues]]
+symptom = "The game exits at once with status 41 and no window"
+cause   = "RSDragonwilds.exe at the package root is a bootstrap that does not start the game under Wine."
+fix     = "Launch RSDragonwilds\\Binaries\\WinGDK\\RSDragonwilds-WinGDK-Shipping.exe, as this recipe does. A launcher-generated recipe in ~/.config/ferestre/titles names the bootstrap; delete it so this one is used."
