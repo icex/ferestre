@@ -35,4 +35,4 @@ verified-with = "Xbox PC package 100.202.0.0, launched from Raesir through Feres
 [[issues]]
 symptom = "The game exits at once with status 41 and no window"
 cause   = "RSDragonwilds.exe at the package root is a bootstrap that does not start the game under Wine."
-fix     = "Launch RSDragonwilds\\Binaries\\WinGDK\\RSDragonwilds-WinGDK-Shipping.exe, as this recipe does. A launcher-generated recipe in ~/.config/ferestre/titles names the bootstrap; delete it so this one is used."
+fix     = "Launch RSDragonwilds\\Binaries\\WinGDK\\RSDragonwilds-WinGDK-Shipping.exe, as this recipe does. Keep any launcher-generated recipe so Ferestre can still find its existing prefix."
