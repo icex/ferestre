@@ -304,6 +304,85 @@ static void test_xpackage(void)
 
 /* ---- XUser -------------------------------------------------------------- */
 
+static void __stdcall device_association_changed( void *context, const XUserDeviceAssociationChange *change )
+{
+    InterlockedIncrement( context );
+}
+
+static void test_device_association( HMODULE mod )
+{
+    IXUserDeviceImpl *device = NULL;
+    IXThreadingImpl *queue_api = NULL;
+    XTaskQueueHandle queue = NULL;
+    XTaskQueueRegistrationToken first = {0}, second = {0}, invalid = {0};
+    LONG calls = 0;
+    HRESULT hr, second_hr;
+
+    hr = g_query( &CLSID_XUserDeviceImpl, &IID_IXUserDeviceImpl, (void **)&device );
+    CHECK( hr == S_OK && device, "QueryApiImpl exposes IXUserDeviceImpl (0x%08lx)", hr );
+    if (!device) return;
+
+    hr = IXUserDeviceImpl_XUserRegisterForDeviceAssociationChanged( device, NULL, &calls,
+                                                                   device_association_changed, &first );
+    CHECK( hr == S_OK && first.token, "optional default queue registers a device event (0x%08lx)", hr );
+    hr = g_query( &CLSID_XThreadingImpl, &IID_IXThreadingImpl, (void **)&queue_api );
+    if (SUCCEEDED(hr))
+        hr = IXThreadingImpl_XTaskQueueCreate( queue_api, XTaskQueueDispatchMode_Manual,
+                                              XTaskQueueDispatchMode_Manual, &queue );
+    CHECK( hr == S_OK && queue, "create a manual queue for explicit registration (0x%08lx)", hr );
+    second_hr = IXUserDeviceImpl_XUserRegisterForDeviceAssociationChanged( device, queue, &calls,
+                                                                          device_association_changed, &second );
+    CHECK( second_hr == S_OK && second.token && first.token != second.token,
+           "multiple registrations have different tokens (0x%08lx)", second_hr );
+    CHECK( IXUserDeviceImpl_XUserRegisterForDeviceAssociationChanged( device, NULL, NULL, NULL, &invalid ) == E_INVALIDARG,
+           "device registration requires a callback" );
+    CHECK( IXUserDeviceImpl_XUserRegisterForDeviceAssociationChanged( device, NULL, &calls,
+                                                                      device_association_changed, NULL ) == E_INVALIDARG,
+           "device registration requires an output token" );
+    CHECK( !IXUserDeviceImpl_XUserUnregisterForDeviceAssociationChanged( device, invalid, FALSE ),
+           "unknown device token cannot be unregistered" );
+    if (first.token)
+    {
+        CHECK( IXUserDeviceImpl_XUserUnregisterForDeviceAssociationChanged( device, first, FALSE ),
+               "nonwaiting unregistration removes the first callback" );
+        CHECK( !IXUserDeviceImpl_XUserUnregisterForDeviceAssociationChanged( device, first, TRUE ),
+               "a removed token cannot be unregistered again" );
+    }
+    if (SUCCEEDED(second_hr))
+        CHECK( IXUserDeviceImpl_XUserUnregisterForDeviceAssociationChanged( device, second, TRUE ),
+               "waiting unregistration removes the remaining callback" );
+    if (queue) IXThreadingImpl_XTaskQueueCloseHandle( queue_api, queue );
+    if (queue_api) IXThreadingImpl_Release( queue_api );
+
+    if (mod)
+    {
+        HRESULT (WINAPI *init)( UINT64, UINT64 ) = (void *)GetProcAddress( mod, "InitializeApiImpl" );
+        void (WINAPI *uninit)( void ) = (void *)GetProcAddress( mod, "UninitializeApiImpl" );
+        XTaskQueueRegistrationToken old = {0}, fresh = {0};
+
+        CHECK( !!uninit, "runtime exports UninitializeApiImpl" );
+        hr = IXUserDeviceImpl_XUserRegisterForDeviceAssociationChanged( device, NULL, &calls,
+                                                                       device_association_changed, &old );
+        CHECK( hr == S_OK && old.token, "register a callback before shutdown (0x%08lx)", hr );
+        if (uninit && SUCCEEDED(hr))
+        {
+            uninit();
+            init( 10002, 7822 );
+            CHECK( !IXUserDeviceImpl_XUserUnregisterForDeviceAssociationChanged( device, old, TRUE ),
+                   "runtime shutdown invalidates active registrations" );
+            hr = IXUserDeviceImpl_XUserRegisterForDeviceAssociationChanged( device, NULL, &calls,
+                                                                           device_association_changed, &fresh );
+            CHECK( hr == S_OK && fresh.token && fresh.token != old.token,
+                   "reinitialization does not recycle an old token (0x%08lx)", hr );
+            if (SUCCEEDED(hr))
+                CHECK( IXUserDeviceImpl_XUserUnregisterForDeviceAssociationChanged( device, fresh, TRUE ),
+                       "can unregister after runtime reinitialization" );
+        }
+    }
+    CHECK( calls == 0, "no association event is fabricated on registration or unregistration" );
+    IXUserDeviceImpl_Release( device );
+}
+
 static void test_xuser(void)
 {
     XAsyncBlock async = { 0 };
@@ -2772,6 +2851,13 @@ int main(int argc, char **argv)
     query = (void *)GetProcAddress( mod, "QueryApiImpl" );
     if (!init || !query) { printf( "Bail out! missing exports\n" ); return 100; }
     g_query = query;
+    if (argc > 1 && !strcmp( argv[1], "--device-association" ))
+    {
+        init( 10002, 7822 );
+        test_device_association( mod );
+        printf( "%s: %d checks, %d failed\n", g_failed ? "FAILED" : "PASSED", g_run, g_failed );
+        return g_failed;
+    }
     /* a test's helper process starts from a clean slate and says nothing */
     if (argc < 2 || (strcmp( argv[1], "--identity-race" ) && strcmp( argv[1], "--read-owner" ) &&
                      strcmp( argv[1], "--pfx-recovery-child" ) && strcmp( argv[1], "--exit-after-async-save" )))
@@ -2836,6 +2922,7 @@ int main(int argc, char **argv)
     }
     test_xpackage();
     test_xuser();
+    test_device_association( NULL );
     test_xstore();
     test_store_product_lifetime();
     test_xgameui();
