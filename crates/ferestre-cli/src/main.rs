@@ -1951,6 +1951,7 @@ fn launch_prepared_with(
         &recipe.launch.executable,
     )?;
     let cpus = dense_cpu_layout(&mut plan);
+    let sync_note = keep_off_fsync(&mut plan);
     if !local && runtime.provides("xgameruntime.playfab-file-saves") {
         if let Some(identity) = install::package_identity(&game_dir) {
             let backups = paths
@@ -2027,7 +2028,7 @@ fn launch_prepared_with(
             command.pre_exec(move || ferestre_core::cpu_topology::restrict_to(&cpus));
         }
     }
-    run_teed(command, &log, &forwarding)
+    run_teed(command, &log, &forwarding, sync_note.as_slice())
 }
 
 /// On a machine whose CPUs are numbered with gaps, a mapping Wine can use
@@ -2050,6 +2051,34 @@ fn dense_cpu_layout(plan: &mut launch::Plan) -> Option<Vec<usize>> {
             None
         }
     }
+}
+
+/// On a machine where the runtime cannot use ntsync, turn fsync off so Proton
+/// uses esync; see [`ferestre_core::sync`]. A key's current value is the
+/// plan's, else the inherited one unless the plan strips it.
+fn keep_off_fsync(plan: &mut launch::Plan) -> Option<String> {
+    use ferestre_core::sync;
+    let note = {
+        let current = |key: &str| {
+            plan.env_set.get(key).cloned().or_else(|| {
+                if plan.is_unset(key) {
+                    None
+                } else {
+                    std::env::var(key).ok()
+                }
+            })
+        };
+        sync::avoid_fsync(
+            &current,
+            sync::ntsync_device_opens(Path::new(sync::NTSYNC_DEVICE)),
+        )
+    };
+    if let Some(note) = &note {
+        eprintln!("{note}");
+        plan.env_unset.retain(|k| k != sync::NO_FSYNC);
+        plan.env_set.insert(sync::NO_FSYNC.into(), "1".into());
+    }
+    note
 }
 
 /// The runtime a launch uses, whether or not it can run the title.
@@ -4078,11 +4107,18 @@ fn run_inherited(mut command: Command) -> Result<u8> {
 }
 
 /// Run a child, copying its output to our terminal and to a log file at once.
+/// `notes` are what the launcher decided for this launch, written to the log
+/// under its header.
 ///
 /// `launch-gdk.sh` does this with `exec > >(tee -a "$LOG")`, and the log is not
 /// decoration: `[[issues]].log-match` in a recipe exists to recognise a failure
 /// in it rather than re-diagnose one.
-fn run_teed(mut command: Command, log: &Path, forwarding: &Forwarding) -> Result<ExitCode> {
+fn run_teed(
+    mut command: Command,
+    log: &Path,
+    forwarding: &Forwarding,
+    notes: &[String],
+) -> Result<ExitCode> {
     if let Some(parent) = log.parent() {
         std::fs::create_dir_all(parent).ok();
     }
@@ -4095,6 +4131,9 @@ fn run_teed(mut command: Command, log: &Path, forwarding: &Forwarding) -> Result
     {
         let mut f = file.lock().expect("log mutex");
         let _ = writeln!(f, "=== launch (unix {}) ===", unix_seconds());
+        for note in notes {
+            let _ = writeln!(f, "{note}");
+        }
     }
 
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -8915,7 +8954,7 @@ summary = "Added by hand"
             installed: false,
         };
         let started = std::time::Instant::now();
-        let status = run_teed(title, &log, &forwarding).unwrap();
+        let status = run_teed(title, &log, &forwarding, &[":: a launch note".into()]).unwrap();
         let elapsed = started.elapsed();
         let pid = std::fs::read_to_string(&holder)
             .ok()
@@ -8930,6 +8969,7 @@ summary = "Added by hand"
         assert!(elapsed < std::time::Duration::from_secs(6), "{elapsed:?}");
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("title output\n"), "{text}");
+        assert!(text.contains(") ===\n:: a launch note\n"), "{text}");
         assert!(text.contains("=== exited rc=0 ==="), "{text}");
     }
 

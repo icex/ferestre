@@ -93,7 +93,7 @@ the selected runtime.
 | Force the NVIDIA API | `PROTON_FORCE_NVAPI` | Requests NVAPI for a title Proton would normally start without it. |
 | Hide NVIDIA cards | `PROTON_HIDE_NVIDIA_GPU` | Reports an NVIDIA GPU to the game as an AMD one. |
 | No ntsync | `PROTON_NO_NTSYNC` | Disables Wine's kernel ntsync path. |
-| No fsync | `PROTON_NO_FSYNC` | Disables futex-based synchronization. |
+| No fsync | `PROTON_NO_FSYNC` | Disables futex-based synchronization. When the kernel offers no usable ntsync, Ferestre sets it for every launch, because fsync stops .NET games such as Stardew Valley; setting it to `0` keeps fsync. |
 | No esync | `PROTON_NO_ESYNC` | Disables eventfd-based synchronization. |
 | WineD3D | `PROTON_USE_WINED3D` | Uses OpenGL-based WineD3D for Direct3D 8–11 in place of DXVK. |
 | DXVK for Direct3D 8 | `PROTON_DXVK_D3D8` | Uses DXVK for Direct3D 8 titles. |
