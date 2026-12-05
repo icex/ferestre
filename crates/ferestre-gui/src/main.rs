@@ -3625,12 +3625,13 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
     // A shortcut needs something that will launch. A recipe is one; a title on
     // disk is another, because `run` writes a recipe from the package manifest
     // on its way past.
-    // Steam starts a game it installed: its runtime is Steam's choice, and it
-    // is in Steam's library already.
-    let steam_game = ui.model.borrow().recipes.iter().any(|r| {
-        r.title.product_id.eq_ignore_ascii_case(&row.product_id) && r.launch.steam_app_id.is_some()
-    });
-    if (row.has_recipe || row.installed) && row.action != Action::Content {
+    // Games started by Steam are already in its library and use its launch settings.
+    let steam_game = ui
+        .model
+        .borrow()
+        .recipe_for(&row.product_id)
+        .is_some_and(|r| r.launch.steam_app_id.is_some());
+    if !steam_game && (row.has_recipe || row.installed) && row.action != Action::Content {
         for (icon, label, run) in [
             (
                 "list-add-symbolic",
@@ -3643,9 +3644,6 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
                 open_editor,
             ),
         ] {
-            if steam_game && label != "Edit launch settings" {
-                continue;
-            }
             let (ui, product_id, name) = (ui.clone(), row.product_id.clone(), row.name.clone());
             item(icon, label, Box::new(move || run(&ui, &product_id, &name)));
         }
@@ -5909,6 +5907,9 @@ fn open_editor_on(ui: &Ui, product_id: &str, name: &str, tab: Option<&'static st
                 .and_then(|(paths, dir)| editor::relative_install_dir(paths.games_dir(), &dir));
             blank
         });
+        if recipe.launch.steam_app_id.is_some() {
+            return;
+        }
         // Fill the executable in from the package's own manifest rather than
         // asking someone to find an .exe in a tree of thousands. Only when the
         // field is empty: a recipe that names something else names it because
@@ -5920,13 +5921,13 @@ fn open_editor_on(ui: &Ui, product_id: &str, name: &str, tab: Option<&'static st
             }
         }
         let runtimes = editor::Runtimes {
-            choices: recipe.launch.steam_app_id.is_none().then(|| {
+            choices: Some(
                 model
                     .runtimes_for(product_id)
                     .iter()
                     .map(|r| (r.path.clone(), r.label()))
-                    .collect()
-            }),
+                    .collect(),
+            ),
             chosen: model
                 .paths
                 .as_ref()

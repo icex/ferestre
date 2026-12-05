@@ -555,8 +555,7 @@ fn steam_started_shortcut(
     recipe.launch.steam_app_id = Some(candidate.app_id);
     recipe.status.summary = SCRIPT_SUMMARY.into();
     candidate.warnings.push(format!(
-        "{}: Steam starts {executable} as it is; for neural rendering, set the Windows program \
-         it runs and its Wine prefix in Edit launch settings",
+        "{}: Steam starts {executable} with the launch options set in Steam",
         candidate.name
     ));
     Some(recipe)
@@ -938,7 +937,7 @@ mod tests {
         assert!(offline
             .warnings
             .iter()
-            .any(|w| w.contains("Edit launch settings")));
+            .any(|w| w.contains("launch options set in Steam")));
         Recipe::parse(&r.to_toml().unwrap()).unwrap();
     }
 
