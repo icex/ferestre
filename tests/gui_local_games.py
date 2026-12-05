@@ -15,6 +15,7 @@ from gui_updater import write
 from controller_driver import start_window_manager
 
 TITLE = 'Local Test Game'
+STEAM_TITLE = 'Steam Test Game'
 
 
 def png():
@@ -67,6 +68,21 @@ executable = "Game.exe"
 state = "untested"
 summary = "Added by hand"
 ''')
+        write(h / 'config/ferestre/titles/LOCAL-STEAM-123.toml', f'''schema = 1
+[title]
+product-id = "LOCAL-STEAM-123"
+name = "{STEAM_TITLE}"
+slug = "local-steam-123"
+kind = "local"
+[install]
+dir = "{game}"
+[launch]
+executable = "Game.exe"
+steam-app-id = 123
+[status]
+state = "untested"
+summary = "Started through Steam"
+''')
         art = png()
         (h / 'state/ferestre/local-art/LOCAL-TEST').mkdir(parents=True)
         (h / 'state/ferestre/local-art/LOCAL-TEST/portrait.png').write_bytes(art)
@@ -85,9 +101,14 @@ summary = "Added by hand"
             wait(lambda _: s.row_button(frame, TITLE, 'Play'), 'the local game offers Play')
             wait(lambda _: any('Ricochet' in t for t in s.texts(frame)), 'the anti-cheat file is named on the row')
             offers = s.row_menu_offers(app, frame, TITLE)
+            s.check('Edit launch settings' in offers, 'a game added by hand can be edited', frame)
             s.check('Remove from library' in offers, f'the menu offers Remove from library ({offers!r})', frame)
             for absent in ('Move location', 'Delete'):
                 s.check(absent not in offers, f'a local game has no {absent} ({offers!r})', frame)
+
+            wait(lambda _: s.row_button(frame, STEAM_TITLE, 'Play'), 'the Steam game offers Play')
+            offers = s.row_menu_offers(app, frame, STEAM_TITLE)
+            s.check('Edit launch settings' not in offers, 'Steam manages its own launch settings', frame)
 
             s.click_named(frame, 'Library actions')
             wait(lambda root: s.find_all(root, role='button', name='Add game…'), 'the add menu offers Add game…')
