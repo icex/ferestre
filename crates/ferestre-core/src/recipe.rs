@@ -110,6 +110,9 @@ pub struct Install {
 pub struct Launch {
     /// The executable inside the package, as the client expects it.
     pub executable: String,
+    /// Images started by a bootstrapper that keep the launch alive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_for: Vec<String>,
     /// Extra environment the title needs, beyond what every title gets.
     #[serde(
         default,
@@ -368,6 +371,15 @@ impl Recipe {
                         location_variable(&recipe.title.slug, suffix)
                     );
                 }
+            }
+        }
+        for name in &recipe.launch.wait_for {
+            let valid = name.len() > 4
+                && name.to_ascii_lowercase().ends_with(".exe")
+                && !name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+                && !name.chars().any(char::is_control);
+            if !valid {
+                anyhow::bail!("[launch].wait-for must name executables without directory paths");
             }
         }
         recipe.check_kind()?;
@@ -633,6 +645,7 @@ impl Recipe {
             install: Install::default(),
             launch: Launch {
                 executable: String::new(),
+                wait_for: Vec::new(),
                 env: Default::default(),
                 args: Vec::new(),
                 wrapper: Vec::new(),

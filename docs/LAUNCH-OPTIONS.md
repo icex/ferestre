@@ -32,6 +32,7 @@ format and other recipe fields, see [Recipes](RECIPES.md) and the
 | Native Wayland | `FERESTRE_NATIVE_WAYLAND` | Uses Wine's native Wayland driver and allows automatic HDR on that path. Use it for titles that work with native Wayland. |
 | Gamescope | `FERESTRE_GAMESCOPE` | **Automatic** leaves Ferestre's selection in place. **Use Gamescope** (`1`) requests the compositor and **Never use Gamescope** (`0`) disables it. Gamescope integration is experimental. |
 | Automatic HDR | `PROTON_ENABLE_HDR` | Allows HDR when supported by the monitor and display path. Turn it off to set `0` for the game. |
+| Force Direct3D 9 windowed mode | `DXVK_FORCE_WINDOWED` | Makes DXVK present Direct3D 9 games in a window to avoid changing the display mode. |
 | Performance profile while playing | `FERESTRE_PERFORMANCE` | Allows Ferestre to use the CachyOS performance profile or GameMode while the game runs. Turn it off to set `0`. |
 | Desktop integration | `FERESTRE_DESKTOP_INTEGRATION` | Lets Ferestre choose the display path, HDR and performance profile automatically. Turn it off (`0`) to use the older launch path. |
 

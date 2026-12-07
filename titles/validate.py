@@ -256,8 +256,13 @@ def check_recipe(path, known):
 
     launch = data["launch"]
     fields(err, "[launch]", launch, required={"executable": str},
-           optional={"env": dict, "environment": dict})
+           optional={"env": dict, "environment": dict, "wait-for": list})
     check_windows_path(err, "[launch].executable", launch.get("executable", ""), must_be_exe=True)
+    wait_for = launch.get("wait-for", [])
+    if isinstance(wait_for, list):
+        for image in wait_for:
+            if not isinstance(image, str) or not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.exe', image, re.I):
+                err("[launch].wait-for: expected executable filenames without directory paths")
     if "env" in launch and "environment" in launch:
         err("[launch]: use env or environment, not both")
     for key, value in launch.get("env", launch.get("environment", {})).items():

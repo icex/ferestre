@@ -1972,7 +1972,7 @@ fn launch_prepared_with(
     forwarding.set_session(Some(Arc::new(PrefixSession::for_runtime(
         &runtime.path,
         &prefix,
-        &recipe.launch.executable,
+        &recipe.launch,
     ))));
     // Before the service is looked for: a launch finishing now must not stop a
     // service this one is about to reuse.
@@ -4260,12 +4260,14 @@ struct PrefixSession {
     wineserver: PathBuf,
     wine_prefix: PathBuf,
     executable: String,
+    wait_for: Vec<String>,
     grace: std::time::Duration,
     running: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl PrefixSession {
-    fn for_runtime(runtime: &Path, prefix: &Path, executable: &str) -> Self {
+    fn for_runtime(runtime: &Path, prefix: &Path, launch: &ferestre_core::recipe::Launch) -> Self {
+        let executable = &launch.executable;
         let wine_prefix = prefix.join("pfx");
         let probe = wine_prefix.clone();
         PrefixSession {
@@ -4276,6 +4278,7 @@ impl PrefixSession {
                 .next()
                 .unwrap_or(executable)
                 .to_string(),
+            wait_for: launch.wait_for.clone(),
             wine_prefix,
             grace: SESSION_WAIT,
             running: Box::new(move || wineserver_running(&probe) == Some(true)),
@@ -4292,16 +4295,29 @@ impl PrefixSession {
         command
     }
 
+    /// The named game or launcher can outlive the process we started.
+    fn followed_image(&self) -> Option<&str> {
+        if self.wait_for.is_empty() {
+            return None;
+        }
+        let images = running::running_in(&self.wine_prefix);
+        self.wait_for
+            .iter()
+            .find(|name| images.iter().any(|image| image.eq_ignore_ascii_case(name)))
+            .map(String::as_str)
+    }
+
     /// Ask the title's windows to close. `taskkill` without `/F` posts
     /// WM_CLOSE, which is what the close button does: a game saves or asks.
     /// Not waited for here, so the grace period and a second signal both run
     /// from the moment of the first.
     fn request_close(&self) -> Option<std::process::Child> {
-        if self.executable.is_empty() {
+        let image = self.followed_image().unwrap_or(&self.executable);
+        if image.is_empty() {
             return None;
         }
         let mut close = self.command(&self.wine);
-        close.args(["taskkill", "/IM", &self.executable]);
+        close.args(["taskkill", "/IM", image]);
         close.spawn().ok()
     }
 
@@ -4541,7 +4557,7 @@ impl Forwarding {
     /// `limit` for the rest of the Wine session to end by itself. A signal
     /// meanwhile starts a stop, and a second one cuts it short.
     fn finish(&self, limit: std::time::Duration) {
-        let deadline = std::time::Instant::now() + limit;
+        let mut deadline = std::time::Instant::now() + limit;
         let mut state = self.shared.lock();
         loop {
             // A stop under way is waited for whatever `limit` says: it is
@@ -4569,10 +4585,18 @@ impl Forwarding {
                 return;
             };
             let now = std::time::Instant::now();
-            if now >= deadline || !(session.running)() {
-                return;
-            }
-            let wait = (deadline - now).min(std::time::Duration::from_millis(200));
+            let poll = std::time::Duration::from_millis(200);
+            let wait = if session.followed_image().is_some() {
+                // Start the bounded Wine teardown wait after the last known
+                // game process, rather than after the bootstrapper exits.
+                deadline = now + limit;
+                std::time::Duration::from_secs(1)
+            } else {
+                if now >= deadline || !(session.running)() {
+                    return;
+                }
+                (deadline - now).min(poll)
+            };
             state = self
                 .shared
                 .changed
@@ -9005,6 +9029,7 @@ summary = "Added by hand"
                 wineserver: self.scratch.root.join("wineserver"),
                 wine_prefix: self.scratch.root.join("prefix/pfx"),
                 executable: "Game.exe".into(),
+                wait_for: Vec::new(),
                 grace,
                 running: Box::new(move || running.load(std::sync::atomic::Ordering::SeqCst)),
             })
@@ -9022,6 +9047,38 @@ summary = "Added by hand"
             forwarding.set_session(Some(self.session(grace)));
             forwarding
         }
+    }
+
+    #[test]
+    fn a_bootstrapped_game_keeps_the_launch_open_and_receives_stop() {
+        use std::os::unix::process::CommandExt;
+
+        let wine = FakeWine::new("follow-after-bootstrapper");
+        let duration = std::time::Duration::from_secs;
+        let mut session = wine.session(duration(1));
+        Arc::get_mut(&mut session).unwrap().wait_for = vec!["Child.exe".into()];
+        let mut child = Command::new("sleep")
+            .arg0(r"Z:\game\child.exe")
+            .arg("1")
+            .env("WINEPREFIX", &session.wine_prefix)
+            .spawn()
+            .unwrap();
+
+        let forwarding = wine.detached(duration(1));
+        session.request_close().unwrap().wait().unwrap();
+        assert!(wine.calls().contains("wine taskkill /IM Child.exe"));
+        forwarding.set_session(Some(session));
+        forwarding.finish(std::time::Duration::ZERO);
+
+        let child_exited = child.try_wait().unwrap().is_some();
+        if !child_exited {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(
+            child_exited,
+            "the bootstrapper exit must not end the launch"
+        );
     }
 
     /// Wine starts a game in a session of its own, so a stopped launch left

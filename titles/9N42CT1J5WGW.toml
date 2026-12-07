@@ -1,0 +1,26 @@
+schema = 1
+
+[title]
+product-id = "9N42CT1J5WGW"
+name = "Fallout"
+slug = "fallout"
+publisher = "Bethesda Softworks"
+package-identity = "BethesdaSoftworks.Fallout1"
+
+[launch]
+# The Store launcher selects the localized copy of Fallout.
+executable = 'Launcher.exe'
+wait-for = ["falloutwHR.exe", "FalloutLauncher.exe"]
+# Fallout defaults to 1024x768 exclusive fullscreen. Wine rejects the mode
+# on displays that do not offer it, so let DXVK present without switching modes.
+env = { DXVK_FORCE_WINDOWED = "1" }
+
+[runtime]
+requires = ["loader.memfd-main-image"]
+wants = []
+
+[status]
+state = "playable"
+summary = "Starts a new game with DXVK windowed presentation, avoiding the fullscreen mode switch."
+last-verified = 2026-12-07
+verified-with = "Store package 1.3.0.0, runtime 11.0.20261202.1, XWayland in headless Gamescope"

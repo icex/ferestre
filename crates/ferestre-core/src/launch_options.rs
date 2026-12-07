@@ -138,6 +138,12 @@ pub const OPTIONS: &[LaunchOption] = &[
         kind: SWITCH_OFF,
         capability: None,
     },
+    flag(
+        Section::Display,
+        "DXVK_FORCE_WINDOWED",
+        "Force Direct3D 9 windowed mode",
+        "Make DXVK present Direct3D 9 games in a window to avoid changing the display mode.",
+    ),
     LaunchOption {
         key: "FERESTRE_PERFORMANCE",
         section: Section::Display,
