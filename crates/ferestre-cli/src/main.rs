@@ -1614,6 +1614,32 @@ fn prepare_launch(
         )
     })?;
 
+    let mut recipe = std::borrow::Cow::Borrowed(recipe);
+    if !recipe.launch.localized_executables.is_empty() {
+        let locale = ["FERESTRE_LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|name| paths.var(name))
+            .unwrap_or_default();
+        let language = locale
+            .split(['_', '-', '.', '@'])
+            .next()
+            .unwrap_or_default();
+        if let Some(executable) = recipe
+            .launch
+            .localized_executables
+            .get(&language.to_ascii_lowercase())
+        {
+            if paths
+                .install_dir(&recipe)?
+                .join(executable.replace('\\', "/"))
+                .is_file()
+            {
+                recipe.to_mut().launch.executable = executable.clone();
+            }
+        }
+    }
+    let recipe = recipe.as_ref();
+
     // A local game is not a Store package: no account, service, related
     // content or client takes part in its launch, and its launch options are
     // the person's own, so nothing is inferred for it.
@@ -1940,7 +1966,13 @@ fn launch_prepared_with(
     if let Some(registry) = registry.as_ref().filter(|_| !local) {
         register_winrt_classes(&prefix, registry, &runtime);
     }
-    run_setup(&recipe, "every-launch", &dirs.scripts_dir, &game_dir)?;
+    run_setup(
+        &recipe,
+        "every-launch",
+        &dirs.scripts_dir,
+        &game_dir,
+        Some(&prefix),
+    )?;
     // After the game's own setup, before anything starts: re-check the
     // anti-cheat gate and the install, and only then add the launch env.
     neural_before_launch(
@@ -1972,7 +2004,7 @@ fn launch_prepared_with(
     forwarding.set_session(Some(Arc::new(PrefixSession::for_runtime(
         &runtime.path,
         &prefix,
-        &recipe.launch,
+        &recipe.launch.executable,
     ))));
     // Before the service is looked for: a launch finishing now must not stop a
     // service this one is about to reuse.
@@ -2375,7 +2407,8 @@ fn install_package(
         let scripts = paths
             .scripts_dir()
             .ok_or_else(|| anyhow!("cannot find the scripts directory; set XODUS_REPO_DIR"));
-        if let Err(error) = scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest)) {
+        if let Err(error) = scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest, None))
+        {
             print_error(&error);
             eprintln!(
                 "   {} is installed and recorded, but its setup did not finish; \
@@ -4260,14 +4293,12 @@ struct PrefixSession {
     wineserver: PathBuf,
     wine_prefix: PathBuf,
     executable: String,
-    wait_for: Vec<String>,
     grace: std::time::Duration,
     running: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl PrefixSession {
-    fn for_runtime(runtime: &Path, prefix: &Path, launch: &ferestre_core::recipe::Launch) -> Self {
-        let executable = &launch.executable;
+    fn for_runtime(runtime: &Path, prefix: &Path, executable: &str) -> Self {
         let wine_prefix = prefix.join("pfx");
         let probe = wine_prefix.clone();
         PrefixSession {
@@ -4278,7 +4309,6 @@ impl PrefixSession {
                 .next()
                 .unwrap_or(executable)
                 .to_string(),
-            wait_for: launch.wait_for.clone(),
             wine_prefix,
             grace: SESSION_WAIT,
             running: Box::new(move || wineserver_running(&probe) == Some(true)),
@@ -4295,29 +4325,16 @@ impl PrefixSession {
         command
     }
 
-    /// The named game or launcher can outlive the process we started.
-    fn followed_image(&self) -> Option<&str> {
-        if self.wait_for.is_empty() {
-            return None;
-        }
-        let images = running::running_in(&self.wine_prefix);
-        self.wait_for
-            .iter()
-            .find(|name| images.iter().any(|image| image.eq_ignore_ascii_case(name)))
-            .map(String::as_str)
-    }
-
     /// Ask the title's windows to close. `taskkill` without `/F` posts
     /// WM_CLOSE, which is what the close button does: a game saves or asks.
     /// Not waited for here, so the grace period and a second signal both run
     /// from the moment of the first.
     fn request_close(&self) -> Option<std::process::Child> {
-        let image = self.followed_image().unwrap_or(&self.executable);
-        if image.is_empty() {
+        if self.executable.is_empty() {
             return None;
         }
         let mut close = self.command(&self.wine);
-        close.args(["taskkill", "/IM", image]);
+        close.args(["taskkill", "/IM", &self.executable]);
         close.spawn().ok()
     }
 
@@ -4557,7 +4574,7 @@ impl Forwarding {
     /// `limit` for the rest of the Wine session to end by itself. A signal
     /// meanwhile starts a stop, and a second one cuts it short.
     fn finish(&self, limit: std::time::Duration) {
-        let mut deadline = std::time::Instant::now() + limit;
+        let deadline = std::time::Instant::now() + limit;
         let mut state = self.shared.lock();
         loop {
             // A stop under way is waited for whatever `limit` says: it is
@@ -4585,18 +4602,10 @@ impl Forwarding {
                 return;
             };
             let now = std::time::Instant::now();
-            let poll = std::time::Duration::from_millis(200);
-            let wait = if session.followed_image().is_some() {
-                // Start the bounded Wine teardown wait after the last known
-                // game process, rather than after the bootstrapper exits.
-                deadline = now + limit;
-                std::time::Duration::from_secs(1)
-            } else {
-                if now >= deadline || !(session.running)() {
-                    return;
-                }
-                (deadline - now).min(poll)
-            };
+            if now >= deadline || !(session.running)() {
+                return;
+            }
+            let wait = (deadline - now).min(std::time::Duration::from_millis(200));
             state = self
                 .shared
                 .changed
@@ -5465,7 +5474,13 @@ fn service_socket_live(socket: &Path) -> bool {
 /// a recipe is data, and data that can run commands is not data. An unknown
 /// action stops the launch rather than being skipped, so a recipe written for a
 /// newer build says so instead of half-working.
-fn run_setup(recipe: &Recipe, when: &str, scripts_dir: &Path, game_dir: &Path) -> Result<()> {
+fn run_setup(
+    recipe: &Recipe,
+    when: &str,
+    scripts_dir: &Path,
+    game_dir: &Path,
+    prefix: Option<&Path>,
+) -> Result<()> {
     for step in recipe
         .setup
         .iter()
@@ -5488,6 +5503,18 @@ fn run_setup(recipe: &Recipe, when: &str, scripts_dir: &Path, game_dir: &Path) -
                 eprintln!(":: setup: {} ({when})", step.action);
                 let mut command = Command::new(script);
                 command.arg(&dir);
+                let code = run_inherited(command)?;
+                if code != 0 {
+                    bail!("setup step '{}' failed (exit {code})", step.action);
+                }
+            }
+            "fallout-borderless" => {
+                let prefix = prefix.context("Fallout setup requires a launch prefix")?;
+                let mut command = Command::new("python3");
+                command
+                    .arg(scripts_dir.join("fallout-borderless.py"))
+                    .arg(game_dir)
+                    .arg(prefix);
                 let code = run_inherited(command)?;
                 if code != 0 {
                     bail!("setup step '{}' failed (exit {code})", step.action);
@@ -7844,10 +7871,14 @@ summary = "Runs."
         }
         for recipe in Recipe::load_dir(&dir).expect("recipes parse") {
             for step in &recipe.setup {
-                assert_eq!(
-                    step.action, "substitute-xcurl",
+                assert!(
+                    matches!(
+                        step.action.as_str(),
+                        "substitute-xcurl" | "fallout-borderless"
+                    ),
                     "{} asks for setup action '{}', which run_setup does not implement",
-                    recipe.title.name, step.action
+                    recipe.title.name,
+                    step.action
                 );
             }
         }
@@ -9029,7 +9060,6 @@ summary = "Added by hand"
                 wineserver: self.scratch.root.join("wineserver"),
                 wine_prefix: self.scratch.root.join("prefix/pfx"),
                 executable: "Game.exe".into(),
-                wait_for: Vec::new(),
                 grace,
                 running: Box::new(move || running.load(std::sync::atomic::Ordering::SeqCst)),
             })
@@ -9047,38 +9077,6 @@ summary = "Added by hand"
             forwarding.set_session(Some(self.session(grace)));
             forwarding
         }
-    }
-
-    #[test]
-    fn a_bootstrapped_game_keeps_the_launch_open_and_receives_stop() {
-        use std::os::unix::process::CommandExt;
-
-        let wine = FakeWine::new("follow-after-bootstrapper");
-        let duration = std::time::Duration::from_secs;
-        let mut session = wine.session(duration(1));
-        Arc::get_mut(&mut session).unwrap().wait_for = vec!["Child.exe".into()];
-        let mut child = Command::new("sleep")
-            .arg0(r"Z:\game\child.exe")
-            .arg("1")
-            .env("WINEPREFIX", &session.wine_prefix)
-            .spawn()
-            .unwrap();
-
-        let forwarding = wine.detached(duration(1));
-        session.request_close().unwrap().wait().unwrap();
-        assert!(wine.calls().contains("wine taskkill /IM Child.exe"));
-        forwarding.set_session(Some(session));
-        forwarding.finish(std::time::Duration::ZERO);
-
-        let child_exited = child.try_wait().unwrap().is_some();
-        if !child_exited {
-            child.kill().unwrap();
-            child.wait().unwrap();
-        }
-        assert!(
-            child_exited,
-            "the bootstrapper exit must not end the launch"
-        );
     }
 
     /// Wine starts a game in a session of its own, so a stopped launch left

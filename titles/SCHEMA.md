@@ -68,7 +68,8 @@ Where the title and its prefix live, relative to `XODUS_GAMES_DIR`.
 | key | type | | meaning |
 |---|---|---|---|
 | `executable` | string | required | Backslash path **relative to the install directory**, as Windows writes it. Use a TOML literal string (single quotes) so backslashes stay backslashes. |
-| `wait-for` | array of strings | optional | Executable filenames started by a bootstrapper. Ferestre holds the launch open while any still runs in this prefix. Stop asks the first running name in this list to close. |
+| `localized-executables` | table | optional | Package-relative executable overrides keyed by two-letter language code. Ferestre tries `FERESTRE_LANGUAGE`, then the process locale, and falls back to `executable` if the language or installed binary is unavailable. |
+| `working-dir` | string | optional | Set to `executable` for games that load files relative to the selected executable's folder. The client still opens the package at its root. |
 | `env` (alias `environment`) | table | optional | Extra environment, on top of what the launcher sets for every title. Only put something here that is genuinely this title's. |
 
 The window's recipe editor (Edit launch settings) shows the variables it knows
@@ -108,7 +109,7 @@ whether it supports a recipe.
 
 | key | type | | meaning |
 |---|---|---|---|
-| `action` | string | required | Currently only `substitute-xcurl` (what `scripts/fix-xcurl.sh` does). |
+| `action` | string | required | `substitute-xcurl` or `fallout-borderless`. The latter runs at `every-launch` and uses the whole install. |
 | `when` | string | required | `after-install` (also after any update or re-download, which restores the original files) or `every-launch`. |
 | `because` | string | required | Why. This is what someone reads when they wonder whether it is still needed. |
 | `dir` | string | optional | Backslash subdirectory the action applies to. Default: the install root. |

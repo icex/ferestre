@@ -52,7 +52,7 @@ Current launcher: [0.1.30](RELEASE-0.1.30.md), using runtime **11.0.20261202.1**
 | DREDGE | `9MSVVM5NS9L6` | Playable | Plays. | 2026-09-06 |
 | Dead by Daylight Windows | `9NMS4SFNBGBH` | Playable | Signs in, loads its Store content and plays; checked by a person. Real-money purchases are not supported. | 2026-11-22 |
 | Dune: Awakening | `9PJ6FV3130QZ` | Playable | Gameplay confirmed by the player. | 2026-10-13 |
-| Fallout | `9N42CT1J5WGW` | Playable | Starts a new game with DXVK windowed presentation, avoiding the fullscreen mode switch. | 2026-12-07 |
+| Fallout | `9N42CT1J5WGW` | Playable | Starts directly in borderless mode with the high-resolution patch's alternate mouse input. | 2026-12-07 |
 | Forza Horizon 5 | `9NNX1VVR3KNQ` | Playable | Plays with a restored Windows career; title services and the live Festival Playlist load after generic authentication and endpoint-discovery fixes. Player confirmed the online fix. | 2026-09-07 |
 | Forza Horizon 6 | `9NR1R1XWLCNB` | Playable | Gameplay and Continue with saved progress confirmed by the player. Also plays with separate Store and Player accounts: the Store account's Game Pass licence, the Player account's gamertag, profile and saves. The in-game store lists its content; purchases are unsupported. Online races and cloud saves after a crash are untested. | 2026-11-24 |
 | Gears 5 | `C2KDNLT2H7DM` | Playable | Campaign and multiplayer play with Easy Anti-Cheat; the launcher supplies EAC's Linux library, which the Xbox PC package lacks. | 2026-11-21 |

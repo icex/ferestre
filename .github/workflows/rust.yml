@@ -108,6 +108,7 @@ on:
       - 'tests/test_real_path_image_view.py'
       - 'tests/test_caller_ids_image_view.py'
       - 'tests/test_proton_wine_shim.py'
+      - 'tests/test_fallout_borderless.py'
       - 'tests/test_game_session.py'
       - 'tests/test_fix_xcurl.py'
       - 'tests/test_launch_gdk.py'
@@ -184,6 +185,7 @@ on:
       - 'tests/test_real_path_image_view.py'
       - 'tests/test_caller_ids_image_view.py'
       - 'tests/test_proton_wine_shim.py'
+      - 'tests/test_fallout_borderless.py'
       - 'tests/test_game_session.py'
       - 'tests/test_fix_xcurl.py'
       - 'tests/test_launch_gdk.py'
@@ -341,6 +343,7 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s tests -p 'test_*image_view.py'
           python3 tests/test_proton_wine_shim.py
+          python3 tests/test_fallout_borderless.py
           python3 tests/test_game_session.py
           python3 tests/test_fix_xcurl.py
           python3 tests/test_launch_gdk.py

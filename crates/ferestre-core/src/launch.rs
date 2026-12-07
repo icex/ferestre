@@ -328,6 +328,17 @@ pub fn plan(recipe: &Recipe, dirs: &Dirs, options: &Options) -> Plan {
         env_set.insert(key.clone(), value.clone());
     }
 
+    let cwd = if recipe.launch.working_dir.as_deref() == Some("executable") {
+        env_set.insert("FERESTRE_PACKAGE_ROOT".into(), string(&game_dir));
+        game_dir
+            .join(recipe.launch.executable.replace('\\', "/"))
+            .parent()
+            .unwrap_or(&game_dir)
+            .to_path_buf()
+    } else {
+        game_dir.clone()
+    };
+
     let env_unset = if options.steam_integration {
         Vec::new()
     } else {
@@ -356,7 +367,7 @@ pub fn plan(recipe: &Recipe, dirs: &Dirs, options: &Options) -> Plan {
         // means a title that opens a file relative to the working directory
         // behaves differently depending on where you launched it. Pin it to the
         // install directory, which is what Steam does for its own games.
-        cwd: Some(game_dir),
+        cwd: Some(cwd),
     }
 }
 
@@ -795,6 +806,21 @@ summary = "Runs."
             );
             assert_eq!(plan.get("WINE_GAMEINPUT"), Some("1"));
         }
+    }
+
+    #[test]
+    fn a_store_game_can_start_beside_its_nested_executable() {
+        let mut r = recipe("");
+        r.launch.executable = r"Spanish\Game.exe".into();
+        r.launch.working_dir = Some("executable".into());
+        let plan = plan(&r, &dirs(), &Options::default());
+        assert_eq!(plan.args[2], r"Spanish\Game.exe");
+        assert_eq!(plan.args[3], "/games/example");
+        assert_eq!(
+            plan.cwd.as_deref(),
+            Some(Path::new("/games/example/Spanish"))
+        );
+        assert_eq!(plan.get("FERESTRE_PACKAGE_ROOT"), Some("/games/example"));
     }
 
     /// A local game in "/drive/My Game"; `extra` is more of `[launch]`, and
