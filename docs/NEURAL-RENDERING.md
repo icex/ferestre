@@ -150,8 +150,9 @@ and put back when neural rendering is turned off. Because the override lives
 in the prefix, the mod also loads when you start the game from Steam itself.
 
 - The prefix must exist: start the game from Steam once first.
-- For a shortcut to a script, set the Windows program it runs and its prefix
-  in **Edit launch settings**; neural rendering refuses to go beside a script.
+- Use `ferestre neural enable <id>` for games Steam starts.
+- For a shortcut to a script, set `[launch].executable` to the Windows program
+  it runs and `[install].prefix` to its Wine prefix in the imported recipe.
   The route is detected from that program's folder, so when the game's DLSS
   files live elsewhere (an overlay over the game folder, say), choose the
   `optiscaler` route yourself.
