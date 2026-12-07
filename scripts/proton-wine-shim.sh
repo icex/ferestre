@@ -54,8 +54,9 @@ mkdir -p "$STEAM_COMPAT_DATA_PATH" "$VKD3D_SHADER_CACHE_PATH"
 # carries the package identity into that child; Wine otherwise searches only
 # beside the child's executable and reports APPMODEL_ERROR_NO_PACKAGE.
 if [ -z "${WINE_PACKAGE_MANIFEST:-}" ]; then
-    for manifest in "$PWD/appxmanifest.xml" "$PWD/AppxManifest.xml" \
-                    "$PWD/MicrosoftGame.config" "$PWD/MicrosoftGame.Config"; do
+    package_root=${FERESTRE_PACKAGE_ROOT:-$PWD}
+    for manifest in "$package_root/appxmanifest.xml" "$package_root/AppxManifest.xml" \
+                    "$package_root/MicrosoftGame.config" "$package_root/MicrosoftGame.Config"; do
         if [ -f "$manifest" ]; then
             WINE_PACKAGE_MANIFEST="Z:$(printf '%s' "$manifest" | sed 's,/,\\,g')"
             export WINE_PACKAGE_MANIFEST

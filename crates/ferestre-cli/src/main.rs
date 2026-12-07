@@ -1614,6 +1614,32 @@ fn prepare_launch(
         )
     })?;
 
+    let mut recipe = std::borrow::Cow::Borrowed(recipe);
+    if !recipe.launch.localized_executables.is_empty() {
+        let locale = ["FERESTRE_LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|name| paths.var(name))
+            .unwrap_or_default();
+        let language = locale
+            .split(['_', '-', '.', '@'])
+            .next()
+            .unwrap_or_default();
+        if let Some(executable) = recipe
+            .launch
+            .localized_executables
+            .get(&language.to_ascii_lowercase())
+        {
+            if paths
+                .install_dir(&recipe)?
+                .join(executable.replace('\\', "/"))
+                .is_file()
+            {
+                recipe.to_mut().launch.executable = executable.clone();
+            }
+        }
+    }
+    let recipe = recipe.as_ref();
+
     // A local game is not a Store package: no account, service, related
     // content or client takes part in its launch, and its launch options are
     // the person's own, so nothing is inferred for it.
@@ -1940,7 +1966,13 @@ fn launch_prepared_with(
     if let Some(registry) = registry.as_ref().filter(|_| !local) {
         register_winrt_classes(&prefix, registry, &runtime);
     }
-    run_setup(&recipe, "every-launch", &dirs.scripts_dir, &game_dir)?;
+    run_setup(
+        &recipe,
+        "every-launch",
+        &dirs.scripts_dir,
+        &game_dir,
+        Some(&prefix),
+    )?;
     // After the game's own setup, before anything starts: re-check the
     // anti-cheat gate and the install, and only then add the launch env.
     neural_before_launch(
@@ -2375,7 +2407,8 @@ fn install_package(
         let scripts = paths
             .scripts_dir()
             .ok_or_else(|| anyhow!("cannot find the scripts directory; set XODUS_REPO_DIR"));
-        if let Err(error) = scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest)) {
+        if let Err(error) = scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest, None))
+        {
             print_error(&error);
             eprintln!(
                 "   {} is installed and recorded, but its setup did not finish; \
@@ -5441,7 +5474,13 @@ fn service_socket_live(socket: &Path) -> bool {
 /// a recipe is data, and data that can run commands is not data. An unknown
 /// action stops the launch rather than being skipped, so a recipe written for a
 /// newer build says so instead of half-working.
-fn run_setup(recipe: &Recipe, when: &str, scripts_dir: &Path, game_dir: &Path) -> Result<()> {
+fn run_setup(
+    recipe: &Recipe,
+    when: &str,
+    scripts_dir: &Path,
+    game_dir: &Path,
+    prefix: Option<&Path>,
+) -> Result<()> {
     for step in recipe
         .setup
         .iter()
@@ -5464,6 +5503,18 @@ fn run_setup(recipe: &Recipe, when: &str, scripts_dir: &Path, game_dir: &Path) -
                 eprintln!(":: setup: {} ({when})", step.action);
                 let mut command = Command::new(script);
                 command.arg(&dir);
+                let code = run_inherited(command)?;
+                if code != 0 {
+                    bail!("setup step '{}' failed (exit {code})", step.action);
+                }
+            }
+            "fallout-borderless" => {
+                let prefix = prefix.context("Fallout setup requires a launch prefix")?;
+                let mut command = Command::new("python3");
+                command
+                    .arg(scripts_dir.join("fallout-borderless.py"))
+                    .arg(game_dir)
+                    .arg(prefix);
                 let code = run_inherited(command)?;
                 if code != 0 {
                     bail!("setup step '{}' failed (exit {code})", step.action);
@@ -7820,10 +7871,14 @@ summary = "Runs."
         }
         for recipe in Recipe::load_dir(&dir).expect("recipes parse") {
             for step in &recipe.setup {
-                assert_eq!(
-                    step.action, "substitute-xcurl",
+                assert!(
+                    matches!(
+                        step.action.as_str(),
+                        "substitute-xcurl" | "fallout-borderless"
+                    ),
                     "{} asks for setup action '{}', which run_setup does not implement",
-                    recipe.title.name, step.action
+                    recipe.title.name,
+                    step.action
                 );
             }
         }

@@ -34,7 +34,7 @@ STATES = {
     "untested":             "Untested",
 }
 BLOCKED_BY = {"title-protection", "runtime-gap", "client-gap", "unknown"}
-SETUP_ACTIONS = {"substitute-xcurl"}   # a runner has to implement each of these
+SETUP_ACTIONS = {"substitute-xcurl", "fallout-borderless"}   # a runner has to implement each of these
 SETUP_WHEN = {"after-install", "every-launch"}
 SAVE_KINDS = {"wgs", "files"}
 RECIPE_NAME = re.compile(r"[0-9A-Z]{12}\.toml")
@@ -256,8 +256,17 @@ def check_recipe(path, known):
 
     launch = data["launch"]
     fields(err, "[launch]", launch, required={"executable": str},
-           optional={"env": dict, "environment": dict})
+           optional={"env": dict, "environment": dict, "working-dir": str, "localized-executables": dict})
     check_windows_path(err, "[launch].executable", launch.get("executable", ""), must_be_exe=True)
+    if launch.get("working-dir", "executable") != "executable":
+        err("[launch].working-dir: expected 'executable'")
+    localized = launch.get("localized-executables", {})
+    if isinstance(localized, dict):
+        for language, executable in localized.items():
+            if not re.fullmatch(r"[a-z]{2}", language) or not isinstance(executable, str):
+                err("[launch].localized-executables: expected language codes and executable paths")
+            else:
+                check_windows_path(err, f"[launch.localized-executables].{language}", executable, must_be_exe=True)
     if "env" in launch and "environment" in launch:
         err("[launch]: use env or environment, not both")
     for key, value in launch.get("env", launch.get("environment", {})).items():
@@ -287,6 +296,8 @@ def check_recipe(path, known):
                 f"(known: {', '.join(sorted(SETUP_ACTIONS))})")
         if step.get("when") not in SETUP_WHEN:
             err(f"{where}.when: expected one of {', '.join(sorted(SETUP_WHEN))}")
+        if step.get("action") == "fallout-borderless" and (step.get("when") != "every-launch" or "dir" in step):
+            err(f"{where}: fallout-borderless needs every-launch and the whole install")
         if "dir" in step:
             check_windows_path(err, f"{where}.dir", step["dir"])
 

@@ -110,6 +110,9 @@ pub struct Install {
 pub struct Launch {
     /// The executable inside the package, as the client expects it.
     pub executable: String,
+    /// Store executables selected by the primary language code.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub localized_executables: std::collections::BTreeMap<String, String>,
     /// Extra environment the title needs, beyond what every title gets.
     #[serde(
         default,
@@ -128,7 +131,7 @@ pub struct Launch {
     pub wrapper: Vec<String>,
     /// The folder the game starts in, relative to `[install].dir` or
     /// absolute; the game folder when unset, as Steam starts a shortcut in its
-    /// start folder. Local games only.
+    /// start folder. Store games may use "executable" for the selected binary's folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
     /// A game Steam installed: Play asks Steam to start this app, so Steam's
@@ -395,15 +398,33 @@ impl Recipe {
                      wrappers: the client's run command takes none"
                 );
             }
-            if self.launch.working_dir.is_some() {
-                anyhow::bail!(
-                    "[launch].working-dir: only a local game chooses the folder it starts in"
-                );
+            if self
+                .launch
+                .working_dir
+                .as_deref()
+                .is_some_and(|dir| dir != "executable")
+            {
+                anyhow::bail!("[launch].working-dir of a Store title must be 'executable'");
+            }
+            for (language, executable) in &self.launch.localized_executables {
+                if language.len() != 2
+                    || !language.bytes().all(|b| b.is_ascii_lowercase())
+                    || !executable.to_ascii_lowercase().ends_with(".exe")
+                    || executable.contains(['/', ':'])
+                    || executable
+                        .split('\\')
+                        .any(|part| part.is_empty() || matches!(part, "." | ".."))
+                {
+                    anyhow::bail!("[launch].localized-executables needs language codes and package-relative .exe paths");
+                }
             }
             if self.launch.steam_app_id.is_some() {
                 anyhow::bail!("[launch].steam-app-id: only a local game is started by Steam");
             }
             return Ok(());
+        }
+        if !self.launch.localized_executables.is_empty() {
+            anyhow::bail!("[launch].localized-executables is only for Store games");
         }
         if self.title.slug != id.to_ascii_lowercase() {
             anyhow::bail!(
@@ -633,6 +654,7 @@ impl Recipe {
             install: Install::default(),
             launch: Launch {
                 executable: String::new(),
+                localized_executables: Default::default(),
                 env: Default::default(),
                 args: Vec::new(),
                 wrapper: Vec::new(),
@@ -1204,6 +1226,8 @@ mod tests {
                     ("[title]", "slug") => "\"example\"",
                     ("[install]", "dir-env") => "\"EXAMPLE_DIR\"",
                     ("[install]", "prefix-env") => "\"EXAMPLE_PREFIX\"",
+                    ("[launch]", "working-dir") => "\"executable\"",
+                    ("[launch]", "localized-executables") => "{ es = 'Spanish.exe' }",
                     ("[status]", "state") => "\"broken\"",
                     _ => value,
                 };

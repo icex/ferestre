@@ -1,0 +1,33 @@
+schema = 1
+
+[title]
+product-id = "9N42CT1J5WGW"
+name = "Fallout"
+slug = "fallout"
+publisher = "Bethesda Softworks"
+package-identity = "BethesdaSoftworks.Fallout1"
+
+[launch]
+executable = 'Fallout 1 English\falloutwHR.exe'
+working-dir = "executable"
+env = { FERESTRE_GAMESCOPE_RESOLUTION = "1280x720" }
+
+[launch.localized-executables]
+de = 'Fallout 1 German\falloutwHR.exe'
+fr = 'Fallout 1 French\falloutwHR.exe'
+es = 'Fallout 1 Spanish\falloutwHR.exe'
+
+[runtime]
+requires = ["loader.memfd-main-image"]
+wants = []
+
+[[setup]]
+action = "fallout-borderless"
+when = "every-launch"
+because = "Fallout's high-resolution patch needs borderless mode to avoid a display mode switch and its alternate mouse input path for reliable pointer placement."
+
+[status]
+state = "playable"
+summary = "Starts directly in borderless mode with the high-resolution patch's alternate mouse input."
+last-verified = 2026-12-07
+verified-with = "Store package 1.3.0.0, runtime 11.0.20261202.1, XWayland in headless Gamescope"
