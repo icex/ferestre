@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -122,6 +123,27 @@ def display(env, query=output):
     return None
 
 
+def xrandr_display(text):
+    outputs = re.findall(r"^\S+ connected (primary )?(\d+)x(\d+)[+-]", text, re.M)
+    if outputs:
+        _, width, height = next((o for o in outputs if o[0]), outputs[0])
+        return mode(int(width), int(height), 60, False, 'XRandR')
+    return None
+
+
+def scaled_resolution(env, screen):
+    value = env.get('FERESTRE_GAMESCOPE_RESOLUTION', '')
+    match = re.fullmatch(r'([1-9]\d{2,3})x([1-9]\d{2,3})', value)
+    if not match or screen is None:
+        return None
+    width, height = map(int, match.groups())
+    if not (640 <= width <= 4096 and 480 <= height <= 2160):
+        return None
+    if 2 * screen['width'] > 3 * width or 2 * screen['height'] > 3 * height:
+        return width, height
+    return None
+
+
 def preferences(runtime):
     """Respect Proton's settings file without executing it in the launcher."""
     try:
@@ -203,8 +225,9 @@ def selection(env, runtime, screen, gamescope_available):
     if 'WINE_GRAPHICS_DRIVER' in policy and policy['WINE_GRAPHICS_DRIVER'] != 'wayland':
         native = False
     already_nested = bool(env.get('GAMESCOPE_WAYLAND_DISPLAY'))
-    use_gamescope = (hdr and not native and gamescope_available and not already_nested
-                     and env.get('FERESTRE_GAMESCOPE') == '1')
+    scaled = scaled_resolution(env, screen) if env.get('FERESTRE_GAMESCOPE') != '0' else None
+    use_gamescope = (not native and gamescope_available and not already_nested
+                     and (scaled is not None or (hdr and env.get('FERESTRE_GAMESCOPE') == '1')))
     if already_nested:
         native = False
     if use_gamescope:
@@ -256,7 +279,7 @@ def selection(env, runtime, screen, gamescope_available):
                         if name not in specified]
             result['WINEDLLOVERRIDES'] = ';'.join(filter(None, [overrides, *defaults]))
             result.pop('DISPLAY', None)
-    if hdr and (use_gamescope or (native and native_hdr(driver))):
+    if hdr and ((use_gamescope and scaled is None) or (native and native_hdr(driver))):
         for key in ('PROTON_ENABLE_HDR', 'DXVK_HDR'):
             if key not in policy:
                 result[key] = '1'
@@ -342,11 +365,18 @@ class GamescopeHold:
                 listener.bind(address)
                 listener.listen(1)
                 listener.settimeout(8)
-                args = ['gamescope', '--backend', 'wayland', '--hdr-enabled',
-                        '-W', str(screen['width']), '-H', str(screen['height']),
-                        '-w', str(screen['width']), '-h', str(screen['height']),
-                        '-r', str(round(screen['refresh'])), '--',
-                        sys.executable, '-I', str(Path(__file__).resolve()), '--report-display', address]
+                resolution = scaled_resolution(env, screen)
+                if resolution is not None:
+                    width, height = resolution
+                    backend = 'wayland' if env.get('WAYLAND_DISPLAY') else 'sdl'
+                    args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
+                            '-S', 'fit', '-F', 'linear', '--force-windows-fullscreen']
+                else:
+                    args = ['gamescope', '--backend', 'wayland', '--hdr-enabled',
+                            '-W', str(screen['width']), '-H', str(screen['height']),
+                            '-w', str(screen['width']), '-h', str(screen['height']),
+                            '-r', str(round(screen['refresh']))]
+                args += ['--', sys.executable, '-I', str(Path(__file__).resolve()), '--report-display', address]
                 isolated = {k: v for k, v in env.items()
                             if k not in ('WINE_DLL_FILE_MAP', 'WINE_PACKAGE_MANIFEST', 'FERESTRE_STOP_FD')}
                 # Keep the compositor in the title's process group so Home,
@@ -407,6 +437,13 @@ def report_display(address):
 
 def run(command, env, screen):
     runtime = Path(env.get('PROTON_DIR', env.get('XODUS_PROTON_DIR', '')))
+    if screen is None and env.get('FERESTRE_GAMESCOPE_RESOLUTION') and env.get('DISPLAY'):
+        try:
+            result = subprocess.run(['xrandr', '--current'], capture_output=True, text=True, timeout=2, env=env)
+            if result.returncode == 0:
+                screen = xrandr_display(result.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
     selected, use_gamescope, native = selection(env, runtime, screen, bool(shutil.which('gamescope')))
     hold, compositor = PerformanceHold(), GamescopeHold()
     child = None
@@ -434,11 +471,15 @@ def run(command, env, screen):
             nested = compositor.start(selected, screen)
             if nested is not None:
                 selected = nested
-                print(f":: desktop HDR through Gamescope ({screen['width']}x{screen['height']} at {screen['refresh']:g} Hz)", file=sys.stderr)
+                resolution = scaled_resolution(env, screen)
+                if resolution is not None:
+                    print(f":: scaling {resolution[0]}x{resolution[1]} fullscreen through Gamescope", file=sys.stderr)
+                else:
+                    print(f":: desktop HDR through Gamescope ({screen['width']}x{screen['height']} at {screen['refresh']:g} Hz)", file=sys.stderr)
             else:
                 # No game has started. Keep the previous working display path.
                 selected, _, _ = selection(env, runtime, screen, False)
-                print('-- HDR compositor unavailable; continuing without compositor HDR', file=sys.stderr)
+                print('-- Gamescope unavailable; continuing with the regular display path', file=sys.stderr)
         elif native:
             print(':: using the selected runtime\'s native Wayland display driver', file=sys.stderr)
         elif not env.get('GAMESCOPE_WAYLAND_DISPLAY'):

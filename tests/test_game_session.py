@@ -285,6 +285,33 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(session.preferences(self.runtime)['DXVK_HDR'], '0')
         self.assertFalse(marker.exists())
 
+    def test_scaled_gamescope_uses_the_same_canvas_on_larger_displays(self):
+        env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE_RESOLUTION='1280x720')
+        for width, height, scaled in ((1024, 768, False), (1920, 1080, False),
+                                      (2560, 1440, True), (3840, 2160, True),
+                                      (3440, 1440, True), (7680, 2160, True)):
+            with self.subTest(width=width, height=height):
+                screen = dict(HDR, width=width, height=height)
+                chosen, nested, _ = session.selection(env, self.runtime, screen, True)
+                self.assertEqual(nested, scaled)
+                self.assertNotEqual(chosen.get('DXVK_HDR'), '1')
+
+    def test_scaled_gamescope_can_be_disabled_or_unavailable(self):
+        env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE_RESOLUTION='1280x720')
+        for settings, present in ((env, False), (dict(env, FERESTRE_GAMESCOPE='0'), True),
+                                  (dict(env, GAMESCOPE_WAYLAND_DISPLAY='nested'), True)):
+            with self.subTest(settings=settings, present=present):
+                _, nested, _ = session.selection(settings, self.runtime, HDR, present)
+                self.assertFalse(nested)
+
+    def test_xrandr_output_prefers_the_active_primary_monitor(self):
+        lines = ("DP-1 connected 1920x1080+0+0\n"
+                 "DP-2 connected primary 3440x1440+1920+0\n"
+                 "HDMI-1 connected\n")
+        screen = session.xrandr_display(lines)
+        self.assertEqual((screen['width'], screen['height']), (3440, 1440))
+        self.assertFalse(screen['hdr'])
+
     def test_existing_gamescope_session_is_not_nested(self):
         self.driver()
         env, nested, native = session.selection(dict(WAYLAND, GAMESCOPE_WAYLAND_DISPLAY='existing'), self.runtime, HDR, True)
@@ -407,6 +434,28 @@ class SessionProcessTests(unittest.TestCase):
                 self.assertFalse(hold.start(dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'])))
                 self.assertLess(time.monotonic() - started, 5)
                 self.assertIsNone(hold.process)
+            finally:
+                hold.close()
+
+    def test_scaled_compositor_requests_fullscreen_and_keeps_a_fixed_render_size(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-scaled-compositor-') as directory:
+            root = Path(directory)
+            fake = root / 'gamescope'
+            write(fake, f'#!{sys.executable}\nimport os,sys\n'
+                  "assert sys.argv[1:12] == ['--backend','wayland','-f','-w','1280','-h','720','-S','fit','-F','linear']\n"
+                  "assert '--force-windows-fullscreen' in sys.argv and '--hdr-enabled' not in sys.argv\n"
+                  "assert 'WINE_DLL_FILE_MAP' not in os.environ\n"
+                  "os.environ['DISPLAY']=':fixture';os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"
+                  "args=sys.argv[sys.argv.index('--')+1:];os.execv(args[0],args)\n")
+            env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
+                       WAYLAND_DISPLAY='fixture-parent', FERESTRE_GAMESCOPE_RESOLUTION='1280x720',
+                       WINE_DLL_FILE_MAP='Game.exe=200')
+            hold = session.GamescopeHold()
+            try:
+                nested = hold.start(env, dict(HDR, width=3840, height=2160))
+                self.assertIsNotNone(nested)
+                self.assertEqual(nested['DISPLAY'], ':fixture')
+                self.assertEqual(nested['WINE_DLL_FILE_MAP'], 'Game.exe=200')
             finally:
                 hold.close()
 

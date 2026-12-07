@@ -131,6 +131,14 @@ pub const OPTIONS: &[LaunchOption] = &[
         capability: None,
     },
     LaunchOption {
+        key: "FERESTRE_GAMESCOPE_RESOLUTION",
+        section: Section::Display,
+        title: "Fullscreen scaling",
+        help: "Keep game controls readable on larger displays by scaling up with Gamescope.",
+        kind: Kind::Choice(&[(None, "Default render size"), (Some("1280x720"), "1280×720")]),
+        capability: None,
+    },
+    LaunchOption {
         key: "PROTON_ENABLE_HDR",
         section: Section::Display,
         title: "Automatic HDR",

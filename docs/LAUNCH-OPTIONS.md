@@ -31,6 +31,7 @@ format and other recipe fields, see [Recipes](RECIPES.md) and the
 |---|---|---|
 | Native Wayland | `FERESTRE_NATIVE_WAYLAND` | Uses Wine's native Wayland driver and allows automatic HDR on that path. Use it for titles that work with native Wayland. |
 | Gamescope | `FERESTRE_GAMESCOPE` | **Automatic** leaves Ferestre's selection in place. **Use Gamescope** (`1`) requests the compositor and **Never use Gamescope** (`0`) disables it. Gamescope integration is experimental. |
+| Fullscreen scaling | `FERESTRE_GAMESCOPE_RESOLUTION` | Renders at 1280×720 on larger displays and scales to fullscreen with Gamescope, preserving aspect ratio. A regular borderless launch remains available when Gamescope is disabled or unavailable. |
 | Automatic HDR | `PROTON_ENABLE_HDR` | Allows HDR when supported by the monitor and display path. Turn it off to set `0` for the game. |
 | Performance profile while playing | `FERESTRE_PERFORMANCE` | Allows Ferestre to use the CachyOS performance profile or GameMode while the game runs. Turn it off to set `0`. |
 | Desktop integration | `FERESTRE_DESKTOP_INTEGRATION` | Lets Ferestre choose the display path, HDR and performance profile automatically. Turn it off (`0`) to use the older launch path. |

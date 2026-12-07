@@ -10,6 +10,7 @@ package-identity = "BethesdaSoftworks.Fallout1"
 [launch]
 executable = 'Fallout 1 English\falloutwHR.exe'
 working-dir = "executable"
+env = { FERESTRE_GAMESCOPE_RESOLUTION = "1280x720" }
 
 [launch.localized-executables]
 de = 'Fallout 1 German\falloutwHR.exe'
