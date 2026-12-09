@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package identity survives a bootstrapper launching from a subdirectory."""
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -194,6 +195,127 @@ class PlayStationPadTests(unittest.TestCase):
             _, stderr = self.run_shim(Path(tmp), ldconfig=self.NO_SDL2_CACHE,
                                       PROTON_ENABLE_HIDRAW='1')
         self.assertNotIn('SDL2', stderr)
+
+class RendererDefaultTests(unittest.TestCase):
+    def run_shim(self, local=False, desktop=False, settings='', probe_timeout=False, **extra):
+        with tempfile.TemporaryDirectory(prefix='ferestre renderer ') as tmp:
+            root = Path(tmp)
+            runtime = root / 'runtime'
+            runtime.mkdir()
+            launcher = runtime / 'proton'
+            launcher.write_text('#!/bin/sh\nprintf "%s|%s\\n" "$*" "${PROTON_USE_WINED3D-unset}" >> "$CALLS"\n')
+            launcher.chmod(0o755)
+            (runtime / 'user_settings.py').write_text(settings)
+            env = dict(os.environ)
+            for key in ('PROTON_USE_WINED3D', 'PROTON_USE_WINED3D11', 'STEAM_COMPAT_CONFIG',
+                        'DISPLAY', 'WAYLAND_DISPLAY', 'GAMESCOPE_WAYLAND_DISPLAY',
+                        'VK_ICD_FILENAMES', 'VK_ADD_DRIVER_FILES', 'FERESTRE_IMAGE_VIEW',
+                        'FERESTRE_DESKTOP_SESSION_READY'):
+                env.pop(key, None)
+            env.update(HOME=str(root), PROTON_DIR=str(runtime), CALLS=str(root / 'calls'),
+                       XODUS_GAMES_DIR=str(root / 'games'), STEAM_COMPAT_DATA_PATH=str(root / 'prefix'),
+                       VK_DRIVER_FILES=str(root / 'missing-icd.json'),
+                       VK_ICD_FILENAMES=str(root / 'missing-icd.json'),
+                       FERESTRE_LOCAL_GAME='1' if local else '0',
+                       FERESTRE_DESKTOP_INTEGRATION='1' if desktop else '0',
+                       FERESTRE_PERFORMANCE='0')
+            env.update(extra)
+            if probe_timeout:
+                tools = root / 'tools'
+                tools.mkdir()
+                timeout = tools / 'timeout'
+                timeout.write_text('#!/bin/sh\nprintf "partial probe output\\n"\nexit 124\n')
+                timeout.chmod(0o755)
+                env['PATH'] = str(tools) + os.pathsep + env['PATH']
+            result = subprocess.run([str(SHIM), 'Game.exe'], env=env, cwd=root,
+                                    check=True, capture_output=True, text=True, timeout=10)
+            return (root / 'calls').read_text().splitlines(), result.stderr
+
+    def test_no_vulkan_defaults_both_store_and_local_games_to_wined3d(self):
+        for local in (False, True):
+            for desktop in (False, True):
+                with self.subTest(local=local, desktop=desktop):
+                    calls, stderr = self.run_shim(local=local, desktop=desktop)
+                    self.assertEqual(calls[-1], 'run Game.exe|1')
+                    self.assertTrue(all(call.endswith('|1') for call in calls))
+                    self.assertIn('defaulting to WineD3D', stderr)
+
+    def test_explicit_renderer_setting_is_preserved(self):
+        for value in ('0', '1', ''):
+            with self.subTest(value=value):
+                calls, stderr = self.run_shim(PROTON_USE_WINED3D=value)
+                self.assertEqual(calls[-1], 'run Game.exe|' + value)
+                self.assertNotIn('defaulting to WineD3D', stderr)
+
+    def test_proton_settings_and_legacy_alias_take_precedence(self):
+        for config in ({'settings': 'user_settings = {"PROTON_USE_WINED3D": "0"}\n'},
+                       {'PROTON_USE_WINED3D11': '0'},
+                       {'STEAM_COMPAT_CONFIG': 'wined3d,esync'}):
+            with self.subTest(config=config):
+                calls, stderr = self.run_shim(**config)
+                self.assertEqual(calls[-1], 'run Game.exe|unset')
+                self.assertNotIn('defaulting to WineD3D', stderr)
+
+
+    def test_inconclusive_probe_does_not_change_backends(self):
+        calls, stderr = self.run_shim(probe_timeout=True)
+        self.assertEqual(calls[-1], 'run Game.exe|unset')
+        self.assertNotIn('defaulting to WineD3D', stderr)
+
+
+class VulkanBaselineTests(unittest.TestCase):
+    probe = runpy.run_path(str(SHIM.with_name('vulkan-probe.py')))
+
+    def test_adapter_policy_matches_dxvk_hardware_preference(self):
+        apply = self.probe['fallback_reason']
+        vk_1_2, vk_1_3 = (1 << 22) | (2 << 12), (1 << 22) | (3 << 12)
+        broadwell, modern, software = (vk_1_3, 1, False), (vk_1_3, 2, True), (vk_1_3, 4, True)
+        for devices, selected, modern_dxvk, fallback in (
+            ([], False, False, True),
+            ([(vk_1_2, 1, True)], False, False, False),
+            ([(vk_1_2, 1, True)], False, True, True),
+            ([broadwell, software], False, True, True),
+            ([broadwell, modern], False, True, False),
+            ([software], False, True, True),
+            ([software], False, False, False),
+            ([software], True, True, False),
+            ([broadwell, software], True, True, False),
+        ):
+            with self.subTest(devices=devices, selected=selected, modern_dxvk=modern_dxvk):
+                self.assertEqual(bool(apply(devices, selected, modern_dxvk)), fallback)
+
+    def test_feature_floor_uses_the_bundled_dxvk_revision_not_the_runtime_date(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre renderer ') as tmp:
+            runtime = Path(tmp)
+            check = self.probe['has_modern_dxvk']
+            (runtime / 'version').write_text('1796193418\n')
+            self.assertFalse(check(runtime), 'an arbitrary Proton timestamp is not sufficient')
+            revision = runtime / 'files/lib/wine/dxvk/version'
+            revision.parent.mkdir(parents=True)
+            revision.write_text('unknown dxvk\n')
+            self.assertFalse(check(runtime))
+            revision.write_text(' 6227b633e8d528952873c4c146773663964fcb31 dxvk (6227b63)\n')
+            self.assertTrue(check(runtime))
+            revision.write_text(' 1b94ee227660bbd649a3bbd355454155ef52a60d dxvk (1b94ee2)\n')
+            self.assertTrue(check(runtime))
+
+    def test_only_real_dxvk_adapter_settings_bypass_the_baseline(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre renderer ') as tmp:
+            root = Path(tmp)
+            config = root / 'dxvk.conf'
+            check = self.probe['adapter_selected']
+            config.write_text('# dxvk.deviceFilter = AMD\ndxvk.hud = fps\n')
+            self.assertFalse(check({'DXVK_CONFIG': 'dxvk.hud = fps'}, root, 'Game.exe'))
+            self.assertFalse(check({'DXVK_CONFIG_FILE': str(config)}, root, 'Game.exe'))
+            self.assertTrue(check({'DXVK_CONFIG': 'dxvk.hud = fps; dxvk.deviceFilter = llvmpipe'}, root, 'Game.exe'))
+            self.assertTrue(check({'DXVK_FILTER_DEVICE_UUID': 'abc'}, root, 'Game.exe'))
+            config.write_text('dxvk.deviceFilter = llvmpipe\n')
+            self.assertTrue(check({}, root, 'Game.exe'))
+            self.assertFalse(check({'DXVK_CONFIG': 'dxvk.deviceFilter = ""'}, root, 'Game.exe'))
+            config.write_text('[Game.exe]\ndxvk.deviceFilter = llvmpipe\n[Other.exe]\ndxvk.deviceFilter = ""\n')
+            self.assertTrue(check({}, root, 'Game.exe'))
+            self.assertFalse(check({}, root, 'Other.exe'))
+
 
 if __name__ == '__main__':
     unittest.main()

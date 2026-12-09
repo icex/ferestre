@@ -26,8 +26,9 @@ on your machine before starting.
 
 ## 0. Requirements (once per machine)
 
-- 64-bit Linux, a Vulkan-capable GPU with working drivers (`vulkaninfo` runs),
-  and a graphical session (X11 or Wayland). Tested on CachyOS/Arch and Ubuntu.
+- 64-bit Linux and a graphical session (X11 or Wayland). Most games need a
+  Vulkan-capable GPU with working drivers. For older Direct3D games, Ferestre
+  can fall back to OpenGL-based WineD3D. Tested on CachyOS/Arch and Ubuntu.
 - **Steam** installed (any distro package or Flatpak). It is only used as the
   home for the compat tool and for `STEAM_COMPAT_CLIENT_INSTALL_PATH`; the
   games are *not* Steam games and are launched by these scripts.

@@ -6006,11 +6006,8 @@ fn doctor_checks(paths: &Paths) -> Vec<Check> {
     checks.push(if vulkan_icd_present() {
         Check::ok("supporting", "a Vulkan driver is installed")
     } else {
-        Check::fail(
-            "supporting",
-            "no Vulkan ICD found; the titles will not render",
-        )
-        .with_hint("install your GPU vendor's Vulkan driver package")
+        Check::warn("supporting", "no system Vulkan ICD manifest found")
+            .with_hint("older Direct3D games can fall back to WineD3D; install your GPU's Vulkan driver for DXVK, Direct3D 12 and Vulkan games")
     });
 
     // The client stores account tokens in the keyring and aborts outright when
