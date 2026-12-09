@@ -1,0 +1,18 @@
+schema = 1
+
+[title]
+product-id = "9PK087LNGJC5"
+name = "Balatro"
+slug = "balatro"
+
+[launch]
+executable = 'love.exe'
+
+[runtime]
+requires = ["loader.memfd-main-image"]
+
+[status]
+state = "playable"
+summary = "Community report confirms 10 minutes of smooth gameplay without workarounds."
+last-verified = 2026-12-09
+verified-with = "Issue #65, Ferestre dc0b9e3, runtime 1796193418, Linux Mint 22.3 on Intel HD Graphics 5300."

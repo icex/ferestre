@@ -44,6 +44,7 @@ Current launcher: [0.1.31](RELEASE-0.1.31.md), using runtime **11.0.20261202.1**
 | Title | Store id | State | Notes | Verified |
 |---|---|---|---|---|
 | Age of Empires: Definitive Edition | `9NJWTJSVGVLJ` | Playable | Boots, starts a custom game and plays. | 2026-09-06 |
+| Balatro | `9PK087LNGJC5` | Playable | Community report confirms 10 minutes of smooth gameplay without workarounds. | 2026-12-09 |
 | Batman: Arkham Knight | `BSLX1RNXR6H7` | Playable | Signs in, creates its save and plays; checked by a person. | 2026-11-22 |
 | Clair Obscur: Expedition 33 | `9PPT8K6GQHRZ` | Playable | Playable start to finish, with working saves and video. | 2026-09-06 |
 | Control Standard Edition | `9PL1J8PJKH29` | Playable | Starts and plays; checked by a person. | 2026-11-22 |
