@@ -10,7 +10,9 @@ package-identity = "BethesdaSoftworks.Fallout1"
 [launch]
 executable = 'Fallout 1 English\falloutwHR.exe'
 working-dir = "executable"
-env = { FERESTRE_GAMESCOPE_RESOLUTION = "1280x720" }
+# The hi-res patch uses D3D9. DXVK in the recommended runtime needs
+# descriptor indexing, which Intel Broadwell's HasVK driver lacks (#64).
+env = { FERESTRE_GAMESCOPE_RESOLUTION = "1280x720", PROTON_USE_WINED3D = "1" }
 
 [launch.localized-executables]
 de = 'Fallout 1 German\falloutwHR.exe'
