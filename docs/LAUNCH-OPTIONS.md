@@ -96,7 +96,7 @@ the selected runtime.
 | No ntsync | `PROTON_NO_NTSYNC` | Disables Wine's kernel ntsync path. |
 | No fsync | `PROTON_NO_FSYNC` | Disables futex-based synchronization. When the kernel offers no usable ntsync, Ferestre sets it for every launch, because fsync stops .NET games such as Stardew Valley; setting it to `0` keeps fsync. |
 | No esync | `PROTON_NO_ESYNC` | Disables eventfd-based synchronization. |
-| WineD3D | `PROTON_USE_WINED3D` | Uses OpenGL-based WineD3D for Direct3D 8–11 in place of DXVK. |
+| WineD3D | `PROTON_USE_WINED3D` | **Automatic** uses OpenGL-based WineD3D for Direct3D 8–11 if there is no suitable Vulkan adapter. **On** and **Off** override this default. |
 | DXVK for Direct3D 8 | `PROTON_DXVK_D3D8` | Uses DXVK for Direct3D 8 titles. |
 | WoW64 mode | `PROTON_USE_WOW64` | Uses Proton's WoW64 mode to run 32-bit games without 32-bit host libraries. |
 | Shader cache per game | `PROTON_LOCAL_SHADER_CACHE` | Keeps the shader cache in the game's own prefix. |
@@ -105,6 +105,17 @@ the selected runtime.
 | Delay freeing memory | `PROTON_HEAP_DELAY_FREE` | Keeps freed memory around longer for games that still reference it. |
 | 4 GB for 32-bit games | `PROTON_FORCE_LARGE_ADDRESS_AWARE` | Lets a 32-bit game address up to 4 GB. |
 | Proton log | `PROTON_LOG` | Writes `steam-<id>.log` in your home directory. Logging can slow the game. |
+
+For games Ferestre launches through Proton, Automatic checks the 64-bit host
+Vulkan loader directly without needing `vulkaninfo`. It falls back when the
+loader or Vulkan devices are unavailable. For the DXVK builds Ferestre has
+checked, it also falls back when only software Vulkan is available or no
+hardware adapter meets a baseline that includes Vulkan 1.3, a graphics queue
+and descriptor indexing. This is not a full DXVK or 32-bit driver test. Explicit
+Proton renderer settings and DXVK adapter selections take precedence. An
+inconclusive probe leaves Proton's default unchanged. WineD3D does not make
+Direct3D 12 or Vulkan-only games work without Vulkan. For Steam-managed games,
+change the renderer in Steam's launch options.
 
 ## Variables
 
