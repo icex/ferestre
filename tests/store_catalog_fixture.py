@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Account-free catalog IPC fixture. No HTTP or credentials are used."""
+"""Account-free catalog and entitlement IPC fixture. No HTTP or credentials are used."""
 import os, socket, struct, sys, threading, time
 from pathlib import Path
 root=Path(sys.argv[1]);root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -25,7 +25,12 @@ def exact(s,n):
 def run(conn):
  with conn:
   try:
-   magic,size=struct.unpack('<II',exact(conn,8));assert magic==0x58445343 and size<=24000
+   magic,size=struct.unpack('<II',exact(conn,8))
+   if magic==0x58445345 and size==1:
+    # Store entitlement v1 ("ESDX"): only 9CATALOG0001 is owned by the account.
+    n,=struct.unpack('<I',exact(conn,4));pid=exact(conn,n).decode('ascii')
+    conn.sendall(struct.pack('<II',1,pid=='9CATALOG0001'));return
+   assert magic==0x58445343 and size<=24000
    req=exact(conn,size);mode=struct.unpack('<I',req[4:8])[0]
    if b'9BADDECODE00' in req:reply=u(1)+u(0)+u(1)+product(0)[:-3]
    elif b'9FAILQUERY00' in req:reply=u(1)+u(0x80004005)+u(0)

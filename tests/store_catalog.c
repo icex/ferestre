@@ -16,11 +16,14 @@ static BOOLEAN CALLBACK enumerate(const XStoreProduct *p,void *context)
 {
     struct enumeration *e=context;
     unsigned int i;
+    BOOL owned;
     CHECK(p && p->storeId && strlen(p->storeId)==12,"real product ID");
     CHECK(p->title && p->title[0] && p->inAppOfferToken,"owned UTF-8 product strings");
     CHECK(p->skusCount && p->skus && p->skus[0].availabilitiesCount,"SKU and availability data");
     CHECK(p->price.currencyCode && p->price.currencyCode[0],"catalog currency");
-    CHECK(!p->isInUserCollection && !p->skus[0].isInUserCollection,"catalog never invents DLC ownership");
+    owned=!strcmp(p->storeId,"9CATALOG0001");
+    CHECK(!p->isInUserCollection==!owned && !p->skus[0].isInUserCollection==!owned,
+          "catalog DLC is owned exactly when the Store account's entitlement is active");
     for(i=0;i<e->count;i++) CHECK(strcmp(e->ids[i],p->storeId),"no duplicated product across pages");
     if(e->count<2048) snprintf(e->ids[e->count],17,"%s",p->storeId);
     e->count++; e->retained=p;
