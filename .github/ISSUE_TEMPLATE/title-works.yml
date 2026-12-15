@@ -79,16 +79,16 @@ body:
   - type: textarea
     id: how-far
     attributes:
-      label: What you actually did
+      label: What you actually did (optional)
       description: >
-        How far you got and for roughly how long. "Reached the main menu" and
+        Optional, but it helps. How far you got and for roughly how long. "Reached the main menu" and
         "finished chapter two" are very different reports, and only one of them
         is evidence. Say what you did not test as well — saves, video, online.
       placeholder: |
         Played about 3 hours, through the prologue. Saves load and write.
         Cutscene video plays. Did not test multiplayer or controller input.
     validations:
-      required: true
+      required: false
 
   - type: input
     id: executable
