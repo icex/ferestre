@@ -49,6 +49,18 @@ fi
 # .desktop `Exec=` to the AppImage's own path and drop the binary name, so this
 # dispatch -- not the desktop entry -- is what decides which one starts.
 if [ $# -eq 0 ] && [ -x "$APPDIR/usr/bin/ferestre-gui" ]; then
+    # The window links the host's libadwaita and GTK 4. Without them the
+    # loader refuses it before it can show anything, and a click on the icon
+    # does nothing at all. Say what is missing, on the desktop when we can.
+    missing=$(LC_ALL=C ldd "$APPDIR/usr/bin/ferestre-gui" 2>/dev/null | awk '$2 == "=>" && $3 == "not" {print $1}' | tr '\n' ' ')
+    if [ -n "$missing" ]; then
+        msg="Ferestre's window needs libraries this system does not have: ${missing% }. Install libadwaita (1.5 or newer), or run '${APPIMAGE:-ferestre.AppImage} doctor' in a terminal for the exact command."
+        echo "!! $msg" >&2
+        if command -v notify-send >/dev/null 2>&1; then
+            notify-send -a Ferestre -i dialog-error "Ferestre cannot open" "$msg" 2>/dev/null || true
+        fi
+        exit 127
+    fi
     exec "$APPDIR/usr/bin/ferestre-gui"
 fi
 exec "$APPDIR/usr/bin/ferestre" "$@"

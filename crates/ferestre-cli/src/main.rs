@@ -22,6 +22,7 @@
 //!     the rule `tools/xsts_probe.py` already follows.
 
 mod cancel;
+mod desktop;
 mod presence;
 mod self_update;
 
@@ -61,6 +62,9 @@ const EXIT_USAGE: u8 = 2;
 /// should refuse 2 rather than misread it.
 const JSON_SCHEMA: u32 = 1;
 
+/// The desktop entry and icon name, as packaged.
+const APP_ID: &str = "io.github.icex.ferestre";
+
 // ---------------------------------------------------------------------------
 // command line
 // ---------------------------------------------------------------------------
@@ -98,6 +102,16 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Install this AppImage for your user: copy it to ~/.local/bin/ferestre.AppImage and
+    /// add Ferestre to the app menu with its icon. No root needed.
+    #[command(name = "desktop-install", long_flag = "install")]
+    DesktopInstall,
+
+    /// Remove what --install added (the AppImage copy, menu entry and icons).
+    /// Games, accounts and settings stay.
+    #[command(name = "desktop-uninstall", long_flag = "uninstall")]
+    DesktopUninstall,
+
     /// Check this machine for everything a launch needs.
     Doctor,
 
@@ -379,6 +393,8 @@ fn exit_code_for(err: &anyhow::Error) -> u8 {
 fn dispatch(cli: &Cli) -> Result<ExitCode> {
     match &cli.command {
         Cmd::Doctor => cmd_doctor(cli),
+        Cmd::DesktopInstall => desktop::cmd_install(cli),
+        Cmd::DesktopUninstall => desktop::cmd_uninstall(cli),
         Cmd::Diagnostics => {
             let paths = Paths::from_env()?;
             let entries = ferestre_core::diagnostics::read(paths.state_dir())?;
@@ -5865,6 +5881,10 @@ fn doctor_checks(paths: &Paths) -> Vec<Check> {
         );
     }
 
+    if let Some(check) = window_check() {
+        checks.push(check);
+    }
+
     checks.push(if has_i386_loader(Path::new("/lib/ld-linux.so.2")) {
         Check::ok("supporting", "32-bit Linux loader available")
     } else {
@@ -6049,6 +6069,30 @@ fn doctor_checks(paths: &Paths) -> Vec<Check> {
     }
 
     checks
+}
+
+/// Whether the window beside this command can load. Only a warning: the
+/// command line, and every launch it makes, works without it. `None` when no
+/// window was installed with this command (a CLI-only build or a checkout).
+fn window_check() -> Option<Check> {
+    let gui = std::env::current_exe().ok()?.with_file_name("ferestre-gui");
+    if !gui.is_file() {
+        return None;
+    }
+    Some(match ferestre_core::client_deps::missing_libraries(&gui) {
+        Ok(missing) if missing.is_empty() => Check::ok("host", "window libraries available"),
+        Ok(missing) => {
+            let family = ferestre_core::client_deps::family(
+                &ferestre_core::client_deps::os_release_path(),
+                &ferestre_core::client_deps::ostree_marker_path(),
+            );
+            Check::warn("host", "the window cannot open: missing libraries")
+                .with_detail(missing.join(", "))
+                .with_hint(ferestre_core::client_deps::window_hint(family))
+        }
+        Err(error) => Check::warn("host", "could not check the window's libraries")
+            .with_detail(format!("{error:#}")),
+    })
 }
 
 fn has_i386_loader(path: &Path) -> bool {

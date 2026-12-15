@@ -1,5 +1,36 @@
 # Linux dependencies
 
+The [README's quick start](../README.md#1-install-the-system-packages) has one
+command per distribution that installs all of these at once. This page explains
+what each one is for. `ferestre doctor` checks every one of them and names the
+package to install for anything missing.
+
+## libadwaita and GTK 4 for the window
+
+The Ferestre window (`ferestre-gui`) links the host's libadwaita and GTK 4. It
+needs libadwaita 1.5 or newer and GTK 4.10 or newer. The AppImage does not
+bundle them, for the same reason it does not bundle WebKitGTK. Without them the
+loader refuses the window before it can draw anything. The AppImage then prints
+the missing libraries and, where `notify-send` exists, shows them in a desktop
+notification. The command line works without the window.
+
+| Distribution | Command |
+|---|---|
+| Ubuntu 24.04+ / Debian 13+ (and Mint 22+, Pop!_OS, KDE neon) | `sudo apt install libadwaita-1-0 libgtk-4-1` |
+| Fedora (and Nobara) | `sudo dnf install libadwaita` |
+| Arch (and CachyOS, EndeavourOS, Manjaro) | `sudo pacman -Syu libadwaita` |
+| openSUSE Tumbleweed | `sudo zypper install libadwaita-1-0` |
+| Fedora Silverblue, Kinoite, Bazzite | `rpm-ostree install libadwaita`, then restart |
+
+libadwaita brings GTK 4, Graphene and Pango with it. Ubuntu 22.04, Linux Mint
+21 and Debian 12 ship libadwaita 1.1 or 1.2, which is too old: the window
+cannot run there, but the command line can.
+
+`ferestre doctor` reports **window libraries available**. When they are
+missing, it lists them with the command for your distribution.
+
+## 32-bit libraries
+
 Ferestre runs both 64-bit and 32-bit Wine. Install your distribution's 32-bit
 compatibility libraries before starting a title.
 
@@ -11,6 +42,8 @@ compatibility libraries before starting a title.
 
 Run `ferestre doctor` afterwards. It reports **32-bit Linux loader available**
 when Wine can start 32-bit helpers.
+
+## Easy Anti-Cheat and BattlEye
 
 Licensed Xbox packages detected by their Easy Anti-Cheat bootstrapper or
 Easy Anti-Cheat directory also need Python 3 and util-linux (`unshare`, `mount`,

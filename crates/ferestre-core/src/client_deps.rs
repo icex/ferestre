@@ -107,6 +107,18 @@ impl Family {
         }
     }
 
+    /// The package that brings the window's libraries: libadwaita, and
+    /// through it GTK 4, Graphene and Pango. `ferestre-gui` needs libadwaita
+    /// 1.5 and GTK 4.10 or newer, so a distribution shipping older ones has
+    /// the package and still cannot open the window.
+    pub fn window_package(self) -> Option<&'static str> {
+        match self {
+            Family::Debian | Family::Suse => Some("libadwaita-1-0"),
+            Family::Fedora | Family::FedoraAtomic | Family::Arch => Some("libadwaita"),
+            Family::SteamOs => None,
+        }
+    }
+
     pub fn install_command(self, package: &str) -> Option<String> {
         let manager = match self {
             Family::Debian => "sudo apt install",
@@ -205,6 +217,20 @@ impl Missing {
                 "install the packages that provide these libraries; see docs/DEPENDENCIES.md".into()
             }
         }
+    }
+}
+
+/// What to do when the window's libraries are missing, for a terminal.
+pub fn window_hint(family: Option<Family>) -> String {
+    let note = family
+        .and_then(Family::note)
+        .map(|n| format!("; {n}"))
+        .unwrap_or_default();
+    match family.and_then(|f| f.install_command(f.window_package()?)) {
+        Some(command) => format!(
+            "run: {command}   (libadwaita 1.5+ and GTK 4.10+, for the window{note}; see docs/DEPENDENCIES.md)"
+        ),
+        None => "install libadwaita 1.5 or newer (it brings GTK 4) with your distribution's package manager; the command line works without it; see docs/DEPENDENCIES.md".into(),
     }
 }
 
@@ -308,6 +334,27 @@ mod tests {
         Missing {
             libraries: libraries.iter().map(|l| l.to_string()).collect(),
             family,
+        }
+    }
+
+    #[test]
+    fn the_window_hint_names_the_libadwaita_package_for_each_distribution() {
+        let cases = [
+            (Family::Arch, "run: sudo pacman -S libadwaita "),
+            (Family::Debian, "run: sudo apt install libadwaita-1-0 "),
+            (Family::Fedora, "run: sudo dnf install libadwaita "),
+            (Family::FedoraAtomic, "run: rpm-ostree install libadwaita "),
+            (Family::Suse, "run: sudo zypper install libadwaita-1-0 "),
+        ];
+        for (family, start) in cases {
+            let hint = window_hint(Some(family));
+            assert!(hint.starts_with(start), "{family:?}: {hint}");
+        }
+        assert!(window_hint(Some(Family::FedoraAtomic)).contains("restart"));
+        for family in [None, Some(Family::SteamOs)] {
+            let hint = window_hint(family);
+            assert!(!hint.contains("run:"), "{family:?}: {hint}");
+            assert!(hint.contains("libadwaita 1.5"), "{hint}");
         }
     }
 
