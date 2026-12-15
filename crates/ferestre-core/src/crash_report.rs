@@ -318,8 +318,7 @@ impl Kind {
     /// read, and searched, without labels.
     pub fn tag(self) -> &'static str {
         match self {
-            Kind::Crash => "[crash]",
-            Kind::Problem => "[problem]",
+            Kind::Crash | Kind::Problem => "[crash]",
             Kind::Playable => "[playable]",
         }
     }

@@ -1,6 +1,6 @@
 name: "Title report: it does not work"
 description: A Store / GDK title that does not download, does not start, or breaks partway.
-title: "[problem] "
+title: "[crash] "
 labels: ["bug"]
 body:
   - type: markdown
