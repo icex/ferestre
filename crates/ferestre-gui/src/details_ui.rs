@@ -166,8 +166,34 @@ impl Main {
     }
 }
 
+/// The details page's smaller buttons, besides the reports: what the row
+/// menu leaves out to stay short.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum More {
+    /// To another drive or folder: an installed Store title, not while it
+    /// runs or installs.
+    Move,
+    /// Forget a local game; its files stay. Not while it runs.
+    RemoveFromLibrary,
+}
+
+impl More {
+    pub fn of(row: &LibraryRow) -> Vec<More> {
+        let mut all = Vec::new();
+        let busy = matches!(row.action, Action::Stop | Action::Installing);
+        if row.installed && !row.local && !busy {
+            all.push(More::Move);
+        }
+        if row.local && row.action != Action::Stop {
+            all.push(More::RemoveFromLibrary);
+        }
+        all
+    }
+}
+
 /// `known` is what the window knows already. A local game has no Store page,
 /// and its id is not sent anywhere.
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     ui: &Ui,
     product_id: &str,
@@ -176,6 +202,7 @@ pub fn open(
     report: &compat::Report,
     local: bool,
     main: &[Main],
+    more: &[More],
 ) {
     let dialog = adw::Dialog::builder()
         .title(name)
@@ -234,7 +261,7 @@ pub fn open(
         overview.append(&line);
     }
     overview.append(&compat::section(report));
-    overview.append(&report_buttons(ui, product_id, name));
+    overview.append(&more_buttons(ui, &dialog, product_id, name, more));
     let mut page_parts = None;
     if !local {
         let content = adw::ButtonContent::builder()
@@ -426,15 +453,65 @@ fn chip_box(texts: &[String]) -> gtk::FlowBox {
     chips
 }
 
-/// "Report a problem" and "Report playable": GitHub reports with the game,
-/// the system and the launch log filled in, personal details removed.
-fn report_buttons(ui: &Ui, product_id: &str, name: &str) -> gtk::Box {
+/// Move location and Remove from library when they apply, then "Report a
+/// problem" and "Report playable": GitHub reports with the game, the system
+/// and the launch log filled in, personal details removed.
+fn more_buttons(
+    ui: &Ui,
+    dialog: &adw::Dialog,
+    product_id: &str,
+    name: &str,
+    more: &[More],
+) -> gtk::FlowBox {
     use ferestre_core::crash_report::Kind;
-    let row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(10)
+    let row = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(10)
+        .row_spacing(10)
+        .max_children_per_line(4)
         .halign(gtk::Align::Start)
         .build();
+    for what in more {
+        let (icons, text, destructive): (&[&str], &str, bool) = match what {
+            More::Move => (
+                &["go-jump-symbolic", "folder-symbolic"],
+                "Move location",
+                false,
+            ),
+            More::RemoveFromLibrary => (
+                &["user-trash-symbolic", "edit-delete-symbolic"],
+                "Remove from library",
+                true,
+            ),
+        };
+        let content = adw::ButtonContent::builder()
+            .icon_name(icon_name(icons))
+            .label(text)
+            .build();
+        let button = gtk::Button::builder().child(&content).build();
+        if destructive {
+            button.add_css_class("destructive-action");
+        }
+        button.update_property(&[gtk::accessible::Property::Label(text)]);
+        let (ui, dialog, product_id, name, what) = (
+            ui.clone(),
+            dialog.downgrade(),
+            product_id.to_string(),
+            name.to_string(),
+            *what,
+        );
+        button.connect_clicked(move |_| {
+            // Its own dialog follows; this one would sit under it.
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+            match what {
+                More::Move => choose_move(&ui, &product_id, &name),
+                More::RemoveFromLibrary => confirm_forget_local(&ui, &product_id, &name),
+            }
+        });
+        row.insert(&button, -1);
+    }
     for (icons, text, kind) in [
         (
             &["dialog-warning-symbolic"][..],
@@ -461,7 +538,7 @@ fn report_buttons(ui: &Ui, product_id: &str, name: &str) -> gtk::Box {
         button.connect_clicked(move |_| {
             crate::crash_ui::open(&ui, &product_id, &name, kind, None);
         });
-        row.append(&button);
+        row.insert(&button, -1);
     }
     row
 }

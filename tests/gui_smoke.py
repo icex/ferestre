@@ -517,7 +517,7 @@ def toggle_row_menu(app, frame, title, want_open):
     raise Failure(f"timed out waiting for {title}'s menu to " + ("open" if want_open else "close"))
 
 
-MENU_ITEMS = {"Launch", "Game details", "Move location", "Add to Steam", "Edit launch settings", "Delete"}
+MENU_ITEMS = {"Launch", "Game details", "Move location", "Remove from library", "Add to Steam", "Edit launch settings", "Delete"}
 
 
 def row_menu_offers(app, frame, title):
@@ -536,6 +536,13 @@ def row_action(app, frame, item, title=None):
             return name
         toggle_row_menu(app, frame, name, False)
     raise Failure(f"no row offers {item!r}")
+
+
+def details_action(app, frame, button, title):
+    """Click `button` on `title`'s details page, which closes it: Move
+    location and Remove from library live there, not in the row menu."""
+    row_action(app, frame, "Game details", title)
+    click_named(app, button, f"{button!r} on the details page")
 
 
 def check_game_row_layout(root, title, size, action):

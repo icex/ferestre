@@ -73,7 +73,7 @@ summary="Synthetic move fixture"
             s.select_in_list(frame,'Installed')
             s.wait_for(frame,lambda r:s.row_menus(r).get(TITLE),'installed game',time.monotonic()+20)
             time.sleep(1)
-            s.row_action(app,frame,'Move location',TITLE)
+            s.details_action(app,frame,'Move location',TITLE)
             # Older GTK exposes the title on a label rather than the modal.
             dialog=s.wait_for(app,lambda r:r if f'Move {TITLE}?' in s.texts(r) else None,'move dialog',time.monotonic()+20)
             entry=s.wait_for(dialog,lambda r:next((n for n in s.find_all(r,role='text',name='Move to') if n.get_editable_text_iface()),None),'destination entry',time.monotonic()+10)
@@ -121,7 +121,7 @@ summary="Synthetic move fixture"
             library=home/'cancel-library'
             library.mkdir()
             s.wait_for(app,lambda r:not any(t.startswith('Moving '+TITLE) for t in s.texts(r)), 'move completion',time.monotonic()+10)
-            s.row_action(app,frame,'Move location',TITLE)
+            s.details_action(app,frame,'Move location',TITLE)
             dialog=s.wait_for(app,lambda r:r if f'Move {TITLE}?' in s.texts(r) else None,'second move dialog',time.monotonic()+10)
             entry=next(n for n in s.find_all(dialog,role='text',name='Move to') if n.get_editable_text_iface())
             Atspi.EditableText.set_text_contents(entry.get_editable_text_iface(),str(library))
