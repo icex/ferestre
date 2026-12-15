@@ -1878,7 +1878,7 @@ print(":: done", flush=True)
                  "the automatic update check to finish", time.monotonic() + TIMEOUT)
         wait_for(frame, lambda root: row_menus(root) or None,
                  "the installed game's row menu", time.monotonic() + TIMEOUT)
-        row_action(app, frame, "Delete")
+        details_action(app, frame, "Uninstall Minecraft for Windows", "Minecraft for Windows")
         wait_for(frame, lambda root: any("Remove Minecraft for Windows?" in t for t in texts(root)),
                  "the removal confirmation", time.monotonic() + TIMEOUT)
         click_named(frame, "Remove")

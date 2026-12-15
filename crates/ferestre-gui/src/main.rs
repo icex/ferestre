@@ -3897,21 +3897,9 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             );
         }
     }
-    // Move location and Remove from library are on the details page
-    // (`details_ui::More`): the menu keeps what is done often.
-    // Anything on disk can be removed, recipe or not -- and the rows that most
-    // need it are the ones with no recipe, or a download that stopped, because
-    // a failed install leaves exactly that. Not while it runs: its files, and
-    // with the box ticked its saves, would go from under it.
-    let on_disk = row.installed || row.action == Action::Resume;
-    if !row.local && on_disk && row.action != Action::Stop {
-        let (ui, product_id, name) = (ui.clone(), row.product_id.clone(), row.name.clone());
-        item(
-            "user-trash-symbolic",
-            "Delete",
-            Box::new(move || confirm_remove(&ui, &product_id, &name)),
-        );
-    }
+    // Move location, Uninstall and Remove from library are on the details
+    // page (`details_ui::Main` and `More`): the menu keeps what is done
+    // often.
     actions.append(&more);
 
     // A title the runtime cannot start keeps its Play button, and pressing it

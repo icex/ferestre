@@ -9,6 +9,8 @@ pub enum Main {
     Launch(String, String),
     Install(String, String),
     Resume(String, String),
+    /// To another drive or folder.
+    Move(String, String),
     Uninstall(String, String),
     Update(String, String),
     /// Describe how it starts.
@@ -29,7 +31,13 @@ impl Main {
             .unwrap_or_else(|| (row.product_id.clone(), row.name.clone()));
         match row.action {
             Action::Install if !row.local => return vec![Main::Install(id, name)],
-            Action::Resume if !row.local => return vec![Main::Resume(id, name)],
+            // A download that stopped leaves files: they can go too.
+            Action::Resume if !row.local => {
+                return vec![
+                    Main::Resume(id, name),
+                    Main::Uninstall(row.product_id.clone(), row.name.clone()),
+                ];
+            }
             Action::Stop => {
                 // A bundle row runs its child, under the child's id.
                 let running = ui.running.borrow();
@@ -68,8 +76,10 @@ impl Main {
             }
             _ => {}
         }
-        // As the menu's Delete: what is on disk is the row's own.
+        // What is on disk is the row's own. Running and installing rows
+        // returned above, so it can be moved.
         if row.installed && !row.local {
+            all.push(Main::Move(row.product_id.clone(), row.name.clone()));
             all.push(Main::Uninstall(row.product_id.clone(), row.name.clone()));
         }
         all
@@ -80,6 +90,7 @@ impl Main {
             Main::Launch(..) => "Launch",
             Main::Install(..) => "Install",
             Main::Resume(..) => "Resume install",
+            Main::Move(..) => "Move location",
             Main::Uninstall(..) => "Uninstall",
             Main::Update(..) => "Update",
             Main::SetUp(..) => "Set up",
@@ -122,6 +133,11 @@ impl Main {
                 "destructive-action",
                 name,
             ),
+            Main::Move(_, name) => (
+                ["go-jump-symbolic", "folder-symbolic"],
+                "details-move",
+                name,
+            ),
             Main::Uninstall(_, name) => (
                 ["user-trash-symbolic", "edit-delete-symbolic"],
                 "destructive-action",
@@ -135,7 +151,8 @@ impl Main {
         content.append(&gtk::Label::new(Some(self.label())));
         let button = gtk::Button::builder()
             .child(&content)
-            .width_request(220)
+            // Four fit in the dialog: Launch, Update, Move location, Uninstall.
+            .width_request(190)
             .height_request(54)
             .css_classes(["pill", "details-main", class])
             .build();
@@ -152,6 +169,7 @@ impl Main {
                 Main::Launch(id, name) => spawn_title(&ui, id, name),
                 Main::Install(id, name) => confirm_install(&ui, id, name),
                 Main::Resume(id, name) => resume_download(&ui, id, name),
+                Main::Move(id, name) => choose_move(&ui, id, name),
                 Main::Uninstall(id, name) => confirm_remove(&ui, id, name),
                 Main::Update(id, name) => update_download(&ui, id, name),
                 Main::SetUp(id, name) => open_editor(&ui, id, name),
@@ -170,9 +188,6 @@ impl Main {
 /// menu leaves out to stay short.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum More {
-    /// To another drive or folder: an installed Store title, not while it
-    /// runs or installs.
-    Move,
     /// Forget a local game; its files stay. Not while it runs.
     RemoveFromLibrary,
 }
@@ -180,10 +195,6 @@ pub enum More {
 impl More {
     pub fn of(row: &LibraryRow) -> Vec<More> {
         let mut all = Vec::new();
-        let busy = matches!(row.action, Action::Stop | Action::Installing);
-        if row.installed && !row.local && !busy {
-            all.push(More::Move);
-        }
         if row.local && row.action != Action::Stop {
             all.push(More::RemoveFromLibrary);
         }
@@ -310,8 +321,9 @@ pub fn open(
         for (index, what) in main.iter().enumerate() {
             let button = what.button(ui, &dialog);
             bar.append(&button);
-            // Never what takes something away.
-            if index == 0 && !matches!(what, Main::Uninstall(..) | Main::Stop(..)) {
+            // Never what takes something away, or moves it.
+            if index == 0 && !matches!(what, Main::Uninstall(..) | Main::Stop(..) | Main::Move(..))
+            {
                 dialog.set_default_widget(Some(&button));
                 dialog.set_focus(Some(&button));
             }
@@ -453,7 +465,7 @@ fn chip_box(texts: &[String]) -> gtk::FlowBox {
     chips
 }
 
-/// Move location and Remove from library when they apply, then "Report a
+/// Remove from library when it applies, then "Report a
 /// problem" and "Report playable": GitHub reports with the game, the system
 /// and the launch log filled in, personal details removed.
 fn more_buttons(
@@ -473,11 +485,6 @@ fn more_buttons(
         .build();
     for what in more {
         let (icons, text, destructive): (&[&str], &str, bool) = match what {
-            More::Move => (
-                &["go-jump-symbolic", "folder-symbolic"],
-                "Move location",
-                false,
-            ),
             More::RemoveFromLibrary => (
                 &["user-trash-symbolic", "edit-delete-symbolic"],
                 "Remove from library",
@@ -506,7 +513,6 @@ fn more_buttons(
                 dialog.close();
             }
             match what {
-                More::Move => choose_move(&ui, &product_id, &name),
                 More::RemoveFromLibrary => confirm_forget_local(&ui, &product_id, &name),
             }
         });
