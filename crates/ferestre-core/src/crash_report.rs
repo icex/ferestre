@@ -130,8 +130,15 @@ fn strip_ansi(text: &str) -> String {
 
 /// Every occurrence of `word`, case ignored, that is not part of a longer
 /// word.
+/// One character, case folded: lowercased, and the final sigma as any other
+/// (`str::to_lowercase` would make a word-final Σ into ς, a lone `char` σ).
+fn fold(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c })
+}
+
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let needle = word.to_lowercase();
+    // Folded one character at a time, the same way as the text below.
+    let needle: String = word.chars().flat_map(fold).collect();
     if needle.is_empty() {
         return text.to_string();
     }
@@ -142,7 +149,7 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
     let mut origin: Vec<(usize, usize)> = Vec::with_capacity(text.len());
     for (at, c) in text.char_indices() {
         let before = lower.len();
-        lower.extend(c.to_lowercase());
+        lower.extend(fold(c));
         origin.extend(std::iter::repeat_n(
             (at, at + c.len_utf8()),
             lower.len() - before,
@@ -600,6 +607,13 @@ mod tests {
         };
         let out = redact("İ joined: ȘTEFĂNEL, ștefănel; Ștefănelescu stays", &p);
         assert_eq!(out, "İ joined: <private>, <private>; Ștefănelescu stays");
+        // A word ending in Σ, which lowercases differently at a word's end.
+        let p = Private {
+            home: None,
+            words: vec!["ΟΔΥΣΣΕΑΣ".into()],
+        };
+        let out = redact("player ΟΔΥΣΣΕΑΣ and οδυσσεας left", &p);
+        assert_eq!(out, "player <private> and <private> left");
     }
 
     #[test]
