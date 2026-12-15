@@ -1,0 +1,13 @@
+# Ferestre 0.1.33
+
+Pairs with runtime 11.0.20261202.1. This is a launcher release, not a new runtime.
+
+- **Install the AppImage into the system.** `ferestre.AppImage --install` copies it to `~/.local/bin`, adds a `ferestre` command, an app-menu entry and icons; `--uninstall` removes them. The README's install steps are now per distribution (Arch and CachyOS, Fedora and Nobara, Bazzite and Silverblue, Ubuntu, Mint, Pop and Debian, openSUSE), and include libadwaita, which some Arch installs lacked. When the window's libraries are missing, the AppImage now says which package to install instead of failing silently, and `ferestre doctor` checks for them. [PR #69](https://github.com/icex/ferestre/pull/69)
+- **Import from Epic Games.** **+ → Import from Epic Games**, or `ferestre import-epic`, lists the Windows games the Epic Games Launcher installed, with Epic's artwork. **Play** asks the Epic Games Launcher to start them, so Epic's sign-in, updates, anti-cheat and cloud saves stay as they are. Tested with Fortnite and Rocket League installed by the native Linux launcher: both were found and imported, and Play produced the Epic launch link; starting them through Epic is not yet confirmed on this release.
+- **Crash, problem and playable reports.** When a game crashes or cannot start, Ferestre offers to report it. **Report a problem…** and **Report playable…** are on each game's menu and details page, and `ferestre report <id>` does the same from a terminal. The browser opens a GitHub issue filled in with the game, versions, system and the end of the game's own launch log, with the user name, home folder, gamertag, XUID, e-mail addresses and tokens removed. Nothing is sent until you submit it. Titles start with `[crash]` or `[playable]`, and the report forms add the `bug` or `playable` label.
+- **First launch.** Tiles still waiting for their name or artwork are blurred under a spinner, and the library says it is setting up while most names are missing.
+- **Home search** also finds Game Pass games, not only the library.
+- **Tidier menus.** **Move location** sits between Launch and Uninstall on the details page, and **Remove from library** for local games is there too; the tile menu no longer repeats **Delete**. A download that stopped can be uninstalled from its details page.
+- **Window controls on the right** stay at the window's edge, with the fullscreen button inside them.
+
+The window changes were tested in a private, software-rendered session; the report redaction was checked against every launch log on the maintainer's machine, with no account name, XUID or home path left in.
