@@ -16,21 +16,28 @@ fn has_buttons(side: &str) -> bool {
         .any(|name| matches!(name.trim(), "close" | "minimize" | "maximize" | "icon"))
 }
 
+/// The desktop's end-side controls, packed into `content` before anything
+/// else is, so they sit at the window's very edge: the outermost thing at
+/// the end of a header bar is the first one packed there.
+pub(super) fn end_controls(content: &adw::HeaderBar) -> gtk::WindowControls {
+    let end_controls = gtk::WindowControls::new(gtk::PackType::End);
+    content.set_show_end_title_buttons(false);
+    content.pack_end(&end_controls);
+    end_controls
+}
+
 pub(super) fn install(
     window: &adw::ApplicationWindow,
     split: &adw::NavigationSplitView,
     sidebar: &adw::HeaderBar,
     content: &adw::HeaderBar,
+    end_controls: &gtk::WindowControls,
 ) {
     // A full group of start-side controls would force the icon rail wider.
     // Use the same desktop layout at the start of the content header while
     // both panes are visible. Adwaita handles the other layouts itself.
     let rail_controls = gtk::WindowControls::new(gtk::PackType::Start);
     content.pack_start(&rail_controls);
-    // Pack the desktop controls inside the fullscreen button at the end.
-    let end_controls = gtk::WindowControls::new(gtk::PackType::End);
-    content.set_show_end_title_buttons(false);
-    content.pack_end(&end_controls);
     let (weak_window, weak_split, weak_sidebar, weak_content, weak_rail_controls, weak_end) = (
         window.downgrade(),
         split.downgrade(),

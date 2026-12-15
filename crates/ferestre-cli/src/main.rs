@@ -253,6 +253,14 @@ enum Cmd {
         runtime: Option<String>,
     },
 
+    /// Import the games the Epic Games Launcher installed as local games that
+    /// Play starts through the launcher. Its files are only read.
+    ImportEpic {
+        /// Show what would be imported, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Import non-Steam shortcuts from Steam as local games. Steam's files are
     /// only read.
     ImportSteam {
@@ -471,6 +479,7 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
             },
         ),
         Cmd::ImportSteam { dry_run, user } => cmd_import_steam(cli, *dry_run, user.as_deref()),
+        Cmd::ImportEpic { dry_run } => cmd_import_epic(cli, *dry_run),
         Cmd::InstallRuntime { allow_downgrade } => cmd_install_runtime(cli, *allow_downgrade),
         Cmd::InspectPackage { path } => cmd_inspect_package(cli, path),
         Cmd::Neural { command } => cmd_neural(cli, command),
@@ -1343,13 +1352,19 @@ fn run_title(
     if let Some(recipe) = recipes_from(cli, paths)?
         .1
         .into_iter()
-        .find(|r| r.matches(title) && r.launch.steam_app_id.is_some())
+        .find(|r| r.matches(title) && r.launch.other_launcher().is_some())
     {
         if !args.is_empty() {
-            return Err(usage(
-                "Steam starts this game with its own launch options; set them in Steam's \
-                 Properties",
-            ));
+            return Err(usage(match recipe.launch.other_launcher() {
+                Some(ferestre_core::recipe::OtherLauncher::Epic(_)) => {
+                    "the Epic Games Launcher starts this game with its own settings; set \
+                     arguments there"
+                }
+                _ => {
+                    "Steam starts this game with its own launch options; set them in Steam's \
+                     Properties"
+                }
+            }));
         }
         return run_through_steam(
             cli,
@@ -1393,10 +1408,10 @@ fn run_title(
     launch_prepared(paths, prepared, request.force)
 }
 
-/// Play for a game Steam installed: neural rendering is checked and its
-/// DLL overrides written into the game's own prefix, then Steam is asked to
-/// start the game, which it does with its own Proton and launch options.
-/// Returns once Steam has been asked.
+/// Play for a game Steam or the Epic Games Launcher installed: neural
+/// rendering is checked and its DLL overrides written into the game's own
+/// prefix, then that launcher is asked to start the game, which it does with
+/// its own Proton and launch options. Returns once it has been asked.
 fn run_through_steam(
     cli: &Cli,
     paths: &Paths,
@@ -1404,17 +1419,23 @@ fn run_through_steam(
     request: LaunchRequest,
     ctx: &neural::Context,
 ) -> Result<ExitCode> {
+    use ferestre_core::recipe::OtherLauncher;
     use ferestre_core::steam_games;
-    let app_id = recipe
-        .launch
-        .steam_app_id
-        .ok_or_else(|| anyhow!("{} is not a Steam game", recipe.title.name))?;
+    let launcher = recipe.launch.other_launcher().ok_or_else(|| {
+        anyhow!(
+            "{} is not started by Steam or the Epic Games Launcher",
+            recipe.title.name
+        )
+    })?;
     let product_id = recipe.title.product_id.to_ascii_uppercase();
     let game_dir = paths.install_dir(recipe)?;
     let executable = ferestre_core::local::executable_path(recipe)
         .unwrap_or_else(|| game_dir.join(&recipe.launch.executable));
     let path = std::env::var_os("PATH");
-    let (program, args) = steam_games::launch_command(app_id, path.as_deref());
+    let (program, args) = match launcher {
+        OtherLauncher::Steam(app_id) => steam_games::launch_command(app_id, path.as_deref()),
+        OtherLauncher::Epic(app) => ferestre_core::epic_games::launch_command(app),
+    };
     // A shortcut to a script has none until the person names the one its
     // script uses.
     let compatdata = recipe.install.prefix.as_deref().map(PathBuf::from);
@@ -1428,7 +1449,8 @@ fn run_through_steam(
         if cli.json {
             print_json(&json!({
                 "schema": JSON_SCHEMA,
-                "steam_app_id": app_id,
+                "steam_app_id": recipe.launch.steam_app_id,
+                "epic_app": recipe.launch.epic_app,
                 "program": program,
                 "args": args,
                 "dll_overrides": dlls,
@@ -1496,9 +1518,10 @@ fn run_through_steam(
             let exe_dir = neural::apply::exe_dir(&game_dir, &recipe.launch.executable);
             if neural::apply::needs_layer_env(entry, &exe_dir) {
                 eprintln!(
-                    "-- neural rendering: {} needs a Vulkan layer a game Steam starts cannot be \
+                    "-- neural rendering: {} needs a Vulkan layer a game {} starts cannot be \
                      given; choose another network",
-                    entry.model.as_str()
+                    entry.model.as_str(),
+                    launcher.name()
                 );
             }
         }
@@ -1522,15 +1545,23 @@ fn run_through_steam(
         };
         match written {
             Ok(()) if !dlls.is_empty() => eprintln!(
-                ":: neural rendering: {} loads {} native first in its Steam prefix",
+                ":: neural rendering: {} loads {} native first in its {} prefix",
                 program_name,
-                dlls.join(", ")
+                dlls.join(", "),
+                match launcher {
+                    OtherLauncher::Steam(_) => "Steam",
+                    OtherLauncher::Epic(_) => "Epic",
+                }
             ),
             Ok(()) => {}
             Err(e) => eprintln!("-- neural rendering is off for this launch: {e:#}"),
         }
     }
-    eprintln!(":: asking Steam to start {}", recipe.title.name);
+    eprintln!(
+        ":: asking {} to start {}",
+        launcher.name(),
+        recipe.title.name
+    );
     let status = std::process::Command::new(&program)
         .args(&args)
         .stdin(std::process::Stdio::null())
@@ -1538,7 +1569,7 @@ fn run_through_steam(
         .stderr(std::process::Stdio::null())
         .spawn()
         .with_context(|| format!("starting {program}"))?;
-    // Steam hands the request to its running copy and exits; a Steam that
+    // The launcher hands the request to its running copy and exits; one that
     // was not running stays up, and is not this launch's to wait for.
     drop(status);
     Ok(ExitCode::SUCCESS)
@@ -2833,8 +2864,44 @@ fn cmd_import_steam(cli: &Cli, dry_run: bool, user: Option<&str>) -> Result<Exit
 /// local game. Nothing under a Steam root is written; with `dry_run`,
 /// nothing at all.
 fn import_steam(cli: &Cli, paths: &Paths, dry_run: bool, user: Option<&str>) -> Result<ExitCode> {
+    let candidates = ferestre_core::steam_import::plan(paths, user)?;
+    import_candidates(
+        cli,
+        paths,
+        dry_run,
+        &candidates,
+        "no non-Steam shortcuts found",
+    )
+}
+
+fn cmd_import_epic(cli: &Cli, dry_run: bool) -> Result<ExitCode> {
+    let paths = Paths::from_env()?;
+    let data = ferestre_core::epic_games::data_dir().ok_or_else(|| {
+        anyhow!("HOME is not set, so the Epic Games Launcher's folder is unknown")
+    })?;
+    import_epic(cli, &paths, &data, dry_run)
+}
+
+/// `import-epic`: every game the Epic Games Launcher installed becomes a
+/// local game Play starts through that launcher. Its files are only read.
+fn import_epic(cli: &Cli, paths: &Paths, data: &Path, dry_run: bool) -> Result<ExitCode> {
+    let candidates = ferestre_core::epic_games::plan(paths, data)?;
+    let none = format!(
+        "no games installed by the Epic Games Launcher found in {}",
+        data.display()
+    );
+    import_candidates(cli, paths, dry_run, &candidates, &none)
+}
+
+/// Print what an import found and, unless `dry_run`, write it.
+fn import_candidates(
+    cli: &Cli,
+    paths: &Paths,
+    dry_run: bool,
+    candidates: &[ferestre_core::steam_import::Candidate],
+    none: &str,
+) -> Result<ExitCode> {
     use ferestre_core::steam_import::{self, ImportStatus, RuntimeFound};
-    let candidates = steam_import::plan(paths, user)?;
     let status = |c: &steam_import::Candidate| match &c.status {
         ImportStatus::New => "new".to_owned(),
         ImportStatus::Kept => "kept".to_owned(),
@@ -2851,12 +2918,16 @@ fn import_steam(cli: &Cli, paths: &Paths, dry_run: bool, user: Option<&str>) -> 
     let runtime = |c: &steam_import::Candidate| match &c.runtime {
         RuntimeFound::Tool(dir) => dir.display().to_string(),
         RuntimeFound::Missing(name) => format!("missing: {name}"),
-        RuntimeFound::Unset => "Ferestre".to_owned(),
+        RuntimeFound::Unset => match c.recipe.as_ref().and_then(|r| r.launch.other_launcher()) {
+            Some(ferestre_core::recipe::OtherLauncher::Steam(_)) => "Steam".to_owned(),
+            Some(ferestre_core::recipe::OtherLauncher::Epic(_)) => "Epic".to_owned(),
+            None => "Ferestre".to_owned(),
+        },
     };
     let report = if dry_run {
         None
     } else {
-        Some(steam_import::apply(paths, &candidates)?)
+        Some(steam_import::apply(paths, candidates)?)
     };
 
     if cli.json {
@@ -2886,7 +2957,7 @@ fn import_steam(cli: &Cli, paths: &Paths, dry_run: bool, user: Option<&str>) -> 
             "candidates": rows,
         }));
     } else if candidates.is_empty() {
-        println!("no non-Steam shortcuts found");
+        println!("{none}");
     } else {
         let mut rows = vec![vec![
             "STATUS".to_owned(),
@@ -2907,7 +2978,7 @@ fn import_steam(cli: &Cli, paths: &Paths, dry_run: bool, user: Option<&str>) -> 
         print!("{}", table(&rows));
     }
     if !cli.json {
-        for c in &candidates {
+        for c in candidates {
             for warning in &c.warnings {
                 eprintln!("-- {warning}");
             }

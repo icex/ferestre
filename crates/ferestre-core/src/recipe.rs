@@ -139,6 +139,53 @@ pub struct Launch {
     /// executable only says where neural rendering goes. Local games only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steam_app_id: Option<u32>,
+    /// A game the Epic Games Launcher installed, as
+    /// `<namespace>:<catalog item id>:<app name>`: Play asks the launcher to
+    /// start it (`com.epicgames.launcher://apps/<this>?action=launch`), so its
+    /// sign-in, anti-cheat, updates and Proton apply. Local games only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic_app: Option<String>,
+}
+
+/// The launcher that starts a game it installed, in place of Ferestre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherLauncher<'a> {
+    Steam(u32),
+    Epic(&'a str),
+}
+
+impl OtherLauncher<'_> {
+    /// Its name, as a sentence uses it: "Steam", "the Epic Games Launcher".
+    pub fn name(self) -> &'static str {
+        match self {
+            OtherLauncher::Steam(_) => "Steam",
+            OtherLauncher::Epic(_) => "the Epic Games Launcher",
+        }
+    }
+}
+
+impl Launch {
+    /// The launcher that starts this game, when one does.
+    pub fn other_launcher(&self) -> Option<OtherLauncher<'_>> {
+        match (self.steam_app_id, self.epic_app.as_deref()) {
+            (Some(id), _) => Some(OtherLauncher::Steam(id)),
+            (None, Some(app)) => Some(OtherLauncher::Epic(app)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Whether `app` is `<namespace>:<catalog item id>:<app name>`, each part
+/// letters, digits, `.`, `_` or `-`.
+pub fn is_epic_app(app: &str) -> bool {
+    let parts: Vec<&str> = app.split(':').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.len() <= 64
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -421,6 +468,11 @@ impl Recipe {
             if self.launch.steam_app_id.is_some() {
                 anyhow::bail!("[launch].steam-app-id: only a local game is started by Steam");
             }
+            if self.launch.epic_app.is_some() {
+                anyhow::bail!(
+                    "[launch].epic-app: only a local game is started by the Epic Games Launcher"
+                );
+            }
             return Ok(());
         }
         if !self.launch.localized_executables.is_empty() {
@@ -463,6 +515,28 @@ impl Recipe {
                 "[launch].steam-app-id: Steam starts this game with its own launch options; \
                  set arguments, wrappers and environment in Steam's Properties, not here"
             );
+        }
+        if self.launch.epic_app.is_some()
+            && (!self.launch.args.is_empty()
+                || !self.launch.wrapper.is_empty()
+                || !self.launch.env.is_empty()
+                || self.launch.working_dir.is_some())
+        {
+            anyhow::bail!(
+                "[launch].epic-app: the Epic Games Launcher starts this game with its own \
+                 settings; set arguments there, not here"
+            );
+        }
+        if self.launch.steam_app_id.is_some() && self.launch.epic_app.is_some() {
+            anyhow::bail!("[launch]: a game is started by Steam or by Epic, not both");
+        }
+        if self
+            .launch
+            .epic_app
+            .as_deref()
+            .is_some_and(|app| !is_epic_app(app))
+        {
+            anyhow::bail!("[launch].epic-app must be <namespace>:<catalog item id>:<app name>");
         }
         if self.launch.steam_app_id == Some(0) {
             anyhow::bail!("[launch].steam-app-id must not be 0");
@@ -660,6 +734,7 @@ impl Recipe {
                 wrapper: Vec::new(),
                 working_dir: None,
                 steam_app_id: None,
+                epic_app: None,
             },
             runtime: Runtime::default(),
             status: Status {
@@ -1512,6 +1587,60 @@ summary = "Imported from Steam"
             .unwrap_err()
             .to_string();
             assert!(err.contains("Steam"), "{extra}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_epic_app_is_for_a_local_game_epic_starts_alone() {
+        let with = |id: &str, kind: &str, launch: &str| {
+            Recipe::parse(&bare(id, kind).replace(
+                "executable = \"G.exe\"\n",
+                &format!("executable = \"G.exe\"\n{launch}"),
+            ))
+        };
+        const APP: &str = "fn:4fe75bbc5a674f4f9b356b5c90567da5:Fortnite";
+        let epic = with(
+            "LOCAL-EPIC-FORTNITE",
+            "kind = \"local\"\n",
+            &format!("epic-app = \"{APP}\"\n"),
+        )
+        .unwrap();
+        assert_eq!(epic.launch.other_launcher(), Some(OtherLauncher::Epic(APP)));
+        let again = Recipe::parse(&epic.to_toml().unwrap()).unwrap();
+        assert_eq!(again.launch.epic_app.as_deref(), Some(APP));
+        assert!(with("9ZZTESTNEW1", "", &format!("epic-app = \"{APP}\"\n")).is_err());
+        for bad in [
+            "fn:x",
+            "a:b:c:d",
+            "fn::Fortnite",
+            "fn:x:Fort nite",
+            "fn:x:a/b",
+        ] {
+            assert!(
+                with(
+                    "LOCAL-G",
+                    "kind = \"local\"\n",
+                    &format!("epic-app = \"{bad}\"\n")
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(with(
+            "LOCAL-G",
+            "kind = \"local\"\n",
+            &format!("epic-app = \"{APP}\"\nsteam-app-id = 5\n")
+        )
+        .is_err());
+        for extra in ["args = [\"-x\"]\n", "env = { A = \"1\" }\n"] {
+            let err = with(
+                "LOCAL-G",
+                "kind = \"local\"\n",
+                &format!("epic-app = \"{APP}\"\n{extra}"),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("Epic"), "{extra}: {err}");
         }
     }
 

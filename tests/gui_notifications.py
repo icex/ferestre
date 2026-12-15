@@ -11,7 +11,8 @@ fake `ferestre run` that waits for a file), this checks that:
   Launch Game 1", "Launch Game 2 added to Downloads") are all on screen at
   once in a 1280x900 window;
 - "Dismiss notification" removes that one and leaves the others;
-- a launch that fails replaces its own "Starting ..." with the failure;
+- a launch that fails replaces its own "Starting ..." with the failure,
+  and asks whether to report it ("Not now" closes the question);
 - the keyboard reaches them: F6 from the navigation puts the focus on the
   newest, Escape dismisses it and puts the focus back on the content.
 
@@ -127,6 +128,15 @@ def main():
                                for t in alerts(r)), "the failure notification")
             s.check("Starting Launch Game 0" not in alerts(frame),
                     "the failure replaces the stale Starting notification", frame)
+            # A launch that fails asks whether to report it, and the toast
+            # keeps a Report button for later. "Not now" opens nothing.
+            def not_now(r):
+                return next(iter(s.find_all(r, name="Not now")), None)
+            s.check(wait(not_now, "the offer to report the failure") is not None
+                    and bool(s.find_all(frame, name="Report on GitHub")),
+                    "a failed launch offers a GitHub report", frame)
+            s.click(not_now(frame))
+            wait(lambda r: not_now(r) is None, "the report offer to close")
 
             # Keyboard: F6 from the navigation reaches the notifications, and
             # Escape dismisses the focused one and returns to the content.
@@ -151,6 +161,13 @@ def main():
                 (h / f"fail-{name}").write_text("")
                 (h / f"end-{name}").write_text("")
             wait(lambda r: s.row_button(frame, "Launch Game 1", "Play"), "the fake games to end")
+            # The other failures ask too, one question at a time.
+            for _ in range(3):
+                offer = not_now(frame)
+                if offer is None:
+                    break
+                s.click(offer)
+                wait(lambda r, o=offer: not_now(r) is not o, "the report offer to close")
             s.click_named(frame, "Close")
             process.wait(timeout=20)
             s.check("panicked at" not in (h / "gui.log").read_text(), "no panic")

@@ -288,5 +288,12 @@ the keys below. Such a recipe differs from a Store title's in these ways:
   executable, and its DLL override in that prefix's `user.reg`, for that
   program alone.
 
-A Store title's recipe with `args`, `wrapper`, `working-dir` or
-`steam-app-id` is refused.
+- `[launch].epic-app` (`namespace:item:app`, as the Epic Games Launcher
+  names an installed game) makes **Play** ask the Epic Games Launcher to
+  start the game (`com.epicgames.launcher://apps/…?action=launch`) instead
+  of running it. `ferestre import-epic` writes it, for a local game
+  `LOCAL-EPIC-<app>`. As with `steam-app-id`, `args`, `wrapper`, `env` and
+  `working-dir` are refused beside it, and so is `steam-app-id` itself.
+
+A Store title's recipe with `args`, `wrapper`, `working-dir`,
+`steam-app-id` or `epic-app` is refused.

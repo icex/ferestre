@@ -242,8 +242,13 @@ Windows games Ferestre did not install (GOG, other stores, Steam non-Steam short
 - **Add a game:** choose **+ → Add game…** in the library and pick its `.exe`; the name and folder are filled in and can be edited. Or `ferestre add /path/to/Game.exe`.
 - **Import from Steam:** choose **+ → Import from Steam**, or `ferestre import-steam --dry-run` to see what would come in, then without `--dry-run`. Each non-Steam shortcut keeps its executable, launch options (environment, wrappers such as `gamemoderun`, arguments), Wine prefix, Proton build and grid art. Steam's files are only read; Ferestre's own shortcuts are skipped.
 - **Games Steam installed** come in with the same import, marked **Steam game**. **Play** asks Steam to start them, so Steam's Proton, launch options, DRM and cloud saves stay as they are. A shortcut to a script or other Linux program of your own is imported the same way, as a **Steam shortcut**. Use **Properties** in Steam to edit launch options for either.
+- **Import from Epic Games:** choose **+ → Import from Epic Games**, or `ferestre import-epic --dry-run`, then without `--dry-run`. It lists the Windows games the Epic Games Launcher installed, with their Epic artwork, marked **Epic game**. **Play** asks the Epic Games Launcher to start them, so Epic's sign-in, updates, anti-cheat and cloud saves stay as they are. Epic's files are only read.
 
 Other local games start through Ferestre's Proton shim without any Xbox service, licence or account. **Remove from library** only forgets a local game: its folder and its Wine prefix are never deleted. A local game has no **Reset to defaults**: its settings are the game. Games with anti-cheat files are flagged in the library. See [local games in recipes](titles/SCHEMA.md#local-games-user-recipes-only).
+
+### Report a crash, a problem or a playable game
+
+When a game crashes or cannot start, Ferestre asks whether to report it. **Report on GitHub** opens a new issue in your browser with the game, Ferestre's version, the runtime, your distribution, kernel, CPU and GPU, and the end of the launch log filled in. Your user name and home folder, gamertag, XUID, e-mail addresses and anything that looks like a token are removed first. Nothing is sent until you read it and press **Submit** on GitHub. **Report a problem…** and **Report playable…** are in every game's menu and on its details page; the playable report fills in the "it works" form so the game can be marked playable.
 
 ### Try neural rendering (experimental)
 
@@ -280,6 +285,7 @@ ferestre install PRODUCT-ID
 ferestre run PRODUCT-ID
 ferestre add /path/to/Game.exe
 ferestre import-steam --dry-run
+ferestre import-epic --dry-run
 ferestre neural status
 ferestre updates
 ferestre check-app-updates

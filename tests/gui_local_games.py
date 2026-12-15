@@ -44,6 +44,7 @@ def main():
     s.Atspi.init()
     # The row menu helpers only see the items they know by name.
     s.MENU_ITEMS.add('Remove from library')
+    s.MENU_ITEMS.update({'Report a problem…', 'Report playable…'})
     process = app = wm = None
     with tempfile.TemporaryDirectory(prefix='ferestre-local-games-') as tmp:
         h = Path(tmp)
@@ -103,6 +104,7 @@ summary = "Started through Steam"
             offers = s.row_menu_offers(app, frame, TITLE)
             s.check('Edit launch settings' in offers, 'a game added by hand can be edited', frame)
             s.check('Remove from library' in offers, f'the menu offers Remove from library ({offers!r})', frame)
+            s.check({'Report a problem…', 'Report playable…'} <= offers, f'the menu offers both GitHub reports ({offers!r})', frame)
             for absent in ('Move location', 'Delete'):
                 s.check(absent not in offers, f'a local game has no {absent} ({offers!r})', frame)
 

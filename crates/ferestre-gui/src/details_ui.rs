@@ -234,6 +234,7 @@ pub fn open(
         overview.append(&line);
     }
     overview.append(&compat::section(report));
+    overview.append(&report_buttons(ui, product_id, name));
     let mut page_parts = None;
     if !local {
         let content = adw::ButtonContent::builder()
@@ -423,6 +424,46 @@ fn chip_box(texts: &[String]) -> gtk::FlowBox {
     let chips = flow(chips, 30, false);
     chips.set_halign(gtk::Align::Fill);
     chips
+}
+
+/// "Report a problem" and "Report playable": GitHub reports with the game,
+/// the system and the launch log filled in, personal details removed.
+fn report_buttons(ui: &Ui, product_id: &str, name: &str) -> gtk::Box {
+    use ferestre_core::crash_report::Kind;
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .halign(gtk::Align::Start)
+        .build();
+    for (icons, text, kind) in [
+        (
+            &["dialog-warning-symbolic"][..],
+            "Report a problem",
+            Kind::Problem,
+        ),
+        (
+            &["emblem-ok-symbolic"][..],
+            "Report playable",
+            Kind::Playable,
+        ),
+    ] {
+        let content = adw::ButtonContent::builder()
+            .icon_name(icon_name(icons))
+            .label(text)
+            .build();
+        let button = gtk::Button::builder().child(&content).build();
+        button.update_property(&[gtk::accessible::Property::Label(text)]);
+        button.set_tooltip_text(Some(
+            "Opens a GitHub report in your browser, filled in. Personal details are removed, \
+             and nothing is sent until you submit it.",
+        ));
+        let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
+        button.connect_clicked(move |_| {
+            crate::crash_ui::open(&ui, &product_id, &name, kind, None);
+        });
+        row.append(&button);
+    }
+    row
 }
 
 fn card(orientation: gtk::Orientation, spacing: i32) -> gtk::Box {
