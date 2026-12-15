@@ -131,12 +131,13 @@ fn strip_ansi(text: &str) -> String {
 /// Every occurrence of `word`, case ignored, that is not part of a longer
 /// word.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let lower = text.to_lowercase();
-    let needle = word.to_lowercase();
-    if needle.is_empty() || lower.len() != text.len() {
-        // A case change that moves byte offsets: match exactly instead.
-        return text.replace(word, with);
+    if word.is_empty() {
+        return text.to_string();
     }
+    // ASCII case folding keeps every byte where it was, whatever else the
+    // line holds, so other scripts never turn the case matching off.
+    let lower = text.to_ascii_lowercase();
+    let needle = word.to_ascii_lowercase();
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -567,6 +568,18 @@ mod tests {
         );
         assert!(url.contains("executable=AoEDE.exe"));
         assert!(!url.contains("&log="), "a playable report carries no log");
+    }
+
+    #[test]
+    fn other_scripts_in_the_line_do_not_turn_off_case_matching() {
+        // "İ" lowercases to three bytes: an offset-based match must not give
+        // up on the line because of it.
+        let out = redact(
+            "İstanbul server: megatudor99 joined, MEGATUDOR99 left",
+            &private(),
+        );
+        assert!(!out.to_lowercase().contains("megatudor99"), "{out}");
+        assert!(out.starts_with("İstanbul"), "{out}");
     }
 
     #[test]
