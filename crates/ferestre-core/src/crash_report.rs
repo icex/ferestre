@@ -313,12 +313,37 @@ pub fn system_lines() -> Vec<(String, String)> {
     lines
 }
 
+impl Kind {
+    /// The tag a report's title starts with, so the list of issues can be
+    /// read, and searched, without labels.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Kind::Crash => "[crash]",
+            Kind::Problem => "[problem]",
+            Kind::Playable => "[playable]",
+        }
+    }
+
+    /// The repository's label for it. The title-report forms carry the same
+    /// labels, which GitHub applies for anyone; a `labels` parameter in the
+    /// link only sticks for people who can triage, so the tag is what
+    /// everyone else's report has.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Crash | Kind::Problem => "bug",
+            Kind::Playable => "playable",
+        }
+    }
+}
+
 /// The report's title.
 pub fn title(crash: &Crash) -> String {
+    let tag = crash.kind.tag();
     match crash.kind {
-        Kind::Crash => format!("{} crashed ({})", crash.name, crash.how),
-        Kind::Problem => format!("{}: problem report", crash.name),
-        Kind::Playable => format!("{} is playable", crash.name),
+        Kind::Crash if !crash.how.is_empty() => {
+            format!("{tag} {} {}", crash.name, crash.how)
+        }
+        _ => format!("{tag} {}", crash.name),
     }
 }
 
@@ -327,7 +352,16 @@ pub fn title(crash: &Crash) -> String {
 pub fn body(crash: &Crash, system: &[(String, String)], private: &Private, limit: usize) -> String {
     let r = |text: &str| redact(text, private);
     let mut head = String::new();
-    head.push_str("<!-- Filled in by Ferestre after a crash. Read it, add what you were doing, then submit. -->\n\n");
+    // A note to the person filing it, hidden once submitted.
+    match crash.kind {
+        Kind::Crash => head.push_str(
+            "<!-- Filled in by Ferestre after a crash. Read it, add what you were doing, then submit. -->\n\n",
+        ),
+        Kind::Problem => head.push_str(
+            "<!-- Filled in by Ferestre. Read it, add what went wrong, then submit. -->\n\n",
+        ),
+        Kind::Playable => {}
+    }
     head.push_str(&format!(
         "**Game:** {} (`{}`)\n",
         r(&crash.name),
@@ -417,13 +451,13 @@ fn form_url(crash: &Crash, system: &[(String, String)], private: &Private) -> St
         ("distro", distro),
         ("gpu", get("GPU")),
     ];
-    let (template, prefix) = match crash.kind {
+    let template = match crash.kind {
         Kind::Playable => {
             fields.push((
                 "executable",
                 crash.executable.as_deref().map(r).unwrap_or_default(),
             ));
-            ("title-works.yml", "[works]")
+            "title-works.yml"
         }
         Kind::Crash | Kind::Problem => {
             let mut symptom = String::new();
@@ -434,12 +468,13 @@ fn form_url(crash: &Crash, system: &[(String, String)], private: &Private) -> St
                 symptom.push_str(&format!(" The log says: {}", r(reason)));
             }
             fields.push(("symptom", symptom.trim().to_string()));
-            ("title-does-not-work.yml", "[fails]")
+            "title-does-not-work.yml"
         }
     };
-    let title = format!("{prefix} {}", r(&crash.name));
+    let title = format!("{} {}", crash.kind.tag(), r(&crash.name));
     let base = format!(
-        "{NEW_ISSUE}?template={template}&title={}&{}",
+        "{NEW_ISSUE}?template={template}&labels={}&title={}&{}",
+        crash.kind.label(),
         encode(&title),
         fields
             .iter()
@@ -478,7 +513,8 @@ fn plain_url(crash: &Crash, system: &[(String, String)], private: &Private) -> S
             body(crash, system, private, limit)
         };
         let url = format!(
-            "{NEW_ISSUE}?title={}&body={}",
+            "{NEW_ISSUE}?labels={}&title={}&body={}",
+            crash.kind.label(),
             encode(&title),
             encode(&body)
         );
@@ -563,7 +599,7 @@ mod tests {
         let url = issue_url(&crash, &system, &private());
         assert!(url.len() <= MAX_URL, "{}", url.len());
         assert!(
-            url.starts_with("https://github.com/icex/ferestre/issues/new?template=title-does-not-work.yml&title=%5Bfails%5D%20Age%20of%20Empires"),
+            url.starts_with("https://github.com/icex/ferestre/issues/new?template=title-does-not-work.yml&labels=bug&title=%5Bcrash%5D%20Age%20of%20Empires"),
             "{url}"
         );
         for field in [
@@ -583,7 +619,7 @@ mod tests {
         crash.kind = Kind::Playable;
         let url = issue_url(&crash, &system, &private());
         assert!(
-            url.contains("template=title-works.yml&title=%5Bworks%5D%20Age"),
+            url.contains("template=title-works.yml&labels=playable&title=%5Bplayable%5D%20Age"),
             "{url}"
         );
         assert!(url.contains("executable=AoEDE.exe"));
@@ -655,12 +691,26 @@ mod tests {
         let url = issue_url(&crash, &[("Kernel".into(), "7.3.8".into())], &private());
         assert!(url.len() <= MAX_URL, "{}", url.len());
         assert!(url.starts_with(
-            "https://github.com/icex/ferestre/issues/new?title=Age%20of%20Empires%20crashed"
+            "https://github.com/icex/ferestre/issues/new?labels=bug&title=%5Bcrash%5D%20Age%20of%20Empires%20exited"
         ));
         assert!(url.contains("1999"), "the newest line is kept");
         assert!(!url.contains("number%200%20"), "the oldest line is dropped");
         let body = body(&crash, &[], &private(), 100_000);
         assert!(body.contains("**Game:** Age of Empires (`LOCAL-EPIC-FORTNITE`)"));
         assert!(body.contains("What were you doing"));
+        assert!(body.contains("Filled in by Ferestre after a crash"));
+        // A playable report is no crash, and says nothing of one.
+        let playable = Crash {
+            kind: Kind::Playable,
+            ..crash.clone()
+        };
+        let body = super::body(&playable, &[], &private(), 100_000);
+        assert!(!body.contains("crash"), "{body}");
+        assert!(!body.contains("<!--"), "{body}");
+        let url = issue_url(&playable, &[], &private());
+        assert!(
+            url.starts_with("https://github.com/icex/ferestre/issues/new?labels=playable&title=%5Bplayable%5D%20Age%20of%20Empires&"),
+            "{url}"
+        );
     }
 }

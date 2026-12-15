@@ -1,7 +1,7 @@
 name: "Title report: it works"
 description: A Store / GDK title that reaches gameplay on this runtime.
-title: "[works] "
-labels: ["title-report", "works"]
+title: "[playable] "
+labels: ["playable"]
 body:
   - type: markdown
     attributes:
