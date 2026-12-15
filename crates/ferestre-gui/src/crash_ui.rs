@@ -3,7 +3,7 @@
 //! filled in and personal data removed (see `ferestre_core::crash_report`).
 //! Nothing is sent until the person submits it there.
 
-use crate::{state, Ui};
+use crate::Ui;
 use adw::prelude::*;
 use ferestre_core::crash_report::{self, Crash, Kind};
 use gtk::{gio, glib};
@@ -78,7 +78,7 @@ pub fn open(ui: &Ui, product_id: &str, name: &str, kind: Kind, ended: Option<&En
         return;
     };
     let key = product_id.to_ascii_uppercase();
-    let (runtime, executable) = {
+    let (runtime, executable, recipe) = {
         let model = ui.model.borrow();
         let recipe = model.recipe_for(product_id);
         let runtime = match recipe.and_then(|r| r.launch.other_launcher()) {
@@ -88,7 +88,7 @@ pub fn open(ui: &Ui, product_id: &str, name: &str, kind: Kind, ended: Option<&En
         let executable = recipe
             .map(|r| r.launch.executable.clone())
             .filter(|e| !e.is_empty());
-        (runtime, executable)
+        (runtime, executable, recipe.cloned())
     };
     let packaged = std::env::var("FERESTRE_PACKAGE_VERSION").ok();
     let mut crash = Crash {
@@ -107,13 +107,7 @@ pub fn open(ui: &Ui, product_id: &str, name: &str, kind: Kind, ended: Option<&En
         // lspci and the log are read off the main thread.
         let url = gio::spawn_blocking(move || {
             if kind != Kind::Playable {
-                crash.log = state::tail_lines(
-                    &paths
-                        .state_dir()
-                        .join("launches")
-                        .join(format!("{key}.stderr")),
-                    LOG_LINES,
-                );
+                crash.log = crash_report::last_run_log(&paths, recipe.as_ref(), &key, LOG_LINES);
             }
             let private = crash_report::Private::here(paths.state_dir());
             crash_report::issue_url(&crash, &crash_report::system_lines(), &private)

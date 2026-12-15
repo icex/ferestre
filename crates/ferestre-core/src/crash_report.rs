@@ -267,6 +267,81 @@ fn redact_word(word: &str, secret_keys: &[&str]) -> String {
         .join("/")
 }
 
+/// The end of a game's last run, oldest line first: the game's own launch
+/// log (`<games>/<slug>-launch.log`, where Wine says what went wrong) when
+/// there is one, else the window's record of the launch
+/// (`<state>/launches/<ID>.stderr`). Runs of one repeated line become that
+/// line once, with a count, so the link has room for lines that differ.
+pub fn last_run_log(
+    paths: &crate::paths::Paths,
+    recipe: Option<&crate::recipe::Recipe>,
+    product_id: &str,
+    lines: usize,
+) -> Vec<String> {
+    let game_log = recipe.and_then(|r| paths.log_file(r).ok());
+    let window_log = paths
+        .state_dir()
+        .join("launches")
+        .join(format!("{}.stderr", product_id.to_ascii_uppercase()));
+    let tail = game_log
+        .iter()
+        .chain(std::iter::once(&window_log))
+        .map(|path| tail(path, lines))
+        .find(|tail| !tail.is_empty())
+        .unwrap_or_default();
+    collapse_repeats(tail)
+}
+
+/// The last `count` lines of a file, reading no more than its last 256 KiB.
+fn tail(path: &Path, count: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const WINDOW: u64 = 256 * 1024;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(WINDOW);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    // A cut line at the start of the window is half a line.
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(count);
+    lines.split_off(skip)
+}
+
+fn collapse_repeats(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut repeats = 0usize;
+    for line in lines {
+        if out.last() == Some(&line) {
+            repeats += 1;
+            continue;
+        }
+        if repeats > 0 {
+            if let Some(last) = out.last_mut() {
+                last.push_str(&format!("  (×{})", repeats + 1));
+            }
+        }
+        repeats = 0;
+        out.push(line);
+    }
+    if repeats > 0 {
+        if let Some(last) = out.last_mut() {
+            last.push_str(&format!("  (×{})", repeats + 1));
+        }
+    }
+    out
+}
+
 /// The machine, described without naming anyone: distribution, kernel,
 /// CPU, GPU and desktop.
 pub fn system_lines() -> Vec<(String, String)> {
@@ -649,6 +724,50 @@ mod tests {
         };
         let out = redact("player ΟΔΥΣΣΕΑΣ and οδυσσεας left", &p);
         assert_eq!(out, "player <private> and <private> left");
+    }
+
+    #[test]
+    fn a_repeated_line_is_kept_once_with_a_count() {
+        let lines = ["a", "warn", "warn", "warn", "b", "c", "c"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            collapse_repeats(lines),
+            ["a", "warn  (×3)", "b", "c  (×2)"]
+                .map(String::from)
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn the_last_run_comes_from_the_games_own_log_first() {
+        let home = std::env::temp_dir().join(format!("ferestre-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let env = crate::paths::Env::from_map([("HOME", home.to_str().unwrap())]);
+        let paths = crate::paths::Paths::resolve(&env).unwrap();
+        let recipe = crate::recipe::Recipe::parse(
+            "schema = 1\n[title]\nproduct-id = \"LOCAL-TEST\"\nname = \"Test\"\n\
+             slug = \"local-test\"\nkind = \"local\"\n[install]\ndir = \"/games/test\"\n\
+             [launch]\nexecutable = 'Test.exe'\n[status]\nstate = \"untested\"\n\
+             summary = \"x\"\n",
+        )
+        .unwrap();
+        let window = paths.state_dir().join("launches");
+        std::fs::create_dir_all(&window).unwrap();
+        std::fs::write(window.join("LOCAL-TEST.stderr"), "window line\n").unwrap();
+        // No game log yet: the window's record.
+        assert_eq!(
+            last_run_log(&paths, Some(&recipe), "local-test", 10),
+            vec!["window line".to_string()]
+        );
+        let log = paths.log_file(&recipe).unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "old\nerr:module:import_dll\n").unwrap();
+        assert_eq!(
+            last_run_log(&paths, Some(&recipe), "LOCAL-TEST", 1),
+            vec!["err:module:import_dll".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -253,6 +253,24 @@ enum Cmd {
         runtime: Option<String>,
     },
 
+    /// Open a GitHub report for a game, filled in, in the browser: the
+    /// game, Ferestre's version, the system and the end of the last run's
+    /// log, with the user name, home folder, gamertag, XUID, e-mail
+    /// addresses and tokens removed. Nothing is sent until you submit it.
+    Report {
+        /// The game's product id, as `ferestre library` lists it.
+        product_id: String,
+        /// Report that it plays, rather than a problem.
+        #[arg(long)]
+        playable: bool,
+        /// Print the cleaned log, to paste somewhere yourself.
+        #[arg(long, conflicts_with = "print")]
+        log: bool,
+        /// Print the link instead of opening it.
+        #[arg(long)]
+        print: bool,
+    },
+
     /// Import the games the Epic Games Launcher installed as local games that
     /// Play starts through the launcher. Its files are only read.
     ImportEpic {
@@ -480,6 +498,12 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         ),
         Cmd::ImportSteam { dry_run, user } => cmd_import_steam(cli, *dry_run, user.as_deref()),
         Cmd::ImportEpic { dry_run } => cmd_import_epic(cli, *dry_run),
+        Cmd::Report {
+            product_id,
+            playable,
+            log,
+            print,
+        } => cmd_report(cli, product_id, *playable, *log, *print),
         Cmd::InstallRuntime { allow_downgrade } => cmd_install_runtime(cli, *allow_downgrade),
         Cmd::InspectPackage { path } => cmd_inspect_package(cli, path),
         Cmd::Neural { command } => cmd_neural(cli, command),
@@ -2872,6 +2896,73 @@ fn import_steam(cli: &Cli, paths: &Paths, dry_run: bool, user: Option<&str>) -> 
         &candidates,
         "no non-Steam shortcuts found",
     )
+}
+
+/// `report`: the window's "Report a problem…" and "Report playable…", from a
+/// terminal.
+fn cmd_report(
+    cli: &Cli,
+    product_id: &str,
+    playable: bool,
+    log: bool,
+    print: bool,
+) -> Result<ExitCode> {
+    use ferestre_core::crash_report::{self, Crash, Kind};
+    let paths = Paths::from_env()?;
+    let (_, recipes) = recipes_from(cli, &paths)?;
+    let recipe = recipes
+        .iter()
+        .find(|r| r.title.product_id.eq_ignore_ascii_case(product_id));
+    let kind = if playable {
+        Kind::Playable
+    } else {
+        Kind::Problem
+    };
+    let private = crash_report::Private::here(paths.state_dir());
+    let lines = crash_report::last_run_log(&paths, recipe, product_id, 200);
+    if log {
+        if lines.is_empty() {
+            bail!("no log of a run of {product_id} found");
+        }
+        for line in &lines {
+            println!("{}", crash_report::redact(line, &private));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let packaged = std::env::var("FERESTRE_PACKAGE_VERSION").ok();
+    let crash = Crash {
+        kind,
+        name: recipe.map_or_else(|| product_id.to_string(), |r| r.title.name.clone()),
+        product_id: product_id.to_ascii_uppercase(),
+        runtime: recipe
+            .and_then(|r| r.launch.other_launcher())
+            .map(|launcher| format!("started by {}", launcher.name())),
+        executable: recipe
+            .map(|r| r.launch.executable.clone())
+            .filter(|e| !e.is_empty()),
+        how: String::new(),
+        reason: None,
+        ferestre_version: ferestre_core::package_version(packaged.as_deref()).to_string(),
+        log: if playable { Vec::new() } else { lines },
+    };
+    let url = crash_report::issue_url(&crash, &crash_report::system_lines(), &private);
+    if print {
+        println!("{url}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let opened = std::process::Command::new("xdg-open")
+        .arg(&url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if opened {
+        eprintln!(":: opened the report in your browser; nothing is sent until you submit it");
+    } else {
+        eprintln!(":: could not open a browser; open this link yourself:");
+        println!("{url}");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_import_epic(cli: &Cli, dry_run: bool) -> Result<ExitCode> {

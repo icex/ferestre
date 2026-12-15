@@ -248,7 +248,7 @@ Other local games start through Ferestre's Proton shim without any Xbox service,
 
 ### Report a crash, a problem or a playable game
 
-When a game crashes or cannot start, Ferestre asks whether to report it. **Report on GitHub** opens a new issue in your browser with the game, Ferestre's version, the runtime, your distribution, kernel, CPU and GPU, and the end of the launch log filled in. Your user name and home folder, gamertag, XUID, e-mail addresses and anything that looks like a token are removed first. Nothing is sent until you read it and press **Submit** on GitHub. **Report a problem…** and **Report playable…** are in every game's menu and on its details page; the playable report fills in the "it works" form so the game can be marked playable. Titles start with `[crash]` or `[playable]`, and the issue gets the `bug` or `playable` label.
+When a game crashes or cannot start, Ferestre asks whether to report it. **Report on GitHub** opens a new issue in your browser with the game, Ferestre's version, the runtime, your distribution, kernel, CPU and GPU, and the end of the launch log filled in. Your user name and home folder, gamertag, XUID, e-mail addresses and anything that looks like a token are removed first. Nothing is sent until you read it and press **Submit** on GitHub. **Report a problem…** and **Report playable…** are in every game's menu and on its details page; the playable report fills in the "it works" form so the game can be marked playable. Titles start with `[crash]` or `[playable]`, and the issue gets the `bug` or `playable` label. From a terminal, `ferestre report <product id>` (with `--playable` for a game that plays) opens the same report, and `--log` prints the cleaned log of the last run to paste yourself. The log is the game's own launch log, so Wine's errors are in it.
 
 ### Try neural rendering (experimental)
 
@@ -286,6 +286,7 @@ ferestre run PRODUCT-ID
 ferestre add /path/to/Game.exe
 ferestre import-steam --dry-run
 ferestre import-epic --dry-run
+ferestre report PRODUCT-ID
 ferestre neural status
 ferestre updates
 ferestre check-app-updates
