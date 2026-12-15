@@ -131,30 +131,43 @@ fn strip_ansi(text: &str) -> String {
 /// Every occurrence of `word`, case ignored, that is not part of a longer
 /// word.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    if word.is_empty() {
+    let needle = word.to_lowercase();
+    if needle.is_empty() {
         return text.to_string();
     }
-    // ASCII case folding keeps every byte where it was, whatever else the
-    // line holds, so other scripts never turn the case matching off.
-    let lower = text.to_ascii_lowercase();
-    let needle = word.to_ascii_lowercase();
+    // The text lowercased in full Unicode, and for each byte of it the
+    // original character it came from: lowercasing can change a character's
+    // length, so the offsets are mapped back rather than assumed.
+    let mut lower = String::with_capacity(text.len());
+    let mut origin: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        let before = lower.len();
+        lower.extend(c.to_lowercase());
+        origin.extend(std::iter::repeat_n(
+            (at, at + c.len_utf8()),
+            lower.len() - before,
+        ));
+    }
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some(found) = lower[at..].find(&needle) {
-        let start = at + found;
-        let end = start + needle.len();
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        out.push_str(&text[at..start]);
-        if is_word(before) || is_word(after) {
-            out.push_str(&text[start..end]);
-        } else {
-            out.push_str(with);
+    let (mut copied, mut from) = (0, 0);
+    while let Some(found) = lower[from..].find(&needle) {
+        let (lo_start, lo_end) = (from + found, from + found + needle.len());
+        from = lo_end;
+        let start = origin[lo_start].0;
+        let end = origin[lo_end - 1].1;
+        // Only whole characters, and only a whole word.
+        if start < copied
+            || is_word(text[..start].chars().next_back())
+            || is_word(text[end..].chars().next())
+        {
+            continue;
         }
-        at = end;
+        out.push_str(&text[copied..start]);
+        out.push_str(with);
+        copied = end;
     }
-    out.push_str(&text[at..]);
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -580,6 +593,13 @@ mod tests {
         );
         assert!(!out.to_lowercase().contains("megatudor99"), "{out}");
         assert!(out.starts_with("İstanbul"), "{out}");
+        // A name in another script, in another case.
+        let p = Private {
+            home: None,
+            words: vec!["Ștefănel".into()],
+        };
+        let out = redact("İ joined: ȘTEFĂNEL, ștefănel; Ștefănelescu stays", &p);
+        assert_eq!(out, "İ joined: <private>, <private>; Ștefănelescu stays");
     }
 
     #[test]
