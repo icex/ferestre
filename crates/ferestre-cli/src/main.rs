@@ -253,6 +253,19 @@ enum Cmd {
         runtime: Option<String>,
     },
 
+    /// Keep the screen on and the machine awake while a game another
+    /// launcher started runs in `prefix`: what `run` leaves behind for a game
+    /// it hands to Steam or the Epic Games Launcher.
+    #[command(hide = true)]
+    KeepAwake {
+        /// The game's name, for the desktop's list of what keeps it awake.
+        #[arg(long)]
+        name: String,
+        /// The Proton prefix the game runs in (the folder holding `pfx`).
+        #[arg(long)]
+        prefix: PathBuf,
+    },
+
     /// Open a GitHub report for a game, filled in, in the browser: the
     /// game, Ferestre's version, the system and the end of the last run's
     /// log, with the user name, home folder, gamertag, XUID, e-mail
@@ -498,6 +511,7 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         ),
         Cmd::ImportSteam { dry_run, user } => cmd_import_steam(cli, *dry_run, user.as_deref()),
         Cmd::ImportEpic { dry_run } => cmd_import_epic(cli, *dry_run),
+        Cmd::KeepAwake { name, prefix } => cmd_keep_awake(name, prefix),
         Cmd::Report {
             product_id,
             playable,
@@ -1596,6 +1610,11 @@ fn run_through_steam(
     // The launcher hands the request to its running copy and exits; one that
     // was not running stays up, and is not this launch's to wait for.
     drop(status);
+    // Controller play is not activity to the desktop: something has to keep
+    // the screen on while the game runs, and this launch is not there.
+    if let Some(prefix) = &compatdata {
+        keep_awake_in_background(&recipe.title.name, prefix);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1936,6 +1955,10 @@ fn launch_prepared_with(
     // Held while the title runs: an install, update or removal of it waits
     // for this, and this does not start while one of those is under way.
     let _lock = TitleLock::take(paths, &recipe.title.product_id, LockMode::Run)?;
+    // Controller play is not activity to the desktop, which would dim, lock
+    // and blank the screen, then suspend, mid-game. Held until the title
+    // has ended, as this function waits for it.
+    let _awake = ferestre_core::keep_awake::hold(&format!("Playing {}", recipe.title.name));
     // Add-ons are part of this running title too: moving or removing one must
     // not invalidate the immutable inventory or a mount the game is using.
     let mut related_locks = Vec::new();
@@ -2896,6 +2919,76 @@ fn import_steam(cli: &Cli, paths: &Paths, dry_run: bool, user: Option<&str>) -> 
         &candidates,
         "no non-Steam shortcuts found",
     )
+}
+
+/// `keep-awake`: wait for the game to show up in its prefix (a launcher may
+/// update it first), keep the screen on and the machine awake while it runs,
+/// and let go once it has been gone a little while.
+fn cmd_keep_awake(name: &str, prefix: &Path) -> Result<ExitCode> {
+    use std::time::{Duration, Instant};
+    const POLL: Duration = Duration::from_secs(5);
+    const START_WITHIN: Duration = Duration::from_secs(15 * 60);
+    // A game that restarts itself, or a launcher between a patch and the
+    // game, is gone for a moment.
+    const GONE_FOR: Duration = Duration::from_secs(20);
+    let pfx = prefix.join("pfx");
+    let running = || !running::running_in(&pfx).is_empty();
+    let asked = Instant::now();
+    while !running() {
+        if asked.elapsed() > START_WITHIN {
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::thread::sleep(POLL);
+    }
+    let awake = ferestre_core::keep_awake::hold(&format!("Playing {name}"));
+    eprintln!(
+        ":: keeping the screen on{} while {name} runs",
+        if awake.sleep_held() {
+            " and the machine awake"
+        } else {
+            ""
+        }
+    );
+    let mut gone_since: Option<Instant> = None;
+    loop {
+        std::thread::sleep(POLL);
+        if running() {
+            gone_since = None;
+        } else if gone_since.get_or_insert_with(Instant::now).elapsed() >= GONE_FOR {
+            break;
+        }
+    }
+    drop(awake);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Start `keep-awake` for a game another launcher was asked to start, in
+/// the background and in its own session, so it outlives this `run`. From
+/// an AppImage it is started through the AppImage file, which mounts its own
+/// copy: this process's mount goes when it exits.
+fn keep_awake_in_background(name: &str, prefix: &Path) {
+    use std::os::unix::process::CommandExt;
+    let program = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok());
+    let Some(program) = program else {
+        return;
+    };
+    let started = std::process::Command::new(program)
+        .arg("keep-awake")
+        .arg("--name")
+        .arg(name)
+        .arg("--prefix")
+        .arg(prefix)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn();
+    if let Err(e) = started {
+        eprintln!("-- could not keep the screen on for {name}: {e}");
+    }
 }
 
 /// `report`: the window's "Report a problem…" and "Report playable…", from a
