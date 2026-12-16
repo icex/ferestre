@@ -59,9 +59,15 @@ def main():
                         right_edge = width
                         if fullscreen is not None:
                             button = fullscreen.get_component_iface().get_extents(s.Atspi.CoordType.WINDOW)
-                            s.check(-4 <= width - button.x - button.width <= 24,
-                                    'fullscreen is at the far right of the header')
-                            right_edge = button.x
+                            if right:
+                                # The controls keep the edge; fullscreen sits
+                                # just inside them.
+                                first = controls()[right[0]][0].get_component_iface().get_extents(s.Atspi.CoordType.WINDOW)
+                                s.check(0 <= first.x - button.x - button.width <= 24,
+                                        'fullscreen sits just inside the right-hand window controls')
+                            else:
+                                s.check(-4 <= width - button.x - button.width <= 24,
+                                        'fullscreen is at the far right of the header')
                         for names, edge in [(left, 'left'), (right, 'right')]:
                             boxes = [controls()[name][0].get_component_iface().get_extents(s.Atspi.CoordType.WINDOW) for name in names]
                             coordinates = [box.x for box in boxes]

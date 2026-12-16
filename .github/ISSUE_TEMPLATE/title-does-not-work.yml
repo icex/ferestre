@@ -1,28 +1,41 @@
 name: "Title report: it does not work"
 description: A Store / GDK title that does not download, does not start, or breaks partway.
-title: "[fails] "
-labels: ["title-report", "does-not-work"]
+title: "[crash] "
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Most titles do not work, and that is the expected result today.** Three
-        have been tried. The GDK runtime here implements what those three
-        happened to call, so a fourth title asking for something else is news,
-        not a nuisance. A clear failure report is worth as much as a success
-        report — it is usually one log line away from being a fix.
+        **Most titles work**, some after a tweak: often just a toggle or two in
+        **Edit launch settings** (a different runtime, WineD3D instead of
+        Vulkan, the compatibility display path). If one of those got it going,
+        say which, and file it as playable instead: that is what becomes the
+        game's recipe. A clear failure report is usually one log line away
+        from a fix.
 
-        Two things make a report useless: not saying where it stopped, and not
-        including the log line that says why. "Does not launch" cannot be acted
+        Two things make a report hard to act on: not saying where it stopped,
+        and not including the log line that says why (Ferestre's report
+        includes it for you). "Does not launch" cannot be acted
         on. "No window, last line `Failed to Register TaskQueue Monitor`" points
         at one function.
 
-        ### Do not paste account identifiers, tokens or game content
+        ### The quick way: let Ferestre fill this in
+
+        In Ferestre, open the game's menu or its details page and choose
+        **Report a problem…** or **Report playable…** (Ferestre also offers it
+        when a game crashes). From a terminal: `ferestre report <product id>`,
+        with `--playable` for a game that plays. This form opens with the game,
+        versions, system and the end of the last run's log filled in, and your
+        user name, home folder, gamertag, XUID, e-mail addresses and tokens
+        already removed. `ferestre report <product id> --log` prints that
+        cleaned log, if you would rather paste it yourself.
+
+        ### By hand (optional): do not paste account identifiers, tokens or game content
 
         A launch log contains **your gamertag, your XUID and your save-folder
         ids**, and with verbose logging it contains Xbox Live tokens as well. A
-        token in a public issue is a live credential until it expires. Run the
-        log through this, then read the result before pasting it:
+        token in a public issue is a live credential until it expires. If you
+        paste a log yourself, run it through this, then read the result:
 
         ```sh
         sed -E \
@@ -104,8 +117,10 @@ body:
     attributes:
       label: What you already tried
       description: >
-        Especially anything from the troubleshooting table in RECIPES.md. Saying
-        which fixes did not help narrows it as much as the error itself does.
+        Which toggles in Edit launch settings you tried (runtime, WineD3D,
+        display path, and so on), and anything from the troubleshooting table
+        in RECIPES.md. Saying which did not help narrows it as much as the
+        error itself does.
     validations:
       required: true
 

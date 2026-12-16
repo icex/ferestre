@@ -1,7 +1,7 @@
 name: "Title report: it works"
 description: A Store / GDK title that reaches gameplay on this runtime.
-title: "[works] "
-labels: ["title-report", "works"]
+title: "[playable] "
+labels: ["playable"]
 body:
   - type: markdown
     attributes:
@@ -10,12 +10,23 @@ body:
         row in [the compatibility matrix](https://github.com/icex/ferestre/blob/main/docs/COMPATIBILITY.md),
         so the details below are the whole point of it.
 
-        ### Do not paste account identifiers, tokens or game content
+        ### The quick way: let Ferestre fill this in
+
+        In Ferestre, open the game's menu or its details page and choose
+        **Report a problem…** or **Report playable…** (Ferestre also offers it
+        when a game crashes). From a terminal: `ferestre report <product id>`,
+        with `--playable` for a game that plays. This form opens with the game,
+        versions, system and the end of the last run's log filled in, and your
+        user name, home folder, gamertag, XUID, e-mail addresses and tokens
+        already removed. `ferestre report <product id> --log` prints that
+        cleaned log, if you would rather paste it yourself.
+
+        ### By hand (optional): do not paste account identifiers, tokens or game content
 
         A launch log contains **your gamertag, your XUID and your save-folder
         ids**, and with verbose logging it contains Xbox Live tokens as well. A
-        token in a public issue is a live credential until it expires. Run any
-        log through this before it goes anywhere, then read the result:
+        token in a public issue is a live credential until it expires. If you
+        paste a log yourself, run it through this, then read the result:
 
         ```sh
         sed -E \
@@ -68,16 +79,16 @@ body:
   - type: textarea
     id: how-far
     attributes:
-      label: What you actually did
+      label: What you actually did (optional)
       description: >
-        How far you got and for roughly how long. "Reached the main menu" and
+        Optional, but it helps. How far you got and for roughly how long. "Reached the main menu" and
         "finished chapter two" are very different reports, and only one of them
         is evidence. Say what you did not test as well — saves, video, online.
       placeholder: |
         Played about 3 hours, through the prologue. Saves load and write.
         Cutscene video plays. Did not test multiplayer or controller input.
     validations:
-      required: true
+      required: false
 
   - type: input
     id: executable

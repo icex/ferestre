@@ -8,7 +8,7 @@ contact_links:
     about: Every error hit so far, with its cause and its fix. Most reports end here.
   - name: Compatibility matrix
     url: https://github.com/icex/ferestre/blob/main/docs/COMPATIBILITY.md
-    about: Which titles have been tried, and exactly where the ones that fail stop.
+    about: Which titles have been tried, which settings they need, and where the ones that fail stop.
   - name: A security problem, or a token you have already pasted somewhere
     url: https://github.com/icex/ferestre/blob/main/.github/SECURITY.md
     about: Do not open a public issue. Revoke the credential first, then report privately.

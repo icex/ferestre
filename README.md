@@ -44,26 +44,117 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 
 ## Quick start
 
-### 1. Download and open Ferestre
+### 1. Install the system packages
 
-You need **x86_64 Linux**, a Vulkan-capable GPU with working drivers, and the [host libraries](docs/DEPENDENCIES.md) used by the launcher and runtime. Steam can supply some video-playback dependencies.
+You need **x86_64 Linux** and a GPU with working Vulkan drivers. AMD and Intel use Mesa, which every distribution below installs by default; on NVIDIA, install the proprietary driver with its 32-bit libraries. Then install the packages for your distribution. Each command installs everything Ferestre needs at once:
 
-Download the `.AppImage` from the [latest release](https://github.com/icex/ferestre/releases/latest). Save it as `ferestre.AppImage` to use the commands below, or substitute its downloaded filename.
+| Package | Why |
+|---|---|
+| libadwaita 1.5+ (brings GTK 4.10+) | The Ferestre window |
+| WebKitGTK 4.1 | The Microsoft sign-in window |
+| 32-bit glibc and libstdc++ | Wine's 32-bit helpers |
+| SDL2 (or sdl2-compat) | PlayStation controllers |
+| FUSE 3 | Opening the AppImage |
+| FFmpeg 4 libraries, or Steam | Intro videos and cutscenes |
+| Python 3, curl, unzip | Game fixes such as Minecraft's sign-in, and Easy Anti-Cheat |
+
+<details open>
+<summary><strong>Arch Linux, CachyOS, EndeavourOS, Manjaro</strong></summary>
+
+On Arch, first enable the `[multilib]` repository in `/etc/pacman.conf`; CachyOS, EndeavourOS and Manjaro enable it already.
 
 ```sh
-chmod +x ferestre.AppImage
-./ferestre.AppImage
+sudo pacman -Syu --needed libadwaita webkit2gtk-4.1 lib32-glibc lib32-gcc-libs sdl2-compat fuse3 ffmpeg4.4 python curl unzip
 ```
 
-You can also make it executable through your file manager's **Properties → Permissions**, then open it normally. If FUSE mounting is unavailable, run:
+You can also use the [AUR packages](packaging/aur/README.md) instead of the AppImage.
+</details>
+
+<details>
+<summary><strong>Fedora 42+, Nobara</strong></summary>
 
 ```sh
-./ferestre.AppImage --appimage-extract-and-run
+sudo dnf install libadwaita webkit2gtk4.1 glibc.i686 libstdc++.i686 sdl2-compat fuse3 python3 curl unzip
 ```
 
-Arch users can use the [AUR packages](packaging/aur/README.md). For source builds, see [CONTRIBUTING.md](CONTRIBUTING.md).
+For videos, either install Steam, or enable [RPM Fusion](https://rpmfusion.org/Configuration) and run `sudo dnf install compat-ffmpeg4`.
+</details>
 
-### 2. Set up the runtime and sign in
+<details>
+<summary><strong>Bazzite, Fedora Silverblue and Kinoite</strong></summary>
+
+These are image-based systems: download and install Ferestre first (step 2), then run `ferestre doctor`, which lists only what is missing. Bazzite usually has everything already. Add any missing packages to the image and restart:
+
+```sh
+rpm-ostree install libadwaita webkit2gtk4.1 glibc.i686 libstdc++.i686 sdl2-compat
+systemctl reboot
+```
+
+`rpm-ostree` refuses a package the image already has. If it names one, leave that package out and run the command again. Steam (preinstalled on Bazzite) provides the video libraries.
+</details>
+
+<details>
+<summary><strong>Ubuntu 24.04+, Linux Mint 22+, Pop!_OS 24.04+, KDE neon, Debian 13+</strong></summary>
+
+```sh
+sudo dpkg --add-architecture i386
+sudo apt update
+sudo apt install libadwaita-1-0 libgtk-4-1 libwebkit2gtk-4.1-0 libc6:i386 libstdc++6:i386 libsdl2-2.0-0 fuse3 python3 curl unzip
+```
+
+For videos, install Steam: these releases do not package the FFmpeg 4 libraries.
+
+Older releases (Ubuntu 22.04, Linux Mint 21, Debian 12) ship a libadwaita that is too old for the window. The [command line](#command-line) still works there.
+</details>
+
+<details>
+<summary><strong>openSUSE Tumbleweed</strong></summary>
+
+```sh
+sudo zypper install libadwaita-1-0 libwebkit2gtk-4_1-0 glibc-32bit libstdc++6-32bit libSDL2-2_0-0 fuse3 python3 curl unzip
+```
+
+For videos, install Steam.
+</details>
+
+<details>
+<summary><strong>SteamOS (Steam Deck)</strong></summary>
+
+Not supported yet. SteamOS has no WebKitGTK for the sign-in window, and its read-only system loses any package installed into it at the next update. Bazzite is the supported option for the Steam Deck.
+</details>
+
+[Dependencies](docs/DEPENDENCIES.md) explains each package in detail and covers optional ones, such as Easy Anti-Cheat and neural rendering.
+
+### 2. Download and install Ferestre
+
+Download `ferestre-<version>-x86_64.AppImage` from the [latest release](https://github.com/icex/ferestre/releases/latest), then install it from a terminal in the folder where you saved it:
+
+```sh
+chmod +x ferestre-*-x86_64.AppImage
+./ferestre-*-x86_64.AppImage --install
+```
+
+`--install` copies the AppImage to `~/.local/bin/ferestre.AppImage` and adds **Ferestre** to your app menu with its icon. It needs no `sudo`. Afterwards, open Ferestre from the app menu and delete the downloaded file. In-app updates replace the installed copy.
+
+Check that the system has everything a game needs:
+
+```sh
+ferestre doctor
+```
+
+`--install` also creates the `ferestre` command. If your terminal does not find it, use `~/.local/bin/ferestre` or add `~/.local/bin` to your `PATH`. `doctor` names the exact package to install for anything missing. If the window does not open, `doctor` also says which of its libraries are missing.
+
+<details>
+<summary>Run without installing, remove, or no FUSE</summary>
+
+- **Run without installing:** `./ferestre-*-x86_64.AppImage` opens the window straight from the download.
+- **Remove:** `ferestre --uninstall` removes the installed AppImage, the menu entry and the icons. Games, accounts and settings stay.
+- **No FUSE** (some containers and hardened systems): `./ferestre-*-x86_64.AppImage --appimage-extract-and-run` runs it without mounting.
+
+For a build from source, see [CONTRIBUTING.md](CONTRIBUTING.md). `scripts/install-desktop.sh` adds the menu entry for a source build.
+</details>
+
+### 3. Set up the runtime and sign in
 
 Let Ferestre download its **signed runtime** when prompted. The AppImage includes the launcher and Xbox client; the Proton/GDK runtime is a separate download.
 
@@ -71,7 +162,7 @@ Open the profile menu and choose **Sign in**. If the sign-in window needs WebKit
 
 In **Accounts**, choose the Microsoft account supplying purchases/Game Pass (**Store**) and the Xbox account you want to play as (**Player**). They can be the same account. See the [account guide](docs/ACCOUNTS.md) for separate accounts and saves.
 
-### 3. Install and play
+### 4. Install and play
 
 1. Open **My Library** for your account's games and local installations, or **Game Pass** to browse the current PC catalogue.
 2. Choose a game, select **Install**, choose a library folder and confirm.
@@ -148,15 +239,20 @@ Open the game's **More actions → Edit launch settings**. See the [launch optio
 
 Windows games Ferestre did not install (GOG, other stores, Steam non-Steam shortcuts) can live in the same library as **local games**:
 
-- **Add a game:** choose **+ → Add game…** in the library and pick its `.exe`; the name and folder are filled in and can be edited. Or `./ferestre.AppImage add /path/to/Game.exe`.
-- **Import from Steam:** choose **+ → Import from Steam**, or `./ferestre.AppImage import-steam --dry-run` to see what would come in, then without `--dry-run`. Each non-Steam shortcut keeps its executable, launch options (environment, wrappers such as `gamemoderun`, arguments), Wine prefix, Proton build and grid art. Steam's files are only read; Ferestre's own shortcuts are skipped.
+- **Add a game:** choose **+ → Add game…** in the library and pick its `.exe`; the name and folder are filled in and can be edited. Or `ferestre add /path/to/Game.exe`.
+- **Import from Steam:** choose **+ → Import from Steam**, or `ferestre import-steam --dry-run` to see what would come in, then without `--dry-run`. Each non-Steam shortcut keeps its executable, launch options (environment, wrappers such as `gamemoderun`, arguments), Wine prefix, Proton build and grid art. Steam's files are only read; Ferestre's own shortcuts are skipped.
 - **Games Steam installed** come in with the same import, marked **Steam game**. **Play** asks Steam to start them, so Steam's Proton, launch options, DRM and cloud saves stay as they are. A shortcut to a script or other Linux program of your own is imported the same way, as a **Steam shortcut**. Use **Properties** in Steam to edit launch options for either.
+- **Import from Epic Games:** choose **+ → Import from Epic Games**, or `ferestre import-epic --dry-run`, then without `--dry-run`. It lists the Windows games the Epic Games Launcher installed, with their Epic artwork, marked **Epic game**. **Play** asks the Epic Games Launcher to start them, so Epic's sign-in, updates, anti-cheat and cloud saves stay as they are. Epic's files are only read.
 
 Other local games start through Ferestre's Proton shim without any Xbox service, licence or account. **Remove from library** only forgets a local game: its folder and its Wine prefix are never deleted. A local game has no **Reset to defaults**: its settings are the game. Games with anti-cheat files are flagged in the library. See [local games in recipes](titles/SCHEMA.md#local-games-user-recipes-only).
 
+### Report a crash, a problem or a playable game
+
+When a game crashes or cannot start, Ferestre asks whether to report it. **Report on GitHub** opens a new issue in your browser with the game, Ferestre's version, the runtime, your distribution, kernel, CPU and GPU, and the end of the launch log filled in. Your user name and home folder, gamertag, XUID, e-mail addresses and anything that looks like a token are removed first. Nothing is sent until you read it and press **Submit** on GitHub. **Report a problem…** and **Report playable…** are in every game's menu and on its details page; the playable report fills in the "it works" form so the game can be marked playable. Titles start with `[crash]` or `[playable]`, and the issue gets the `bug` or `playable` label. From a terminal, `ferestre report <product id>` (with `--playable` for a game that plays) opens the same report, and `--log` prints the cleaned log of the last run to paste yourself. The log is the game's own launch log, so Wine's errors are in it.
+
 ### Try neural rendering (experimental)
 
-On an AMD Radeon RX 9000 card, a game can run NVIDIA's DLSS 5 neural rendering network through [DLSSNR-AMD](https://github.com/TheAutomatic/DLSSNR-AMD). Open **Edit launch settings → Neural rendering**, or `./ferestre.AppImage neural enable <id>`. It needs your own `nvngx_dlssnr.dll` (Ferestre ships no NVIDIA file), and in game the game's upscaler set to DLSS. **Ctrl+Y** opens the NR Control menu. Turning it off puts every replaced file back. See [Neural rendering](docs/NEURAL-RENDERING.md) for requirements, anti-cheat and troubleshooting.
+On an AMD Radeon RX 9000 card, a game can run NVIDIA's DLSS 5 neural rendering network through [DLSSNR-AMD](https://github.com/TheAutomatic/DLSSNR-AMD). Open **Edit launch settings → Neural rendering**, or `ferestre neural enable <id>`. It needs your own `nvngx_dlssnr.dll` (Ferestre ships no NVIDIA file), and in game the game's upscaler set to DLSS. **Ctrl+Y** opens the NR Control menu. Turning it off puts every replaced file back. See [Neural rendering](docs/NEURAL-RENDERING.md) for requirements, anti-cheat and troubleshooting.
 
 ### Refresh your library
 
@@ -168,9 +264,10 @@ Use the top-right **Refresh** button, or **Reload library** in the profile menu,
 
 | Problem | Start here |
 |---|---|
+| Nothing happens when you open Ferestre | Run `ferestre doctor` in a terminal. It names the window's missing libraries and the package to install, usually libadwaita. |
 | Sign-in will not open | Install the WebKitGTK package offered by Ferestre; see [host dependencies](docs/DEPENDENCIES.md#webkitgtk-for-sign-in). |
 | A game is missing or access is refused | Refresh the library, check the selected Store account and current Game Pass coverage. A previous subscription download does not grant permanent ownership. |
-| A game will not start | Check the game's **More actions → Edit launch settings**, especially compatibility overrides and the runtime under **Proton**. See the [launch options reference](docs/LAUNCH-OPTIONS.md) and the game's [compatibility notes](docs/COMPATIBILITY.md#the-matrix), and run `./ferestre.AppImage doctor`. |
+| A game will not start | Check the game's **More actions → Edit launch settings**, especially compatibility overrides and the runtime under **Proton**. See the [launch options reference](docs/LAUNCH-OPTIONS.md) and the game's [compatibility notes](docs/COMPATIBILITY.md#the-matrix), and run `ferestre doctor`. |
 | Videos are black or silent | Check [video-playback dependencies](docs/DEPENDENCIES.md#video-playback-with-current-runtimes). |
 | Controller input is missing or PlayStation prompts are wrong | Check [SDL2 dependencies](docs/DEPENDENCIES.md#sdl2-for-playstation-controllers). For a PS4 DualShock 4 or PS5 DualSense, try **More actions → Edit launch settings → Compatibility → Controllers → Raw HID for PlayStation controllers**. Save and relaunch the game. If input stops working, turn the option off and relaunch again. Steam shortcuts can use Steam Input. |
 | An update needs recovery | See [update backups and rollback](docs/UPDATES.md). |
@@ -179,21 +276,23 @@ When [reporting a problem](https://github.com/icex/ferestre/issues), include the
 
 ## Command line
 
-The AppImage also accepts CLI commands:
+After `--install`, the `ferestre` command runs the installed AppImage. Without installing, use `./ferestre-*-x86_64.AppImage` in place of `ferestre`:
 
 ```sh
-./ferestre.AppImage doctor
-./ferestre.AppImage library
-./ferestre.AppImage install PRODUCT-ID
-./ferestre.AppImage run PRODUCT-ID
-./ferestre.AppImage add /path/to/Game.exe
-./ferestre.AppImage import-steam --dry-run
-./ferestre.AppImage neural status
-./ferestre.AppImage updates
-./ferestre.AppImage check-app-updates
+ferestre doctor
+ferestre library
+ferestre install PRODUCT-ID
+ferestre run PRODUCT-ID
+ferestre add /path/to/Game.exe
+ferestre import-steam --dry-run
+ferestre import-epic --dry-run
+ferestre report PRODUCT-ID
+ferestre neural status
+ferestre updates
+ferestre check-app-updates
 ```
 
-Use `./ferestre.AppImage --help` for all commands. `run` refuses to start a game that is already running or still starting in its prefix, and exits with code 4; `run --help` lists the exit codes. The window and CLI use the same installation records and launch decisions. [Recipes and advanced setup](docs/RECIPES.md) cover custom paths and manual troubleshooting.
+Use `ferestre --help` for all commands. `run` refuses to start a game that is already running or still starting in its prefix, and exits with code 4; `run --help` lists the exit codes. The window and CLI use the same installation records and launch decisions. [Recipes and advanced setup](docs/RECIPES.md) cover custom paths and manual troubleshooting.
 
 ## Documentation and development
 
@@ -215,7 +314,7 @@ Use `./ferestre.AppImage --help` for all commands. `run` refuses to start a game
 | [Releasing](docs/RELEASING.md) | Release builds and signing |
 | [Debugging notes](notes/) | Technical investigations |
 
-Current releases: **[Ferestre 0.1.32](https://github.com/icex/ferestre/releases/tag/v0.1.32)** and **[runtime 11.0.20261202.1](https://github.com/icex/ferestre/releases/tag/runtime-11.0.20261202.1)**. Read the [0.1.32](docs/RELEASE-0.1.32.md), [0.1.30](docs/RELEASE-0.1.30.md), [0.1.29](docs/RELEASE-0.1.29.md) and [0.1.27](docs/RELEASE-0.1.27.md) release notes for tested scope.
+Current releases: **[Ferestre 0.1.33](https://github.com/icex/ferestre/releases/tag/v0.1.33)** and **[runtime 11.0.20261202.1](https://github.com/icex/ferestre/releases/tag/runtime-11.0.20261202.1)**. Read the [0.1.33](docs/RELEASE-0.1.33.md), [0.1.32](docs/RELEASE-0.1.32.md), [0.1.30](docs/RELEASE-0.1.30.md), [0.1.29](docs/RELEASE-0.1.29.md) and [0.1.27](docs/RELEASE-0.1.27.md) release notes for tested scope.
 
 ## About the project
 

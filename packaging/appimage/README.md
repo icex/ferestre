@@ -149,10 +149,13 @@ the running game.
 
 ## Still open
 
-- **Desktop integration.** The AppImage carries a `.desktop` entry, a 256px
-  icon and AppStream metainfo, but nothing installs them unless the user runs
-  `appimaged` or Gear Lever. Fine for a first release; offering to install a
-  launcher entry is a launcher feature, not a packaging one.
+- **Desktop integration.** `ferestre.AppImage --install` copies the image to
+  `~/.local/bin/ferestre.AppImage`, links `~/.local/bin/ferestre` to it, and
+  installs the desktop entry (with `Exec=` rewritten to that path) and the
+  icons into `~/.local/share`. `--uninstall` removes exactly those files. The
+  entry carries `X-Ferestre-Installed-By`, so a package's entry is never
+  removed. The copy is user-owned, which is what the in-app updater needs to
+  replace it. `appimaged` and Gear Lever still work as an alternative.
 - **Updates.** Pass `--update-info` and the build emits a `.zsync` alongside, so
   AppImageUpdate works. Nothing is set by default because the update string
   names a specific repository and release, which a fork must not inherit. The

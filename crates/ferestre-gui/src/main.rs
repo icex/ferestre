@@ -16,6 +16,7 @@ mod cancel;
 mod client_check;
 mod compat;
 mod controller;
+mod crash_ui;
 mod deadline;
 mod details_ui;
 mod editor;
@@ -247,6 +248,13 @@ window.ferestre-window searchentry.search-pill:focus-within { border-color: alph
 .hero-peek { padding: 0; border: 0; border-radius: 18px; background: none; box-shadow: none; opacity: 0.4; transition: opacity 200ms ease-out; }
 .hero-peek:hover { opacity: 0.62; }
 window.blur-ok .hero-peek picture { filter: blur(2.5px); transform: scale(1.03); }
+
+/* A tile whose name or cover is still on its way */
+.tile-loading picture, .tile-loading .game-title, .tile-loading .game-meta { opacity: 0.35; transition: opacity 250ms ease-out; }
+window.blur-ok .tile-loading picture, window.blur-ok .tile-loading .game-title, window.blur-ok .tile-loading .game-meta { filter: blur(8px); opacity: 0.6; }
+.tile-loading-veil { background-color: alpha(#17191d, 0.35); }
+.library-loading { padding: 18px 24px; border-radius: 18px; background-color: alpha(#17191d, 0.88); }
+window.blur-ok .library-loading { background-color: alpha(#17191d, 0.62); }
 @keyframes hero-was-peek { from { opacity: 0.4; } to { opacity: 1; } }
 @keyframes hero-was-centre { from { opacity: 1; } to { opacity: 0.4; } }
 @keyframes hero-arriving { from { opacity: 0; } to { opacity: 0.4; } }
@@ -727,6 +735,9 @@ fn build_ui(app: &adw::Application) {
 
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&search_slot));
+    // The window controls first, at the edge; the fullscreen button inside
+    // them.
+    let end_controls = window_controls::end_controls(&content_header);
     let fullscreen = gtk::Button::from_icon_name("view-fullscreen-symbolic");
     content_header.pack_end(&fullscreen);
     let back = gtk::Button::from_icon_name("go-previous-symbolic");
@@ -848,7 +859,13 @@ fn build_ui(app: &adw::Application) {
     shell.add_overlay(&launch_show);
     window.set_content(Some(&shell));
     effects::install(&window, &split);
-    window_controls::install(&window, &split, &sidebar_header, &content_header);
+    window_controls::install(
+        &window,
+        &split,
+        &sidebar_header,
+        &content_header,
+        &end_controls,
+    );
     content_header.pack_start(&back);
     content_header.pack_start(&navigation);
     content_header.pack_end(&refresh);
@@ -1598,6 +1615,10 @@ fn render(ui: &Ui) {
         }
         Section::Home if home::render_home(ui, &page) => (),
         Section::Home | Section::Library => {
+            if section == Section::Home {
+                // A search from Home includes Game Pass, so its list is needed.
+                fetch_gamepass(ui, false);
+            }
             let show_all = ui.model.borrow().show_unsupported;
             render_rows(
                 ui,
@@ -2000,21 +2021,38 @@ fn draw_list(
     // The Game Pass section is a different list, not a filter over the same
     // one: its rows come from a public catalogue listing rather than from what
     // the account owns.
+    let gamepass = || {
+        let held = if model.entitlements_checked {
+            model.subscriptions.clone()
+        } else {
+            Vec::new()
+        };
+        model::gamepass(
+            &inputs,
+            &model.gamepass,
+            // Empty is "not known", not "nothing is merchandised".
+            Some(&model.gamepass_merchandised).filter(|m| !m.is_empty()),
+            &model.tiers,
+            &held,
+        )
+    };
     let mut rows: Vec<LibraryRow> = match section {
-        Section::GamePass => {
-            let held = if model.entitlements_checked {
-                model.subscriptions.clone()
-            } else {
-                Vec::new()
-            };
-            model::gamepass(
-                &inputs,
-                &model.gamepass,
-                // Empty is "not known", not "nothing is merchandised".
-                Some(&model.gamepass_merchandised).filter(|m| !m.is_empty()),
-                &model.tiers,
-                &held,
-            )
+        Section::GamePass => gamepass(),
+        // Searching from Home looks through everything: the library (owned,
+        // installed, local and imported games) and the Game Pass catalogue.
+        // A game in both is the library's row, which knows what is installed.
+        Section::Home if !model.query.trim().is_empty() => {
+            let mut rows = model::library(&inputs);
+            let have: std::collections::HashSet<String> = rows
+                .iter()
+                .map(|row| row.product_id.to_ascii_uppercase())
+                .collect();
+            rows.extend(
+                gamepass()
+                    .into_iter()
+                    .filter(|row| !have.contains(&row.product_id.to_ascii_uppercase())),
+            );
+            rows
         }
         _ => model::library(&inputs),
     };
@@ -2458,6 +2496,13 @@ fn render_rows(
                 rows.iter()
                     .position(|row| row.product_id.eq_ignore_ascii_case(id))
             });
+        // Mostly unnamed tiles mean the catalog has not answered yet, as on a
+        // first start: say so over the grid instead of showing product ids.
+        let unnamed = rows
+            .iter()
+            .filter(|row| tile_loading(ui, row).is_some_and(|l| l.name))
+            .count();
+        let setting_up = rows.len() >= 4 && unnamed * 2 >= rows.len();
         let (make_ui, make_rows) = (ui.clone(), rows.clone());
         let near_ui = ui.clone();
         let grid = endless::Endless::new(
@@ -2482,7 +2527,14 @@ fn render_rows(
             },
         );
         ui.endless.replace(grid.downgrade());
-        page.append(&grid);
+        if setting_up {
+            let over = gtk::Overlay::new();
+            over.set_child(Some(&grid));
+            over.add_overlay(&library_setting_up());
+            page.append(&over);
+        } else {
+            page.append(&grid);
+        }
     }
 
     ui.showed_pending_names.set(drawn.pending_names > 0 && any);
@@ -2697,12 +2749,17 @@ fn library_menu(ui: &Ui) -> gtk::MenuButton {
     button.set_widget_name("library-add");
     button.update_property(&[gtk::accessible::Property::Label("Library actions")]);
     type Item = (&'static str, &'static str, fn(&Ui));
-    let items: [Item; 3] = [
+    let items: [Item; 4] = [
         ("document-open-symbolic", "Add game…", add_game_dialog),
         (
             "emblem-shared-symbolic",
             "Import from Steam",
             import_from_steam,
+        ),
+        (
+            "emblem-shared-symbolic",
+            "Import from Epic Games",
+            import_from_epic,
         ),
         (
             "list-add-symbolic",
@@ -2907,35 +2964,81 @@ fn add_game_dialog(ui: &Ui) {
     dialog.present(Some(&ui.window));
 }
 
-/// Import Steam's non-Steam shortcuts as local games, after saying which.
-/// Steam's files are only read.
+/// Where an import reads games from, and how its dialog talks about it.
+struct ImportSource {
+    /// "Steam", "Epic Games": the dialog's title is "Import from <this>".
+    name: &'static str,
+    reading: &'static str,
+    plan: fn(
+        &ferestre_core::paths::Paths,
+    ) -> anyhow::Result<Vec<ferestre_core::steam_import::Candidate>>,
+    /// What the skipped count means, and how imported games start.
+    explain: &'static str,
+    read_only: &'static str,
+}
+
+/// Import Steam's non-Steam shortcuts and the games it installed as local
+/// games, after saying which. Steam's files are only read.
 fn import_from_steam(ui: &Ui) {
+    import_from(
+        ui,
+        ImportSource {
+            name: "Steam",
+            reading: "Reading Steam's games and shortcuts",
+            plan: |paths| ferestre_core::steam_import::plan(paths, None),
+            explain: "skipped (Ferestre's own shortcuts, or not Windows programs). Games Steam \
+                      installed are started through Steam.",
+            read_only: "Steam's files are only read.",
+        },
+    );
+}
+
+/// Import the games the Epic Games Launcher installed as local games Play
+/// starts through that launcher. Its files are only read.
+fn import_from_epic(ui: &Ui) {
+    import_from(
+        ui,
+        ImportSource {
+            name: "Epic Games",
+            reading: "Reading the Epic Games Launcher's games",
+            plan: |paths| {
+                let data = ferestre_core::epic_games::data_dir()
+                    .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+                ferestre_core::epic_games::plan(paths, &data)
+            },
+            explain: "skipped. Play starts them through the Epic Games Launcher, which keeps \
+                      handling sign-in, updates and anti-cheat.",
+            read_only: "The launcher's files are only read.",
+        },
+    );
+}
+
+fn import_from(ui: &Ui, source: ImportSource) {
     let Some(paths) = ui.model.borrow().paths.clone() else {
         ui.toasts
             .add_toast(toast("Cannot work out where things live: HOME is not set"));
         return;
     };
-    if !begin(ui, "Reading Steam's games and shortcuts") {
+    if !begin(ui, source.reading) {
         report_busy(ui);
         return;
     }
     let ui = ui.clone();
+    let name = source.name;
     glib::spawn_future_local(async move {
-        let planned = gio::spawn_blocking(move || {
-            ferestre_core::steam_import::plan(&paths, None).map(|found| (paths, found))
-        })
-        .await;
+        let plan = source.plan;
+        let planned = gio::spawn_blocking(move || plan(&paths).map(|found| (paths, found))).await;
         finish(&ui);
         let (paths, candidates) = match planned {
             Ok(Ok(planned)) => planned,
             Ok(Err(e)) => {
                 ui.toasts
-                    .add_toast(toast(format!("Could not read Steam's shortcuts: {e:#}")));
+                    .add_toast(toast(format!("Could not read {name}'s games: {e:#}")));
                 return;
             }
             Err(_) => {
                 ui.toasts
-                    .add_toast(toast("Could not read Steam's shortcuts"));
+                    .add_toast(toast(format!("Could not read {name}'s games")));
                 return;
             }
         };
@@ -2947,7 +3050,7 @@ fn import_from_steam(ui: &Ui) {
             .collect();
         if new.is_empty() {
             ui.toasts
-                .add_toast(toast("Nothing new to import from Steam"));
+                .add_toast(toast(format!("Nothing new to import from {name}")));
             return;
         }
         let kept = candidates
@@ -2964,8 +3067,8 @@ fn import_from_steam(ui: &Ui) {
         }
         body.push(String::new());
         body.push(format!(
-            "{kept} already in your library; {skipped} skipped (Ferestre's own shortcuts, or not \
-             Windows programs). Games Steam installed are started through Steam."
+            "{kept} already in your library; {skipped} {}",
+            source.explain
         ));
         let notes = model::steam_import_notes(&candidates);
         if !notes.is_empty() {
@@ -2973,8 +3076,9 @@ fn import_from_steam(ui: &Ui) {
             body.extend(notes);
             body.push(String::new());
         }
-        body.push("Steam's files are only read.".into());
-        let dialog = adw::AlertDialog::new(Some("Import from Steam"), Some(&body.join("\n")));
+        body.push(source.read_only.into());
+        let dialog =
+            adw::AlertDialog::new(Some(&format!("Import from {name}")), Some(&body.join("\n")));
         dialog.set_body_use_markup(false);
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("import", "Import");
@@ -2986,7 +3090,7 @@ fn import_from_steam(ui: &Ui) {
             if response != "import" {
                 return;
             }
-            if !begin(&ui, "Importing from Steam") {
+            if !begin(&ui, &format!("Importing from {name}")) {
                 report_busy(&ui);
                 return;
             }
@@ -3003,12 +3107,12 @@ fn import_from_steam(ui: &Ui) {
                     Ok(Ok(report)) => {
                         let n = report.added.len();
                         format!(
-                            "Imported {n} {} from Steam",
+                            "Imported {n} {} from {name}",
                             if n == 1 { "game" } else { "games" }
                         )
                     }
-                    Ok(Err(e)) => format!("Could not import from Steam: {e:#}"),
-                    Err(_) => "Could not import from Steam".to_string(),
+                    Ok(Err(e)) => format!("Could not import from {name}: {e:#}"),
+                    Err(_) => format!("Could not import from {name}"),
                 }));
             });
         });
@@ -3025,6 +3129,124 @@ fn library_row(ui: &Ui, row: &LibraryRow) -> adw::ActionRow {
     view.add_suffix(&actions);
     view
 }
+/// The panel over a library page whose games are still being named.
+fn library_setting_up() -> gtk::Widget {
+    let panel = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
+        .margin_top(96)
+        .css_classes(["library-loading"])
+        .can_target(false)
+        .build();
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .width_request(32)
+        .height_request(32)
+        .build();
+    panel.append(&spinner);
+    panel.append(
+        &gtk::Label::builder()
+            .label("Setting up your library")
+            .css_classes(["title-3"])
+            .build(),
+    );
+    panel.append(
+        &gtk::Label::builder()
+            .label("Fetching game names and artwork…")
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    panel.update_property(&[gtk::accessible::Property::Label(
+        "Setting up your library: fetching game names and artwork",
+    )]);
+    panel.upcast()
+}
+
+/// What a tile is still waiting for, when it is not yet ready to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TileLoading {
+    /// The catalog has not named it: the row shows its product id.
+    name: bool,
+}
+
+/// `Some` while a Store tile still shows its product id for a name, or the
+/// catalog has a cover for it that has not been fetched. A local game has
+/// its name and art already, and a title with no cover anywhere is as ready
+/// as it will get.
+fn tile_loading(ui: &Ui, row: &LibraryRow) -> Option<TileLoading> {
+    if row.local {
+        return None;
+    }
+    let name = !row.is_named();
+    let art = row.image.is_some()
+        && !ui
+            .model
+            .borrow()
+            .icons
+            .contains_key(&row.product_id.to_ascii_uppercase());
+    (name || art).then_some(TileLoading { name })
+}
+
+/// How long a tile may stay blurred waiting for its cover. A cover that
+/// never comes (offline, a dead URL) must not leave the game hidden.
+const TILE_LOADING_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Blur the card and put a spinner over its cover until the cover arrives.
+/// A tile still waiting for its name stays blurred: the catalog's arrival
+/// redraws the page, and that replaces this card with a named one.
+fn show_tile_loading(
+    body: &gtk::Box,
+    cover: &gtk::Overlay,
+    art: &gtk::Picture,
+    loading: TileLoading,
+) {
+    body.add_css_class("tile-loading");
+    let veil = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .css_classes(["tile-loading-veil"])
+        .can_target(false)
+        .build();
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .vexpand(true)
+        .width_request(28)
+        .height_request(28)
+        .build();
+    veil.append(&spinner);
+    veil.update_property(&[gtk::accessible::Property::Label("Loading")]);
+    cover.add_overlay(&veil);
+    let clear = {
+        let (body, cover, veil) = (body.clone(), cover.clone(), veil.clone());
+        move || {
+            if veil.parent().is_some() {
+                body.remove_css_class("tile-loading");
+                cover.remove_overlay(&veil);
+            }
+        }
+    };
+    if !loading.name {
+        let clear = clear.clone();
+        art.connect_paintable_notify(move |art| {
+            if art.paintable().is_some() {
+                clear();
+            }
+        });
+    }
+    let weak = body.downgrade();
+    glib::timeout_add_local_once(TILE_LOADING_LIMIT, move || {
+        if weak.upgrade().is_some() {
+            clear();
+        }
+    });
+}
+
 /// A high-contrast indeterminate ring, independent of the desktop spinner theme.
 fn game_launch_spinner(label: &str) -> gtk::DrawingArea {
     let ring = gtk::DrawingArea::builder()
@@ -3101,6 +3323,9 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
     let cover = gtk::Overlay::new();
     // Held to it: a loaded picture would ask for its own height.
     cover.set_child(Some(&home::sized(&art, Some(tile.width), tile.cover)));
+    if let Some(loading) = tile_loading(ui, row) {
+        show_tile_loading(&body, &cover, &art, loading);
+    }
     if row.has_update() {
         // Keep the badge on the cover, below the separate top-right menu.
         // Both controls must remain readable on the narrow handheld cards.
@@ -3604,6 +3829,7 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
         None => details.clone(),
     };
     let detail_main = details_ui::Main::of(ui, row);
+    let detail_more = details_ui::More::of(row);
     let show_details: Rc<dyn Fn()> = Rc::new(move || {
         details_ui::open(
             &detail_ui,
@@ -3613,6 +3839,7 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             &report,
             local,
             &detail_main,
+            &detail_more,
         );
     });
     let details_item = show_details.clone();
@@ -3625,12 +3852,13 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
     // A shortcut needs something that will launch. A recipe is one; a title on
     // disk is another, because `run` writes a recipe from the package manifest
     // on its way past.
-    // Games started by Steam are already in its library and use its launch settings.
+    // Games started by Steam or Epic use that launcher's own settings, and a
+    // Steam game is in Steam's library already.
     let steam_game = ui
         .model
         .borrow()
         .recipe_for(&row.product_id)
-        .is_some_and(|r| r.launch.steam_app_id.is_some());
+        .is_some_and(|r| r.launch.other_launcher().is_some());
     if !steam_game && (row.has_recipe || row.installed) && row.action != Action::Content {
         for (icon, label, run) in [
             (
@@ -3648,37 +3876,30 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             item(icon, label, Box::new(move || run(&ui, &product_id, &name)));
         }
     }
-    if row.installed && !row.local && row.action != Action::Stop && row.action != Action::Installing
-    {
-        let (ui, product_id, name) = (ui.clone(), row.product_id.clone(), row.name.clone());
-        item(
-            "go-jump-symbolic",
-            "Move location",
-            Box::new(move || choose_move(&ui, &product_id, &name)),
-        );
-    }
-    // Anything on disk can be removed, recipe or not -- and the rows that most
-    // need it are the ones with no recipe, or a download that stopped, because
-    // a failed install leaves exactly that. Not while it runs: its files, and
-    // with the box ticked its saves, would go from under it.
-    let on_disk = row.installed || row.action == Action::Resume;
-    if row.local {
-        if row.action != Action::Stop {
+    if row.has_recipe || row.installed || row.local {
+        for (icon, label, kind) in [
+            (
+                "dialog-warning-symbolic",
+                "Report a problem…",
+                ferestre_core::crash_report::Kind::Problem,
+            ),
+            (
+                "emblem-ok-symbolic",
+                "Report playable…",
+                ferestre_core::crash_report::Kind::Playable,
+            ),
+        ] {
             let (ui, product_id, name) = (ui.clone(), row.product_id.clone(), row.name.clone());
             item(
-                "user-trash-symbolic",
-                "Remove from library",
-                Box::new(move || confirm_forget_local(&ui, &product_id, &name)),
+                icon,
+                label,
+                Box::new(move || crash_ui::open(&ui, &product_id, &name, kind, None)),
             );
         }
-    } else if on_disk && row.action != Action::Stop {
-        let (ui, product_id, name) = (ui.clone(), row.product_id.clone(), row.name.clone());
-        item(
-            "user-trash-symbolic",
-            "Delete",
-            Box::new(move || confirm_remove(&ui, &product_id, &name)),
-        );
     }
+    // Move location, Uninstall and Remove from library are on the details
+    // page (`details_ui::Main` and `More`): the menu keeps what is done
+    // often.
     actions.append(&more);
 
     // A title the runtime cannot start keeps its Play button, and pressing it
@@ -4674,6 +4895,22 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
                 // its prefix, and the reason already names it.
                 let refused =
                     status.code() == Some(i32::from(ferestre_core::running::EXIT_ALREADY_RUNNING));
+                let licence = reason.as_deref().is_some_and(model::is_licence_refusal);
+                if !refused && !licence {
+                    // A crash, or a game that could not start: offer a report.
+                    let how = match status.code() {
+                        Some(c) => format!("exited with code {c}"),
+                        None => {
+                            use std::os::unix::process::ExitStatusExt;
+                            status.signal().map_or_else(
+                                || format!("ended ({status})"),
+                                |s| format!("was killed by signal {s}"),
+                            )
+                        }
+                    };
+                    crash_ui::offer(&ui, &key, &name, crash_ui::Ended { how, reason });
+                    return;
+                }
                 ui.toasts.add_toast_replacing(
                     &key,
                     adw::Toast::builder()
@@ -5907,7 +6144,7 @@ fn open_editor_on(ui: &Ui, product_id: &str, name: &str, tab: Option<&'static st
                 .and_then(|(paths, dir)| editor::relative_install_dir(paths.games_dir(), &dir));
             blank
         });
-        if recipe.launch.steam_app_id.is_some() {
+        if recipe.launch.other_launcher().is_some() {
             return;
         }
         // Fill the executable in from the package's own manifest rather than

@@ -517,7 +517,7 @@ def toggle_row_menu(app, frame, title, want_open):
     raise Failure(f"timed out waiting for {title}'s menu to " + ("open" if want_open else "close"))
 
 
-MENU_ITEMS = {"Launch", "Game details", "Move location", "Add to Steam", "Edit launch settings", "Delete"}
+MENU_ITEMS = {"Launch", "Game details", "Move location", "Remove from library", "Add to Steam", "Edit launch settings", "Delete"}
 
 
 def row_menu_offers(app, frame, title):
@@ -536,6 +536,25 @@ def row_action(app, frame, item, title=None):
             return name
         toggle_row_menu(app, frame, name, False)
     raise Failure(f"no row offers {item!r}")
+
+
+def decline_report(root, what="the offer to report the failed launch"):
+    """A launch that fails asks whether to report it on GitHub; answer Not
+    now, which opens nothing, and wait for the question to go."""
+    def not_now(r):
+        return next(iter(find_all(r, role="push button", name="Not now")), None) \
+            or next(iter(find_all(r, name="Not now")), None)
+    button = wait_for(root, not_now, what, time.monotonic() + TIMEOUT)
+    click(button)
+    wait_for(root, lambda r: not_now(r) is None or None, "the report offer to close",
+             time.monotonic() + TIMEOUT)
+
+
+def details_action(app, frame, button, title):
+    """Click `button` on `title`'s details page, which closes it: Move
+    location and Remove from library live there, not in the row menu."""
+    row_action(app, frame, "Game details", title)
+    click_named(app, button, f"{button!r} on the details page")
 
 
 def check_game_row_layout(root, title, size, action):
@@ -1871,7 +1890,7 @@ print(":: done", flush=True)
                  "the automatic update check to finish", time.monotonic() + TIMEOUT)
         wait_for(frame, lambda root: row_menus(root) or None,
                  "the installed game's row menu", time.monotonic() + TIMEOUT)
-        row_action(app, frame, "Delete")
+        details_action(app, frame, "Uninstall Minecraft for Windows", "Minecraft for Windows")
         wait_for(frame, lambda root: any("Remove Minecraft for Windows?" in t for t in texts(root)),
                  "the removal confirmation", time.monotonic() + TIMEOUT)
         click_named(frame, "Remove")

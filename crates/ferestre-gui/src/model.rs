@@ -321,12 +321,16 @@ fn action_for(inputs: &Inputs, recipe: &Recipe) -> (Action, Option<String>) {
             program.display()
         ));
     }
-    // Steam starts a game it installed, with its own Proton: no runtime of
-    // Ferestre's takes part.
+    // Steam or Epic starts a game it installed, with its own Proton: no
+    // runtime of Ferestre's takes part. Epic starts its games with the
+    // anti-cheat support it ships, so Ferestre's caution is not theirs.
     if local && recipe.launch.steam_app_id.is_some() {
         if let Some(found) = ferestre_core::anticheat::describe(&(inputs.anticheat)(recipe)) {
             caution = Some(join(caution, &found));
         }
+        return (Action::Play, caution);
+    }
+    if local && recipe.launch.epic_app.is_some() {
         return (Action::Play, caution);
     }
     let inferred;
@@ -1237,9 +1241,11 @@ fn local_row(inputs: &Inputs, recipe: &Recipe, view: TitleView) -> LibraryRow {
     let kind = match steam {
         Some(id) if ferestre_core::steam_games::is_shortcut(id) => "Steam shortcut",
         Some(_) => "Steam game",
+        None if recipe.launch.epic_app.is_some() => "Epic game",
         None => "Local game",
     };
     let steam = steam.is_some();
+    let epic = recipe.launch.epic_app.is_some();
     let subtitle = match &view.action {
         Action::Blocked(reason) => reason.clone(),
         Action::Stop => format!("{kind}  ·  running"),
@@ -1252,7 +1258,16 @@ fn local_row(inputs: &Inputs, recipe: &Recipe, view: TitleView) -> LibraryRow {
         product_id: recipe.title.product_id.clone(),
         name: recipe.title.name.clone(),
         subtitle,
-        badge: Some((if steam { "Steam" } else { "Local" }, "dim-label")),
+        badge: Some((
+            if steam {
+                "Steam"
+            } else if epic {
+                "Epic"
+            } else {
+                "Local"
+            },
+            "dim-label",
+        )),
         image: None,
         owned: false,
         has_recipe: true,

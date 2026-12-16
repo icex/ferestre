@@ -421,6 +421,9 @@ window.blur-ok .search-pill {
   background-color: alpha(#2a2d33, 0.7);
   backdrop-filter: blur(14px);
 }
+window.blur-ok .library-loading {
+  backdrop-filter: blur(14px);
+}
 ";
 
 #[cfg(test)]

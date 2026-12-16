@@ -174,6 +174,7 @@ def main():
             s.check(bystander.poll() is None, "and the copy in another prefix is still running")
             (h / f"fail-{product}").touch()
             wait(lambda _: s.row_button(frame, name, "Play"), "the fixture launch to end")
+            s.decline_report(app, "the failed fixture launch to offer a report")
 
             print("reset to defaults")
             other, other_name = ids[1], "Launch Game 1"

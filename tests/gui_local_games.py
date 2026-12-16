@@ -43,7 +43,7 @@ def main():
     args = parser.parse_args()
     s.Atspi.init()
     # The row menu helpers only see the items they know by name.
-    s.MENU_ITEMS.add('Remove from library')
+    s.MENU_ITEMS.update({'Report a problem…', 'Report playable…'})
     process = app = wm = None
     with tempfile.TemporaryDirectory(prefix='ferestre-local-games-') as tmp:
         h = Path(tmp)
@@ -102,8 +102,9 @@ summary = "Started through Steam"
             wait(lambda _: any('Ricochet' in t for t in s.texts(frame)), 'the anti-cheat file is named on the row')
             offers = s.row_menu_offers(app, frame, TITLE)
             s.check('Edit launch settings' in offers, 'a game added by hand can be edited', frame)
-            s.check('Remove from library' in offers, f'the menu offers Remove from library ({offers!r})', frame)
-            for absent in ('Move location', 'Delete'):
+            s.check({'Report a problem…', 'Report playable…'} <= offers, f'the menu offers both GitHub reports ({offers!r})', frame)
+            # Move location and Remove from library are on the details page.
+            for absent in ('Move location', 'Remove from library', 'Delete'):
                 s.check(absent not in offers, f'a local game has no {absent} ({offers!r})', frame)
 
             wait(lambda _: s.row_button(frame, STEAM_TITLE, 'Play'), 'the Steam game offers Play')
@@ -128,7 +129,7 @@ summary = "Started through Steam"
                 grid = shortcuts.parent / 'grid'
                 s.check((grid / f'{app_id}p.png').read_bytes() == art, "Steam gets the local game's own portrait", frame)
 
-            s.row_action(app, frame, 'Remove from library', TITLE)
+            s.details_action(app, frame, 'Remove from library', TITLE)
             wait(lambda root: any('Nothing is deleted' in t for t in s.texts(root)) or None, 'the forget dialog')
             s.click_named(app, 'Remove')
             wait(lambda _: not recipe.exists() or None, 'the recipe to be forgotten')

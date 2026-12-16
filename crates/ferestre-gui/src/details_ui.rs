@@ -9,6 +9,8 @@ pub enum Main {
     Launch(String, String),
     Install(String, String),
     Resume(String, String),
+    /// To another drive or folder.
+    Move(String, String),
     Uninstall(String, String),
     Update(String, String),
     /// Describe how it starts.
@@ -29,7 +31,13 @@ impl Main {
             .unwrap_or_else(|| (row.product_id.clone(), row.name.clone()));
         match row.action {
             Action::Install if !row.local => return vec![Main::Install(id, name)],
-            Action::Resume if !row.local => return vec![Main::Resume(id, name)],
+            // A download that stopped leaves files: they can go too.
+            Action::Resume if !row.local => {
+                return vec![
+                    Main::Resume(id, name),
+                    Main::Uninstall(row.product_id.clone(), row.name.clone()),
+                ];
+            }
             Action::Stop => {
                 // A bundle row runs its child, under the child's id.
                 let running = ui.running.borrow();
@@ -68,8 +76,10 @@ impl Main {
             }
             _ => {}
         }
-        // As the menu's Delete: what is on disk is the row's own.
+        // What is on disk is the row's own. Running and installing rows
+        // returned above, so it can be moved.
         if row.installed && !row.local {
+            all.push(Main::Move(row.product_id.clone(), row.name.clone()));
             all.push(Main::Uninstall(row.product_id.clone(), row.name.clone()));
         }
         all
@@ -80,6 +90,7 @@ impl Main {
             Main::Launch(..) => "Launch",
             Main::Install(..) => "Install",
             Main::Resume(..) => "Resume install",
+            Main::Move(..) => "Move location",
             Main::Uninstall(..) => "Uninstall",
             Main::Update(..) => "Update",
             Main::SetUp(..) => "Set up",
@@ -122,6 +133,11 @@ impl Main {
                 "destructive-action",
                 name,
             ),
+            Main::Move(_, name) => (
+                ["go-jump-symbolic", "folder-symbolic"],
+                "details-move",
+                name,
+            ),
             Main::Uninstall(_, name) => (
                 ["user-trash-symbolic", "edit-delete-symbolic"],
                 "destructive-action",
@@ -135,7 +151,8 @@ impl Main {
         content.append(&gtk::Label::new(Some(self.label())));
         let button = gtk::Button::builder()
             .child(&content)
-            .width_request(220)
+            // Four fit in the dialog: Launch, Update, Move location, Uninstall.
+            .width_request(190)
             .height_request(54)
             .css_classes(["pill", "details-main", class])
             .build();
@@ -152,6 +169,7 @@ impl Main {
                 Main::Launch(id, name) => spawn_title(&ui, id, name),
                 Main::Install(id, name) => confirm_install(&ui, id, name),
                 Main::Resume(id, name) => resume_download(&ui, id, name),
+                Main::Move(id, name) => choose_move(&ui, id, name),
                 Main::Uninstall(id, name) => confirm_remove(&ui, id, name),
                 Main::Update(id, name) => update_download(&ui, id, name),
                 Main::SetUp(id, name) => open_editor(&ui, id, name),
@@ -166,8 +184,27 @@ impl Main {
     }
 }
 
+/// The details page's smaller buttons, besides the reports: what the row
+/// menu leaves out to stay short.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum More {
+    /// Forget a local game; its files stay. Not while it runs.
+    RemoveFromLibrary,
+}
+
+impl More {
+    pub fn of(row: &LibraryRow) -> Vec<More> {
+        let mut all = Vec::new();
+        if row.local && row.action != Action::Stop {
+            all.push(More::RemoveFromLibrary);
+        }
+        all
+    }
+}
+
 /// `known` is what the window knows already. A local game has no Store page,
 /// and its id is not sent anywhere.
+#[allow(clippy::too_many_arguments)]
 pub fn open(
     ui: &Ui,
     product_id: &str,
@@ -176,6 +213,7 @@ pub fn open(
     report: &compat::Report,
     local: bool,
     main: &[Main],
+    more: &[More],
 ) {
     let dialog = adw::Dialog::builder()
         .title(name)
@@ -234,6 +272,7 @@ pub fn open(
         overview.append(&line);
     }
     overview.append(&compat::section(report));
+    overview.append(&more_buttons(ui, &dialog, product_id, name, more));
     let mut page_parts = None;
     if !local {
         let content = adw::ButtonContent::builder()
@@ -282,8 +321,9 @@ pub fn open(
         for (index, what) in main.iter().enumerate() {
             let button = what.button(ui, &dialog);
             bar.append(&button);
-            // Never what takes something away.
-            if index == 0 && !matches!(what, Main::Uninstall(..) | Main::Stop(..)) {
+            // Never what takes something away, or moves it.
+            if index == 0 && !matches!(what, Main::Uninstall(..) | Main::Stop(..) | Main::Move(..))
+            {
                 dialog.set_default_widget(Some(&button));
                 dialog.set_focus(Some(&button));
             }
@@ -423,6 +463,90 @@ fn chip_box(texts: &[String]) -> gtk::FlowBox {
     let chips = flow(chips, 30, false);
     chips.set_halign(gtk::Align::Fill);
     chips
+}
+
+/// Remove from library when it applies, then "Report a
+/// problem" and "Report playable": GitHub reports with the game, the system
+/// and the launch log filled in, personal details removed.
+fn more_buttons(
+    ui: &Ui,
+    dialog: &adw::Dialog,
+    product_id: &str,
+    name: &str,
+    more: &[More],
+) -> gtk::FlowBox {
+    use ferestre_core::crash_report::Kind;
+    let row = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(10)
+        .row_spacing(10)
+        .max_children_per_line(4)
+        .halign(gtk::Align::Start)
+        .build();
+    for what in more {
+        let (icons, text, destructive): (&[&str], &str, bool) = match what {
+            More::RemoveFromLibrary => (
+                &["user-trash-symbolic", "edit-delete-symbolic"],
+                "Remove from library",
+                true,
+            ),
+        };
+        let content = adw::ButtonContent::builder()
+            .icon_name(icon_name(icons))
+            .label(text)
+            .build();
+        let button = gtk::Button::builder().child(&content).build();
+        if destructive {
+            button.add_css_class("destructive-action");
+        }
+        button.update_property(&[gtk::accessible::Property::Label(text)]);
+        let (ui, dialog, product_id, name, what) = (
+            ui.clone(),
+            dialog.downgrade(),
+            product_id.to_string(),
+            name.to_string(),
+            *what,
+        );
+        button.connect_clicked(move |_| {
+            // Its own dialog follows; this one would sit under it.
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+            match what {
+                More::RemoveFromLibrary => confirm_forget_local(&ui, &product_id, &name),
+            }
+        });
+        row.insert(&button, -1);
+    }
+    for (icons, text, kind) in [
+        (
+            &["dialog-warning-symbolic"][..],
+            "Report a problem",
+            Kind::Problem,
+        ),
+        (
+            &["emblem-ok-symbolic"][..],
+            "Report playable",
+            Kind::Playable,
+        ),
+    ] {
+        let content = adw::ButtonContent::builder()
+            .icon_name(icon_name(icons))
+            .label(text)
+            .build();
+        let button = gtk::Button::builder().child(&content).build();
+        button.update_property(&[gtk::accessible::Property::Label(text)]);
+        button.set_tooltip_text(Some(
+            "Opens a GitHub report in your browser, filled in. Personal details are removed, \
+             and nothing is sent until you submit it.",
+        ));
+        let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
+        button.connect_clicked(move |_| {
+            crate::crash_ui::open(&ui, &product_id, &name, kind, None);
+        });
+        row.insert(&button, -1);
+    }
+    row
 }
 
 fn card(orientation: gtk::Orientation, spacing: i32) -> gtk::Box {
