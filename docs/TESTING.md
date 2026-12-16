@@ -244,7 +244,11 @@ black screen, and `game.stderr` shows no crash before the final stop.
 `INPUT=<script>` plays a `tools/wine_input_bot.c` script into the game at
 `INPUT_AT` seconds, from inside the game's prefix, to get past title screens
 and menus. For example, `focus Batman`, then `key 0D` with waits between the
-presses. The script header says how to build the bot.
+presses. `close` asks the focused window to close, as its close button
+would, to check what a title does on a normal quit: with `focus Stardew`,
+`wait 1000`, `close` at `INPUT_AT=60`, Stardew Valley's launch log ends in
+`=== exited rc=255, this title's normal exit ===` (see `normal-exit-codes` in
+`titles/SCHEMA.md`). The script header says how to build the bot.
 
 **`tools/wait-for-install.sh`** blocks until the install queue finishes
 another title, then prints `installed: <ID>.json`, or `queue empty`. Run it

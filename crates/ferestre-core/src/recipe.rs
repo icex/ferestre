@@ -145,6 +145,12 @@ pub struct Launch {
     /// sign-in, anti-cheat, updates and Proton apply. Local games only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_app: Option<String>,
+    /// Exit statuses the title ends with when the player quits it normally,
+    /// besides 0. Some games end themselves with `TerminateProcess(self, -1)`
+    /// on every quit, which arrives here as 255: `run` reports those as 0, so
+    /// a normal quit is not taken for a crash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normal_exit_codes: Vec<u8>,
 }
 
 /// The launcher that starts a game it installed, in place of Ferestre.
@@ -735,6 +741,7 @@ impl Recipe {
                 working_dir: None,
                 steam_app_id: None,
                 epic_app: None,
+                normal_exit_codes: Vec::new(),
             },
             runtime: Runtime::default(),
             status: Status {

@@ -30,6 +30,8 @@
  *   text <string>         type a string
  *   wait <ms>             pause
  *   rect                  print the focused window's rectangle
+ *   close                 ask the focused window to close (WM_CLOSE), as the
+ *                         title bar's close button or Alt+F4 would
  */
 #include <windows.h>
 #include <stdio.h>
@@ -210,6 +212,11 @@ static void run_script( const char *path )
             }
         }
         else if (sscanf( line, "wait %d", &x ) == 1) Sleep( x );
+        else if (!strcmp( line, "close" ))
+        {
+            if (!g_target || !PostMessageA( g_target, WM_CLOSE, 0, 0 ))
+                printf( "  no window to close\n" );
+        }
         else if (!strcmp( line, "rect" ))
         {
             RECT r = { 0 };

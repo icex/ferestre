@@ -67,6 +67,13 @@ class Recipes(unittest.TestCase):
             _, problems = check(install=f'[install]\ncontent = {content}\n')
             self.assertTrue(any("content" in p for p in problems), problems)
 
+    def test_normal_exit_codes_are_checked(self):
+        _, problems = check(launch="normal-exit-codes = [255]")
+        self.assertEqual(problems, [])
+        for codes in ("[]", "[0]", "[256]", "[-1]", "[255, 255]", '["255"]', "[true]"):
+            _, problems = check(launch=f"normal-exit-codes = {codes}")
+            self.assertTrue(any("normal-exit-codes" in p for p in problems), (codes, problems))
+
     def test_the_launchers_own_variables_are_refused(self):
         for name in ("XODUS_GAMES_DIR", "XDG_RUNTIME_DIR", "HOME", "FERESTRE_TITLES",
                      "STEAM_COMPAT_DATA_PATH", "WINEPREFIX", "PROTON_DIR", "TMPDIR"):
