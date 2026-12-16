@@ -2154,7 +2154,13 @@ fn launch_prepared_with(
             command.pre_exec(move || ferestre_core::cpu_topology::restrict_to(&cpus));
         }
     }
-    run_teed(command, &log, &forwarding, sync_note.as_slice())
+    run_teed(
+        command,
+        &log,
+        &forwarding,
+        sync_note.as_slice(),
+        &recipe.launch.normal_exit_codes,
+    )
 }
 
 /// On a machine whose CPUs are numbered with gaps, a mapping Wine can use
@@ -4417,11 +4423,16 @@ fn run_inherited(mut command: Command) -> Result<u8> {
 /// `launch-gdk.sh` does this with `exec > >(tee -a "$LOG")`, and the log is not
 /// decoration: `[[issues]].log-match` in a recipe exists to recognise a failure
 /// in it rather than re-diagnose one.
+///
+/// `normal` are the exit statuses the title ends with on a normal quit
+/// (`[launch].normal-exit-codes`): the log keeps the real one, and the launch
+/// reports 0.
 fn run_teed(
     mut command: Command,
     log: &Path,
     forwarding: &Forwarding,
     notes: &[String],
+    normal: &[u8],
 ) -> Result<ExitCode> {
     if let Some(parent) = log.parent() {
         std::fs::create_dir_all(parent).ok();
@@ -4465,8 +4476,17 @@ fn run_teed(
     }
 
     let code = exit_code_from(status.code(), signal_of(&status));
+    // Only a status the title chose: a signal is never a normal quit.
+    let normal = code != 0 && status.code().is_some() && normal.contains(&code);
     if let Ok(mut f) = file.lock() {
-        let _ = writeln!(f, "=== exited rc={code} ===");
+        if normal {
+            let _ = writeln!(f, "=== exited rc={code}, this title's normal exit ===");
+        } else {
+            let _ = writeln!(f, "=== exited rc={code} ===");
+        }
+    }
+    if normal {
+        return Ok(ExitCode::SUCCESS);
     }
     if code != 0 {
         // Not `eprintln!`: the window that was reading this may have closed,
@@ -9305,7 +9325,7 @@ summary = "Added by hand"
             installed: false,
         };
         let started = std::time::Instant::now();
-        let status = run_teed(title, &log, &forwarding, &[":: a launch note".into()]).unwrap();
+        let status = run_teed(title, &log, &forwarding, &[":: a launch note".into()], &[]).unwrap();
         let elapsed = started.elapsed();
         let pid = std::fs::read_to_string(&holder)
             .ok()
@@ -9322,6 +9342,35 @@ summary = "Added by hand"
         assert!(text.contains("title output\n"), "{text}");
         assert!(text.contains(") ===\n:: a launch note\n"), "{text}");
         assert!(text.contains("=== exited rc=0 ==="), "{text}");
+    }
+
+    /// A title that ends itself with `TerminateProcess(self, -1)` on every
+    /// quit, as Stardew Valley does, exits 255. When its recipe says that is
+    /// its normal exit, the launch reports 0 and the log keeps the real
+    /// status; any other status, and a signal, still count as failures.
+    #[test]
+    fn a_titles_normal_exit_code_is_reported_as_success() {
+        let scratch = Scratch::new("tee-normal-exit");
+        let log = scratch.root.join("launch.log");
+        let forwarding = Forwarding {
+            shared: Shared::new(),
+            installed: false,
+        };
+        let run = |script: &str| {
+            let mut title = Command::new("/bin/sh");
+            title.arg("-c").arg(script);
+            code(run_teed(title, &log, &forwarding, &[], &[255]).unwrap())
+        };
+        assert_eq!(run("exit 255"), code(ExitCode::SUCCESS));
+        assert_eq!(run("exit 1"), code(ExitCode::from(1)));
+        assert_eq!(run("kill -TERM $$"), code(ExitCode::from(143)));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.contains("=== exited rc=255, this title's normal exit ==="),
+            "{text}"
+        );
+        assert!(text.contains("=== exited rc=1 ==="), "{text}");
+        assert!(text.contains("=== exited rc=143 ==="), "{text}");
     }
 
     struct FakeWine {

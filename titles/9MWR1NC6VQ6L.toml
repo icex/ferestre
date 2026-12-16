@@ -14,6 +14,10 @@ install-size-gb = 0.7
 
 [launch]
 executable = 'Stardew Valley.exe'
+# The game ends itself with TerminateProcess(self, -1) on every quit
+# (WINEDEBUG=+process: NtTerminateProcess on its own handle, exit_code -1).
+# Refs #72.
+normal-exit-codes = [255]
 
 [runtime]
 requires = ["loader.memfd-main-image"]

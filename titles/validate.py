@@ -256,7 +256,8 @@ def check_recipe(path, known):
 
     launch = data["launch"]
     fields(err, "[launch]", launch, required={"executable": str},
-           optional={"env": dict, "environment": dict, "working-dir": str, "localized-executables": dict})
+           optional={"env": dict, "environment": dict, "working-dir": str, "localized-executables": dict,
+                     "normal-exit-codes": list})
     check_windows_path(err, "[launch].executable", launch.get("executable", ""), must_be_exe=True)
     if launch.get("working-dir", "executable") != "executable":
         err("[launch].working-dir: expected 'executable'")
@@ -267,6 +268,11 @@ def check_recipe(path, known):
                 err("[launch].localized-executables: expected language codes and executable paths")
             else:
                 check_windows_path(err, f"[launch.localized-executables].{language}", executable, must_be_exe=True)
+    codes = launch.get("normal-exit-codes")
+    if isinstance(codes, list) and (
+            not codes or len(set(codes)) != len(codes)
+            or not all(isinstance(c, int) and not isinstance(c, bool) and 1 <= c <= 255 for c in codes)):
+        err("[launch].normal-exit-codes: expected distinct exit statuses from 1 to 255")
     if "env" in launch and "environment" in launch:
         err("[launch]: use env or environment, not both")
     for key, value in launch.get("env", launch.get("environment", {})).items():

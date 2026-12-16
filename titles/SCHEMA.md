@@ -70,6 +70,7 @@ Where the title and its prefix live, relative to `XODUS_GAMES_DIR`.
 | `executable` | string | required | Backslash path **relative to the install directory**, as Windows writes it. Use a TOML literal string (single quotes) so backslashes stay backslashes. |
 | `localized-executables` | table | optional | Package-relative executable overrides keyed by two-letter language code. Ferestre tries `FERESTRE_LANGUAGE`, then the process locale, and falls back to `executable` if the language or installed binary is unavailable. |
 | `working-dir` | string | optional | Set to `executable` for games that load files relative to the selected executable's folder. The client still opens the package at its root. |
+| `normal-exit-codes` | array of integers | optional | Exit statuses, from 1 to 255, that this title ends with when the player quits it normally. `ferestre run` reports them as 0, so the window does not offer a crash report, and the launch log keeps the real status (`=== exited rc=255, this title's normal exit ===`). A game that ends itself with `TerminateProcess(self, -1)`, as .NET's `Process.Kill()` on itself does, exits 255. Only list a status that a normal quit gives every time, checked with a trace (`WINEDEBUG=+process` shows `NtTerminateProcess ... exit_code -1`). |
 | `env` (alias `environment`) | table | optional | Extra environment, on top of what the launcher sets for every title. Only put something here that is genuinely this title's. |
 
 The window's recipe editor (Edit launch settings) shows the variables it knows
