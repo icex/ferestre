@@ -188,6 +188,7 @@ def main():
             s.check(abs(layer.width-tile.width)<=4 and abs(layer.height-tile.height)<=4 and bool(button(0,'Resume') and button(0,'Stop')),'running card has a full-card overlay with separate Resume and Stop controls')
             s.check(caption(1,'starting'),'another game remains starting independently')
             (h/f'fail-{ids[1]}').touch();wait(lambda _:button(1,'Play'),'failed launch returns to Play')
+            s.decline_report(app,'the failed launch to offer a report')
             s.check(caption(0,'running'),'one launch failing does not reset another game')
             (h/f'fail-{ids[1]}').unlink()
             s.click_named(frame,'Launch Game 1 · Play');wait(lambda _:caption(1,'starting'),'retry starts a fresh loading state')

@@ -538,6 +538,18 @@ def row_action(app, frame, item, title=None):
     raise Failure(f"no row offers {item!r}")
 
 
+def decline_report(root, what="the offer to report the failed launch"):
+    """A launch that fails asks whether to report it on GitHub; answer Not
+    now, which opens nothing, and wait for the question to go."""
+    def not_now(r):
+        return next(iter(find_all(r, role="push button", name="Not now")), None) \
+            or next(iter(find_all(r, name="Not now")), None)
+    button = wait_for(root, not_now, what, time.monotonic() + TIMEOUT)
+    click(button)
+    wait_for(root, lambda r: not_now(r) is None or None, "the report offer to close",
+             time.monotonic() + TIMEOUT)
+
+
 def details_action(app, frame, button, title):
     """Click `button` on `title`'s details page, which closes it: Move
     location and Remove from library live there, not in the row menu."""

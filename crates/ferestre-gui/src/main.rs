@@ -254,7 +254,7 @@ window.blur-ok .hero-peek picture { filter: blur(2.5px); transform: scale(1.03);
 window.blur-ok .tile-loading picture, window.blur-ok .tile-loading .game-title, window.blur-ok .tile-loading .game-meta { filter: blur(8px); opacity: 0.6; }
 .tile-loading-veil { background-color: alpha(#17191d, 0.35); }
 .library-loading { padding: 18px 24px; border-radius: 18px; background-color: alpha(#17191d, 0.88); }
-window.blur-ok .library-loading { background-color: alpha(#17191d, 0.62); backdrop-filter: blur(14px); }
+window.blur-ok .library-loading { background-color: alpha(#17191d, 0.62); }
 @keyframes hero-was-peek { from { opacity: 0.4; } to { opacity: 1; } }
 @keyframes hero-was-centre { from { opacity: 1; } to { opacity: 0.4; } }
 @keyframes hero-arriving { from { opacity: 0; } to { opacity: 0.4; } }
