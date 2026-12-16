@@ -246,6 +246,10 @@ Windows games Ferestre did not install (GOG, other stores, Steam non-Steam short
 
 Other local games start through Ferestre's Proton shim without any Xbox service, licence or account. **Remove from library** only forgets a local game: its folder and its Wine prefix are never deleted. A local game has no **Reset to defaults**: its settings are the game. Games with anti-cheat files are flagged in the library. See [local games in recipes](titles/SCHEMA.md#local-games-user-recipes-only).
 
+### Screen and sleep while you play
+
+While a game runs, Ferestre keeps the screen on and the computer awake, so playing with a controller does not dim, lock or blank the screen or suspend the machine. It asks the desktop (`org.freedesktop.ScreenSaver`) and logind, and lets go when the game ends. Games started by Steam or the Epic Games Launcher get the same while they run, when started from Ferestre. Set `FERESTRE_NO_KEEP_AWAKE=1` to turn it off.
+
 ### Report a crash, a problem or a playable game
 
 When a game crashes or cannot start, Ferestre asks whether to report it. **Report on GitHub** opens a new issue in your browser with the game, Ferestre's version, the runtime, your distribution, kernel, CPU and GPU, and the end of the launch log filled in. Your user name and home folder, gamertag, XUID, e-mail addresses and anything that looks like a token are removed first. Nothing is sent until you read it and press **Submit** on GitHub. **Report a problem…** and **Report playable…** are in every game's menu and on its details page; the playable report fills in the "it works" form so the game can be marked playable. Titles start with `[crash]` or `[playable]`, and the issue gets the `bug` or `playable` label. From a terminal, `ferestre report <product id>` (with `--playable` for a game that plays) opens the same report, and `--log` prints the cleaned log of the last run to paste yourself. The log is the game's own launch log, so Wine's errors are in it.

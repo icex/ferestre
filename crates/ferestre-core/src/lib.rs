@@ -29,6 +29,7 @@ pub mod epic_games;
 pub mod gamepass;
 pub mod http;
 pub mod install;
+pub mod keep_awake;
 pub mod launch;
 pub mod launch_options;
 pub mod library;
