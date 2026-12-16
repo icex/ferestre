@@ -27,6 +27,7 @@ mod handheld;
 mod home;
 mod icons;
 mod install_drives;
+mod keep_awake_ui;
 mod launch_show;
 mod launch_state;
 mod max_width;
@@ -971,6 +972,7 @@ fn build_ui(app: &adw::Application) {
 
     sidebar_top.append(&notification_bell(&ui));
     endless::follow(&ui);
+    keep_awake_ui::install(&ui);
     let dialog_ui = ui.clone();
     ui.window.connect_visible_dialog_notify(move |window| {
         if window.visible_dialog().is_none() && dialog_ui.render_dirty.get() {

@@ -248,7 +248,7 @@ Other local games start through Ferestre's Proton shim without any Xbox service,
 
 ### Screen and sleep while you play
 
-While a game runs, Ferestre keeps the screen on and the computer awake, so playing with a controller does not dim, lock or blank the screen or suspend the machine. It asks the desktop (`org.freedesktop.ScreenSaver`) and logind, and lets go when the game ends. Games started by Steam or the Epic Games Launcher get the same while they run, when started from Ferestre. Set `FERESTRE_NO_KEEP_AWAKE=1` to turn it off.
+While a game runs, Ferestre keeps the screen on and the computer awake, so playing with a controller does not dim, lock or blank the screen or suspend the machine. It asks the desktop (`org.freedesktop.ScreenSaver`) and logind, and lets go when the game ends. Imported Steam and Epic games get the same while they run, whether started from Ferestre or from their own launcher while Ferestre's window is open. Set `FERESTRE_NO_KEEP_AWAKE=1` to turn it off.
 
 ### Report a crash, a problem or a playable game
 
