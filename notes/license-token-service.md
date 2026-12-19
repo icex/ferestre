@@ -33,8 +33,10 @@ lists are not admitted, since either can grant other titles, and neither is a
 product naming the game only under `SellableBy`. Dungeons
 II's real licence request asks for its Soul and Hero packs, each naming the
 game as `addOnParent`. Answers are kept
-for the life of the service. A product the catalog does not list, or a catalog
-that cannot be reached, refuses the request with a log line naming the products;
+for the life of the service. A product the catalog does not list at all is left out
+of the request, with a log line naming it, and the rest is signed (Dungeons II
+1.2.2.0 asks for 9NGBVH72D0TQ, which no market lists). One the catalog ties to
+something else, or a catalog that cannot be reached, refuses the whole request;
 the licensing endpoint needs the network too, so nothing that would have worked
 offline is lost. The request is signed under the identity the launcher read from
 the install's `MicrosoftGame.config` (`XODUS_TITLE_ID`, `XODUS_TITLE_CLIENT_ID`),
