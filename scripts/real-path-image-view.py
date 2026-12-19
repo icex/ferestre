@@ -402,7 +402,7 @@ def eac_directory(args, root):
     point and at the package root.
     """
     candidates = []
-    if args[1:2] == ["run"] and len(args) > 2:
+    if args[1:2] in (["run"], ["waitforexitandrun"]) and len(args) > 2:
         entry = args[2].replace("\\", "/")
         if entry[:2].lower() == "z:":
             entry = entry[2:]

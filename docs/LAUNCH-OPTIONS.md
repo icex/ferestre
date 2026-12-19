@@ -69,6 +69,11 @@ for host packages.
 
 ## Upscaling
 
+GE-Proton carries these out, so they need a local game that uses a GE-Proton
+build. Ferestre's own runtime and Valve's Proton ignore them. If another
+program is still running in the game's prefix, newer GE-Proton builds skip them
+for that launch, and the game's log says so.
+
 | Setting | Variable | What it controls |
 |---|---|---|
 | OptiScaler from Proton | `PROTON_USE_OPTISCALER` | Asks Proton to download and load its OptiScaler. Use one OptiScaler installation route per game. |
