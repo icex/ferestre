@@ -3836,7 +3836,6 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
         None => details.clone(),
     };
     let detail_main = details_ui::Main::of(ui, row);
-    let detail_more = details_ui::More::of(row);
     let show_details: Rc<dyn Fn()> = Rc::new(move || {
         details_ui::open(
             &detail_ui,
@@ -3846,7 +3845,6 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             &report,
             local,
             &detail_main,
-            &detail_more,
         );
     });
     let details_item = show_details.clone();
@@ -3905,7 +3903,7 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
         }
     }
     // Move location, Uninstall and Remove from library are on the details
-    // page (`details_ui::Main` and `More`): the menu keeps what is done
+    // page (`details_ui::Main`): the menu keeps what is done
     // often.
     actions.append(&more);
 

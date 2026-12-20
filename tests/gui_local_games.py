@@ -129,7 +129,13 @@ summary = "Started through Steam"
                 grid = shortcuts.parent / 'grid'
                 s.check((grid / f'{app_id}p.png').read_bytes() == art, "Steam gets the local game's own portrait", frame)
 
-            s.details_action(app, frame, 'Remove from library', TITLE)
+            # A game Steam starts can be removed as well.
+            s.details_action(app, frame, f'Remove from library {STEAM_TITLE}', STEAM_TITLE)
+            wait(lambda root: any('Nothing is deleted' in t for t in s.texts(root)) or None, "the Steam game's forget dialog")
+            s.click_named(app, 'Cancel')
+            wait(lambda root: not any('Nothing is deleted' in t for t in s.texts(root)) or None, 'the forget dialog to close')
+
+            s.details_action(app, frame, f'Remove from library {TITLE}', TITLE)
             wait(lambda root: any('Nothing is deleted' in t for t in s.texts(root)) or None, 'the forget dialog')
             s.click_named(app, 'Remove')
             wait(lambda _: not recipe.exists() or None, 'the recipe to be forgotten')
