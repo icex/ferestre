@@ -39,17 +39,19 @@ HDR-capable displays running in SDR are treated as SDR.
   Proton's `user_settings.py` are respected.
   `PROTON_ENABLE_HDR=0` or `DXVK_HDR=0` disables automatic HDR. A recipe can set
   `FERESTRE_GAMESCOPE=0` to decline the compositor fallback, or
-  `FERESTRE_DESKTOP_INTEGRATION=0` to retain the legacy launch path entirely.
-- CachyOS uses its installed `game-performance` utility to hold the performance
-  profile while the game runs. The hold runs beside the game because the utility
-  closes inherited descriptors, including those required by licensed images.
-  On other distributions, an available `gamemoderun` is used. The two are not
-  stacked. `FERESTRE_PERFORMANCE=0` disables this automatic selection.
+  `FERESTRE_DESKTOP_INTEGRATION=0` to retain the legacy display path.
+- Ferestre requests the performance profile for every launch except games the
+  Epic Games Launcher starts, independently of the display settings. It uses CachyOS's `game-performance` when available,
+  otherwise `powerprofilesctl`, with GameMode as a fallback for games Ferestre
+  starts directly. The profile helper runs beside the game to preserve
+  inherited descriptors for licensed images. For Steam-managed games, the
+  hold follows Steam's per-title launch supervisor without editing Steam
+  launch options. If no supervisor appears, the startup hold expires.
 - Optional helpers that cannot start do not prevent the original launch path.
   The launch log records the selected display/performance path.
 - Each of these settings is also a switch or menu in the game's **More actions →
   Edit launch settings**, under Display and performance (Native Wayland,
-  Gamescope, Automatic HDR, Performance profile while playing, Desktop
+  Gamescope, Automatic HDR, Desktop
   integration). **Reset to defaults** there returns the game to the settings
   Ferestre ships for it.
 

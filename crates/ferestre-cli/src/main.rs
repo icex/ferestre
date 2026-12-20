@@ -1600,16 +1600,53 @@ fn run_through_steam(
         launcher.name(),
         recipe.title.name
     );
-    let status = std::process::Command::new(&program)
+    // Only Steam has a per-title process to follow for the performance hold.
+    let session = match launcher {
+        OtherLauncher::Steam(app_id) => paths
+            .scripts_dir()
+            .and_then(|dir| std::fs::read_to_string(dir.join("game-session.py")).ok())
+            .map(|script| (app_id, script)),
+        OtherLauncher::Epic(_) => None,
+    };
+    let mut command = if let Some((app_id, session)) = session {
+        use std::os::unix::process::CommandExt;
+        // The Steam request can outlive this CLI invocation and its AppImage
+        // mount. Pass the self-contained worker before the image can unmount.
+        let mut command = std::process::Command::new("python3");
+        command
+            .args(["-I", "-c"])
+            .arg(session)
+            .arg("--steam")
+            .arg(app_id.to_string())
+            .arg("--")
+            .arg(&program)
+            .process_group(0);
+        if let Ok(log) = paths.log_file(recipe) {
+            if let Some(parent) = log.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+            {
+                command.stderr(file);
+            }
+        }
+        command
+    } else {
+        let mut command = std::process::Command::new(&program);
+        command.stderr(std::process::Stdio::null());
+        command
+    };
+    command
         .args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .spawn()
         .with_context(|| format!("starting {program}"))?;
     // The launcher hands the request to its running copy and exits; one that
     // was not running stays up, and is not this launch's to wait for.
-    drop(status);
     // Controller play is not activity to the desktop: something has to keep
     // the screen on while the game runs, and this launch is not there.
     if let Some(prefix) = &compatdata {
@@ -2145,7 +2182,8 @@ fn launch_prepared_with(
             );
         }
     }
-    let mut command = plan.to_command();
+    let session = dirs.scripts_dir.join("game-session.py");
+    let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
     if let Some(cpus) = cpus {
         use std::os::unix::process::CommandExt;
         // SAFETY: restrict_to only fills a stack cpu_set_t and makes one

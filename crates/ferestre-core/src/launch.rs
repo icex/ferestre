@@ -211,7 +211,22 @@ impl Plan {
     /// the parent of the process, because the decrypted image reaches Wine as
     /// an inherited file descriptor.
     pub fn to_command(&self) -> std::process::Command {
-        let mut command = std::process::Command::new(&self.program);
+        self.to_command_with(None)
+    }
+
+    /// Keep a host session wrapper outside the launch graph shown by dry-runs.
+    pub fn to_command_with(&self, session: Option<&Path>) -> std::process::Command {
+        let mut command = if let Some(script) = session {
+            let mut command = std::process::Command::new("python3");
+            command
+                .args(["-I"])
+                .arg(script)
+                .args(["--performance-only", "--"]);
+            command.arg(&self.program);
+            command
+        } else {
+            std::process::Command::new(&self.program)
+        };
         command.args(&self.args);
         for (key, value) in &self.env_set {
             command.env(key, value);

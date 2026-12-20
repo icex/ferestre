@@ -878,7 +878,7 @@ mod tests {
         recipe.launch.executable = "Game.exe".into();
         for (key, value) in [
             ("FERESTRE_NATIVE_WAYLAND", "1"),
-            ("FERESTRE_PERFORMANCE", "0"),
+            ("FERESTRE_DESKTOP_INTEGRATION", "0"),
             ("DXVK_HUD", "fps"),
         ] {
             recipe.launch.env.insert(key.into(), value.into());

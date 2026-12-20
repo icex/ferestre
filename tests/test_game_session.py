@@ -108,7 +108,7 @@ class DesktopTests(unittest.TestCase):
     def test_performance_uses_cachyos_utility_or_available_gamemode(self):
         available = lambda tool: tool
         self.assertEqual(session.performance('ID="cachyos"\nID_LIKE=arch', available), 'game-performance')
-        self.assertEqual(session.performance('ID=arch\nID_LIKE=cachyos', available), 'gamemoderun')
+        self.assertEqual(session.performance('ID=arch\nID_LIKE=cachyos', available), 'powerprofilesctl')
         self.assertIsNone(session.performance('ID=ubuntu', lambda _: None))
         self.assertEqual(session.performance('ID=cachyos', lambda t: t if t == 'gamemoderun' else None), 'gamemoderun')
 
@@ -335,7 +335,7 @@ class SessionProcessTests(unittest.TestCase):
                 os.write(fd, b'licensed-image')
                 env = dict(os.environ, PROTON_DIR=str(runtime), XODUS_PROTON_DIR=str(runtime),
                            XODUS_GAMES_DIR=str(root / 'games'), STEAM_COMPAT_DATA_PATH=str(root / 'prefix'),
-                           FERESTRE_DESKTOP_INTEGRATION='1', FERESTRE_PERFORMANCE='0',
+                           FERESTRE_DESKTOP_INTEGRATION='1', FERESTRE_PERFORMANCE_READY='1',
                            XDG_SESSION_TYPE='x11', IMAGE_FD=str(fd),
                            PROTON_ENABLE_WAYLAND='1', DXVK_HDR='1',
                            WINE_DLL_FILE_MAP=f'Game With Spaces.exe={fd}', RECEIPT=str(root / 'receipt'),
@@ -361,7 +361,7 @@ class SessionProcessTests(unittest.TestCase):
             fd = os.memfd_create('licensed-hdr-fixture', 0)
             try:
                 os.write(fd, b'licensed-image')
-                env = dict(os.environ, **WAYLAND, FERESTRE_PERFORMANCE='0', FERESTRE_GAMESCOPE='1', WAYLAND_SOCKET='999',
+                env = dict(os.environ, **WAYLAND, FERESTRE_PERFORMANCE_READY='1', FERESTRE_GAMESCOPE='1', WAYLAND_SOCKET='999',
                            PROTON_DIR=str(root / 'runtime'), IMAGE_FD=str(fd),
                            WINE_DLL_FILE_MAP=f'Game.exe={fd}', RECEIPT=str(root / 'receipt'),
                            PATH=str(root / 'bin') + ':' + os.environ['PATH'])
@@ -391,7 +391,7 @@ class SessionProcessTests(unittest.TestCase):
                         "a=os.pread(int(os.environ['IMAGE_FD']),14,0).decode();"
                         "s=socket.socket(fileno=int(os.environ['FERESTRE_STOP_FD']));"
                         "b=s.recv(12).decode();Path(os.environ['RECEIPT']).write_text(json.dumps([a,b]))")
-                env = dict(os.environ, FERESTRE_PERFORMANCE='0', XDG_SESSION_TYPE='x11',
+                env = dict(os.environ, FERESTRE_PERFORMANCE_READY='1', XDG_SESSION_TYPE='x11',
                            IMAGE_FD=str(fd), FERESTRE_STOP_FD=str(first.fileno()),
                            WINE_DLL_FILE_MAP=f'Game.exe={fd}', RECEIPT=str(root / 'receipt'))
                 subprocess.run([sys.executable, str(SCRIPT), '--', sys.executable, '-c', code],
@@ -399,6 +399,45 @@ class SessionProcessTests(unittest.TestCase):
                 self.assertEqual(json.loads((root / 'receipt').read_text()), ['licensed-image', 'stop-channel'])
             finally:
                 os.close(fd); first.close(); second.close()
+
+    def test_top_level_session_holds_performance_even_without_desktop_integration(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-profile-only-') as directory:
+            root = Path(directory)
+            write(root / 'game-performance', f'#!{sys.executable}\nimport os,sys\nfrom pathlib import Path\n'
+                  "active=Path(os.environ['ACTIVE']);active.touch()\n"
+                  "print('ferestre-performance-ready',flush=True)\nsys.stdin.buffer.read()\n"
+                  "active.unlink()\n")
+            active = root / 'active'
+            env = dict(os.environ, PATH=str(root), ACTIVE=str(active),
+                       FERESTRE_DESKTOP_INTEGRATION='0', FERESTRE_PERFORMANCE='0')
+            env.pop('FERESTRE_PERFORMANCE_READY', None)
+            code = ("import os;from pathlib import Path;"
+                    "assert Path(os.environ['ACTIVE']).is_file();"
+                    "assert 'FERESTRE_DESKTOP_SESSION_READY' not in os.environ;"
+                    "raise SystemExit(42)")
+            (root / 'powerprofilesctl').symlink_to(root / 'game-performance')
+            result = subprocess.run([sys.executable, str(SCRIPT), '--performance-only', '--',
+                                     sys.executable, '-c', code],
+                                    env=env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertFalse(active.exists())
+
+    def test_steam_session_observes_only_the_requested_title(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-steam-session-') as directory:
+            root = Path(directory)
+            def process(pid, args):
+                proc = root / str(pid)
+                proc.mkdir()
+                (proc / 'cmdline').write_bytes(b'\0'.join(args) + b'\0')
+                return proc
+            process(123, [b'/usr/bin/steam', b'-applaunch', b'1234'])
+            process(124, [b'/steam/steamrt64/reaper', b'SteamLaunch', b'AppId=12345'])
+            self.assertFalse(session.steam_title_running(1234, root))
+            target = process(125, [b'/steam/debian-installation/reaper',
+                                   b'SteamLaunch', b'AppId=1234', b'--', b'game'])
+            self.assertTrue(session.steam_title_running(1234, root))
+            (target / 'cmdline').unlink()
+            self.assertFalse(session.steam_title_running(1234, root))
 
     def test_profile_hold_releases_and_does_not_receive_private_descriptors(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-performance-') as directory:
