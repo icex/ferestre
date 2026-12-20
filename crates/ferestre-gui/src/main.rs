@@ -27,7 +27,6 @@ mod handheld;
 mod home;
 mod icons;
 mod install_drives;
-mod keep_awake_ui;
 mod launch_show;
 mod launch_state;
 mod max_width;
@@ -972,7 +971,13 @@ fn build_ui(app: &adw::Application) {
 
     sidebar_top.append(&notification_bell(&ui));
     endless::follow(&ui);
-    keep_awake_ui::install(&ui);
+    // Games another launcher starts keep the screen on too, with this window
+    // closed as well when Ferestre is installed.
+    std::thread::spawn(|| {
+        if !ferestre_core::game_watch::enable_installed() {
+            ferestre_core::game_watch::watch(None);
+        }
+    });
     let dialog_ui = ui.clone();
     ui.window.connect_visible_dialog_notify(move |window| {
         if window.visible_dialog().is_none() && dialog_ui.render_dirty.get() {

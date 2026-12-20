@@ -44,6 +44,16 @@ impl KeepAwake {
     }
 }
 
+impl KeepAwake {
+    /// Ask for the screen again when the desktop has not granted it, as at
+    /// login, before it answers.
+    pub fn retry_screen(&mut self, why: &str) {
+        if self.screen.is_none() && std::env::var_os("FERESTRE_NO_KEEP_AWAKE").is_none() {
+            self.screen = inhibit_screensaver(why).ok();
+        }
+    }
+}
+
 impl Drop for KeepAwake {
     fn drop(&mut self) {
         // Closing the connection is the release.

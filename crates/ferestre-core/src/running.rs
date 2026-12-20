@@ -105,7 +105,7 @@ fn environment(bytes: &[u8]) -> Vec<(OsString, OsString)> {
 
 /// The same directory, however the two spellings differ: a trailing slash
 /// (Proton writes one), or a symlink on the way.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     let trim = |p: &Path| PathBuf::from(p.as_os_str().to_string_lossy().trim_end_matches('/'));
     let (a, b) = (trim(a), trim(b));
     a == b
@@ -205,6 +205,44 @@ pub fn running_in(prefix: &Path) -> Vec<String> {
     title_images(&processes_in(Path::new("/proc"), own_uid(), prefix))
 }
 
+/// Every `WINEPREFIX` a title of `uid` runs in, each once, read from
+/// `proc_root`. Unlike [`processes_in`] this sees into containers: Steam and
+/// the Epic Games Launcher may run Proton in one, and knowing that a game
+/// runs needs no way to reach its Wine server.
+pub fn prefixes_in_use(proc_root: &Path, uid: u32) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+    let mut prefixes: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let dir = entry.path();
+            if owner(&std::fs::read_to_string(dir.join("status")).ok()?)? != uid {
+                return None;
+            }
+            let image = image_name(&std::fs::read(dir.join("cmdline")).ok()?)?;
+            let env = environment(&std::fs::read(dir.join("environ")).ok()?);
+            let process = WineProcess { pid, image, env };
+            if title_images(std::slice::from_ref(&process)).is_empty() {
+                return None;
+            }
+            let (_, prefix) = process.env.into_iter().find(|(k, _)| k == "WINEPREFIX")?;
+            Some(PathBuf::from(prefix))
+        })
+        .collect();
+    prefixes.sort();
+    prefixes.dedup();
+    prefixes
+}
+
+/// Whether a title runs in `prefix`, in a container or not.
+pub fn in_use(prefix: &Path) -> bool {
+    prefixes_in_use(Path::new("/proc"), own_uid())
+        .iter()
+        .any(|p| same_dir(p, prefix))
+}
+
 /// What `ferestre run` says when it will not start a second copy. A copy
 /// started from Steam shows Play, not Stop, in the window, so the way to it
 /// from there is Play's "Close It".
@@ -241,13 +279,19 @@ pub const RUN_LOCK: &str = ".ferestre-run.lock";
 /// executable starts, only Wine's helpers are in the prefix, and two scans a
 /// moment apart both find nothing.
 pub fn claim_prefix(prefix: &Path) -> std::io::Result<Option<std::fs::File>> {
-    use std::os::fd::AsRawFd;
     std::fs::create_dir_all(prefix)?;
+    try_lock(&prefix.join(RUN_LOCK))
+}
+
+/// Lock the file at `path`, made if missing, for as long as the returned file
+/// is open. `Ok(None)` when another process holds it.
+pub fn try_lock(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(prefix.join(RUN_LOCK))?;
+        .open(path)?;
     loop {
         // Safety: a plain flock on a descriptor owned here.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -392,6 +436,25 @@ mod tests {
         }
         let found = processes_in(root, 1000, &prefix);
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), [400]);
+
+        // Whether a game runs at all is another question: containers count,
+        // Wine's own programs and other users' games do not.
+        std::fs::remove_dir_all(root.join("400")).unwrap();
+        fake_process(
+            root,
+            500,
+            1000,
+            b"C:\\windows\\services.exe\0",
+            b"WINEPREFIX=/a\0",
+        );
+        fake_process(
+            root,
+            501,
+            1001,
+            b"C:\\Game\\Other.exe\0",
+            b"WINEPREFIX=/b\0",
+        );
+        assert_eq!(prefixes_in_use(root, 1000), [prefix]);
     }
 
     /// Wine's helpers linger after a title and must not read as the title
