@@ -161,7 +161,7 @@ more (`gui_move.py` moves 70 MB into `/dev/shm`, and Docker's default is
 
 ### What CI runs on a pull request
 
-`.github/workflows/rust.yml` runs every job on a push to `main` or `dev`. On a
+`.github/workflows/rust.yml` runs every job on a push to `main`. On a
 pull request it runs only what the change can affect, decided by
 `.github/scripts/ci-changes.sh` in the hosted `preflight` job, which also
 checks formatting:
@@ -176,9 +176,9 @@ checks formatting:
 | `ci-ok` | hosted | always, last: fails unless `preflight` and `test` passed and every other job passed or was skipped; the one check to require |
 
 The workflow and `.github/scripts/ci-*.sh` switch all of them on. A newer push
-cancels the pull request's older run; runs on `main`, `dev`, tags and manual
+cancels the pull request's older run; runs on `main`, tags and manual
 runs are never cancelled. `guards.yml` cancels the same way, and also
-cancels an older push to a branch other than `main` and `dev`. A test that
+cancels an older push to a branch other than `main`. A test that
 hangs is killed with everything it started (`run_gui_ci.py` runs each in its
 own session); a shard job stops after 25 minutes. A skipped job is not a pass: when a change needs a
 job the filter does not see, add the path to `ci-changes.sh` and to

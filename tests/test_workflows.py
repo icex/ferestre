@@ -382,8 +382,7 @@ class WorkflowTests(unittest.TestCase):
     def test_guards_cancel_only_superseded_branch_and_pull_request_runs(self):
         concurrency = load(REPO / '.github/workflows/guards.yml')['concurrency']
         cancellable = ("github.event_name == 'pull_request' || (github.event_name == 'push' && "
-                       "github.ref_type == 'branch' && github.ref != 'refs/heads/main' && "
-                       "github.ref != 'refs/heads/dev')")
+                       "github.ref_type == 'branch' && github.ref != 'refs/heads/main')")
         self.assertEqual(concurrency['cancel-in-progress'], f'${{{{ {cancellable} }}}}')
         self.assertIn(f'({cancellable}) &&', concurrency['group'])
         self.assertTrue(concurrency['group'].endswith('|| github.run_id }}'))

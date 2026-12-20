@@ -56,7 +56,7 @@ jobs:
           # token, so none of them gets it.
           persist-credentials: false
 
-      # A tag can be created on any branch, and a release cut from dev would
+      # A tag can be created on any branch, and a release cut from another would
       # publish work that never reached main.
       - name: The tag must be on main
         if: github.event_name == 'push' && github.ref_type == 'tag'
