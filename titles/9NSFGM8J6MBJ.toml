@@ -1,0 +1,44 @@
+# The Unity GDK plugin builds UI inside XAsync callbacks, so manual-queue work
+# has to stay on the dispatching thread. DLC is listed only through
+# XStoreQueryAssociatedProducts, which needs the opt-in Store catalog.
+schema = 1
+
+[title]
+product-id = "9NSFGM8J6MBJ"
+name = "Trailmakers"
+slug = "trailmakers"
+
+[launch]
+executable = "Trailmakers.exe"
+env = { XGR_STRICT_MANUAL_QUEUES = "1", XGR_STORE_CATALOG = "1" }
+
+[runtime]
+requires = [
+    "loader.memfd-main-image",
+    "xgameruntime.user",
+    "xgameruntime.manual-queue-thread-affinity",
+    "xgameruntime.store-catalog",
+]
+wants = ["appmodel.package-identity"]
+
+[status]
+state = "playable-with-issues"
+summary = "Single player and online multiplayer work; owned DLC shows as locked and quitting reports a crash."
+last-verified = 2026-12-20
+verified-with = "Ferestre 0.1.36 (local build), Trailmakers 262.520.937.0, one Store account. Single player and online multiplayer sessions."
+
+[[issues]]
+symptom = "Owned DLC shows as not owned."
+cause = "Catalog results never set isInUserCollection, and the service answers not-owned for licence-only add-ons and for products inside an owned bundle (icex/ferestre#79)."
+fix = "none in a release yet; icex/xgameruntime#2 and icex/xodus#4 fix it together."
+
+[[issues]]
+symptom = "Quitting the game is reported as a crash."
+cause = "Unity calls UiaDisconnectAllProviders on shutdown and Wine only has a stub for it (icex/ferestre#79)."
+fix = "none in a release yet; the game has already saved and exited, so nothing is lost."
+log-match = "unimplemented function UIAutomationCore\\.DLL\\.UiaDisconnectAllProviders"
+
+[[issues]]
+symptom = "Blueprints made on Windows or Xbox do not appear."
+cause = "Ferestre keeps Xbox game saves (WGS) local and does not sync them with Xbox cloud saves."
+fix = "none known."

@@ -1,0 +1,31 @@
+# Crossout starts through its BattlEye launcher, which starts BEService and
+# bin\Gaming.Desktop.x64\Crossout.exe from disk. Those are encrypted, so the
+# launcher needs decrypted copies at their real paths.
+schema = 1
+
+[title]
+product-id = "C0FZNGPNQQRQ"
+name = "Crossout Remastered"
+slug = "crossout-remastered"
+
+[launch]
+executable = "Crossout_BE.exe"
+env = { FERESTRE_IMAGE_VIEW = "real-path" }
+
+[runtime]
+requires = [
+    "loader.memfd-main-image",
+    "xgameruntime.user",
+]
+wants = ["appmodel.package-identity"]
+
+[status]
+state = "playable"
+summary = "Matches, garage and BattlEye work through the BattlEye launcher with the game files at their real paths."
+last-verified = 2026-12-21
+verified-with = "Ferestre 0.1.36 (local build), Crossout 2.43.2.0, one Store account. Regular online matches played repeatedly; BattlEye started with the Linux client Ferestre fetches."
+
+[[issues]]
+symptom = "The in-game Xbox Store pages sometimes show an error."
+cause = "XStoreShow* purchase and product-page calls are not implemented in xgameruntime."
+fix = "none known; buy through xbox.com. Matches are unaffected."
