@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Package identity survives a bootstrapper launching from a subdirectory."""
+import fcntl
 import os
 import runpy
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -91,7 +94,73 @@ class GamingServicesWaitTests(unittest.TestCase):
         # value is for GDK titles, so it is not written there.
         with tempfile.TemporaryDirectory(prefix='ferestre shim ') as tmp:
             calls = self.run_shim(Path(tmp), extra_env={'FERESTRE_LOCAL_GAME': '1'})
-        self.assertEqual(calls, ['run Game.exe|Game.exe=3|Z:\\Game.config'])
+        self.assertEqual(calls, ['waitforexitandrun Game.exe|Game.exe=3|Z:\\Game.config'])
+
+class LocalGameVerbTests(unittest.TestCase):
+    """GE-Proton sets up OptiScaler and the FSR, DLSS and XeSS upgrades only for
+    `waitforexitandrun`, the verb Steam starts games with."""
+
+    def run_shim(self, root, **extra):
+        proton = root / 'runtime'
+        proton.mkdir()
+        launcher = proton / 'proton'
+        launcher.write_text('#!/bin/sh\nprintf "%s|%s" "$*" "${PROTONFIXES_DISABLE-unset}"\n')
+        launcher.chmod(0o755)
+        prefix = root / 'prefix/pfx'
+        prefix.mkdir(parents=True, exist_ok=True)
+        (prefix / 'system.reg').write_text('[Microsoft\\\\GamingServices] 1\n'
+                                           '"ServiceRetryTimeout"=dword:00000000\n')
+        env = {k: v for k, v in os.environ.items()
+               if k not in ['FERESTRE_IMAGE_VIEW', 'FERESTRE_LOCAL_GAME',
+                            'PROTONFIXES_DISABLE', 'WINEPREFIX']}
+        env.update(PROTON_DIR=str(proton), STEAM_COMPAT_DATA_PATH=str(root/'prefix'),
+                   XODUS_GAMES_DIR=str(root/'games'), FERESTRE_PREFIX_WAIT='0.3')
+        env.update(extra)
+        return subprocess.run([str(SHIM), 'Game.exe', '-dx12'], env=env, cwd=root, check=True,
+                              capture_output=True, text=True, timeout=30)
+
+    def hold_prefix(self, root):
+        """A lock held the way a wineserver for the fixture prefix holds it."""
+        prefix = root / 'prefix/pfx'
+        info = prefix.stat()
+        base = Path(f'/tmp/.wine-{os.getuid()}')
+        base.mkdir(mode=0o700, exist_ok=True)
+        server = base / f'server-{info.st_dev:x}-{info.st_ino:x}'
+        server.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, server, True)
+        fd = os.open(server / 'lock', os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.fcntl(fd, fcntl.F_OFD_SETLK,
+                    struct.pack('hhqqi4x', fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0))
+
+    def test_a_local_game_starts_as_steam_starts_one(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre shim ') as tmp:
+            result = self.run_shim(Path(tmp), FERESTRE_LOCAL_GAME='1')
+        # Per-game fixes stay off: GE-Proton takes the game's id from the
+        # prefix's path and fails on one without a number in it.
+        self.assertEqual(result.stdout, 'waitforexitandrun Game.exe -dx12|1')
+
+    def test_a_choice_about_protonfixes_is_kept(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre shim ') as tmp:
+            result = self.run_shim(Path(tmp), FERESTRE_LOCAL_GAME='1', PROTONFIXES_DISABLE='0')
+        self.assertEqual(result.stdout, 'waitforexitandrun Game.exe -dx12|0')
+
+    def test_a_store_title_is_started_as_before(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre shim ') as tmp:
+            result = self.run_shim(Path(tmp))
+        self.assertEqual(result.stdout, 'run Game.exe -dx12|unset')
+
+    def test_a_prefix_in_use_does_not_hold_the_game_back(self):
+        # `waitforexitandrun` waits for the prefix's other programs without a
+        # limit: a store's launcher left open would keep the game from starting.
+        with tempfile.TemporaryDirectory(prefix='ferestre shim ') as tmp:
+            root = Path(tmp)
+            (root / 'prefix/pfx').mkdir(parents=True)
+            self.hold_prefix(root)
+            result = self.run_shim(root, FERESTRE_LOCAL_GAME='1')
+        self.assertEqual(result.stdout, 'run Game.exe -dx12|unset')
+        self.assertIn('still running in this game\'s prefix', result.stderr)
+
 
 class PlayStationPadTests(unittest.TestCase):
     """Sony pads go through SDL so a GDK title sees them as XInput gamepads (issue 10)."""
@@ -236,7 +305,8 @@ class RendererDefaultTests(unittest.TestCase):
             for desktop in (False, True):
                 with self.subTest(local=local, desktop=desktop):
                     calls, stderr = self.run_shim(local=local, desktop=desktop)
-                    self.assertEqual(calls[-1], 'run Game.exe|1')
+                    verb = 'waitforexitandrun' if local else 'run'
+                    self.assertEqual(calls[-1], f'{verb} Game.exe|1')
                     self.assertTrue(all(call.endswith('|1') for call in calls))
                     self.assertIn('defaulting to WineD3D', stderr)
 

@@ -185,8 +185,32 @@ if [ -z "${FERESTRE_IMAGE_VIEW+x}" ] && [ -n "${WINE_DLL_FILE_MAP:-}" ] &&
     FERESTRE_IMAGE_VIEW=real-path
 fi
 
-if [ "${FERESTRE_IMAGE_VIEW:-}" = "real-path" ]; then
-    exec python3 "$(dirname "$0")/real-path-image-view.py" -- "$PROTON_DIR/proton" run "$@"
+# Steam starts a game with `waitforexitandrun`, and GE-Proton since 11-12 sets
+# up OptiScaler and the FSR, DLSS and XeSS upgrades for that verb only: with
+# `run` those launch settings did nothing. A local game is started the same
+# way. Store titles keep `run`: they use Ferestre's runtime, which has none of
+# that setup.
+#
+# The verb first waits for everything else in the prefix to end, without a
+# limit, so a store launcher left open would hold the game back for good. Give
+# a session that is closing a moment, then start beside one that stays.
+#
+# GE-Proton's per-game fixes come with the verb. They stay off, as they were
+# with `run`: it guesses the game from the last number in the prefix's path,
+# which is wrong for most local games and an error when there is none.
+verb=run
+if [ "${FERESTRE_LOCAL_GAME:-}" = 1 ]; then
+    if [ "${FERESTRE_IMAGE_VIEW:-}" = "real-path" ] ||
+            python3 "$(dirname "$0")/wine-prefix-wait.py"; then
+        verb=waitforexitandrun
+        export PROTONFIXES_DISABLE="${PROTONFIXES_DISABLE-1}"
+    else
+        echo "-- another program is still running in this game's prefix; Proton's upscaler settings may not apply to this launch" >&2
+    fi
 fi
 
-exec "$PROTON_DIR/proton" run "$@"
+if [ "${FERESTRE_IMAGE_VIEW:-}" = "real-path" ]; then
+    exec python3 "$(dirname "$0")/real-path-image-view.py" -- "$PROTON_DIR/proton" "$verb" "$@"
+fi
+
+exec "$PROTON_DIR/proton" "$verb" "$@"

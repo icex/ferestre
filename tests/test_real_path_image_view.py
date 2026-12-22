@@ -264,6 +264,8 @@ print('library beside the dll')
         entry = "Z:" + str(self.root / "Game" / "Bin" / "Game_EAC.exe").replace("/", "\\")
         self.assertEqual(view.eac_directory(["proton", "run", entry], self.root.resolve()),
                          nested.resolve())
+        self.assertEqual(view.eac_directory(["proton", "waitforexitandrun", entry], self.root.resolve()),
+                         nested.resolve())
 
     def test_rejects_paths_outside_the_installation(self):
         directory = tempfile.TemporaryDirectory(prefix="ferestre-view-outside-")
