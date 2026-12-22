@@ -71,7 +71,7 @@ Current launcher: [0.1.36](RELEASE-0.1.36.md), using runtime **11.0.20261202.1**
 | Stardew Valley | `9MWR1NC6VQ6L` | Playable | Plays. From a Steam shortcut, the shortcut's Steam Input controller layout applies, and Steam sees the game exit. | 2026-10-18 |
 | DEATH STRANDING DIRECTOR'S CUT | `9NQGN8TGNT8P` | Playable, with issues | Reaches the title menu, starts a New Game and plays the opening into the world; online features fall back to Offline Mode. | 2026-11-24 |
 | Hogwarts Legacy | `9MT5NJ5W7B8Z` | Playable, with issues | Xbox sign-in and two hours of play confirmed by the player with callback waits enabled. A first launch can close while it prepares shaders; see the issues below. | 2026-11-22 |
-| Trailmakers | `9NSFGM8J6MBJ` | Playable, with issues | Single player and online multiplayer work; owned DLC shows as locked and quitting reports a crash. | 2026-12-20 |
+| Trailmakers | `9NSFGM8J6MBJ` | Playable, with issues | Single player and online multiplayer work; blueprints made on Windows or Xbox do not appear. | 2026-12-20 |
 
 Generated from `titles/*.toml`. Each row's recipe is the file named after its Store id, and `titles/SCHEMA.md` says what is in one.
 
