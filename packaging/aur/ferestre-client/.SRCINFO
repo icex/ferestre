@@ -27,7 +27,7 @@ pkgbase = ferestre-client
 	conflicts = xodus-cli
 	conflicts = xodus-cli-git
 	options = !lto
-	source = xodus::git+https://github.com/icex/xodus.git#commit=6965edabc7e528c869a7ffc168a1ee72cc1316c7
+	source = xodus::git+https://github.com/icex/xodus.git#commit=9cf980558f8cccfeb4ce3db7e185da9f53fae908
 	sha256sums = SKIP
 
 pkgname = ferestre-client

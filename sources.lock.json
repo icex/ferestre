@@ -3,7 +3,7 @@
   "components": {
     "xodus": {
       "repository": "https://github.com/icex/xodus.git",
-      "commit": "6965edabc7e528c869a7ffc168a1ee72cc1316c7",
+      "commit": "9cf980558f8cccfeb4ce3db7e185da9f53fae908",
       "upstream": "https://github.com/xodus-gaming/xodus.git",
       "upstream_commit": "4ba69362e263ac065151a8f5a7e6bcbe2865f4e0",
       "modified_paths": [
@@ -52,6 +52,7 @@
         "crates/xodus-service/Cargo.toml",
         "crates/xodus-service/src/connection/b2b_key.rs",
         "crates/xodus-service/src/connection/catalog.rs",
+        "crates/xodus-service/src/connection/collections.rs",
         "crates/xodus-service/src/connection/license.rs",
         "crates/xodus-service/src/connection/license/tests.rs",
         "crates/xodus-service/src/connection/mod.rs",
@@ -90,7 +91,7 @@
     },
     "xgameruntime": {
       "repository": "https://github.com/icex/xgameruntime.git",
-      "commit": "4f2b5f1081e3473daad6b9af89e0ccfc6cfb8b37",
+      "commit": "0aa665772d37ee90cc580b7135f1767b56a798af",
       "upstream": "https://github.com/xodus-gaming/xgameruntime.git",
       "upstream_commit": "64aebcabb8c66121eae25d3bf0ace4b582ebb0da",
       "modified_paths": [
@@ -142,7 +143,7 @@
     },
     "wine": {
       "repository": "https://github.com/icex/wine.git",
-      "commit": "ba67a9c2de44483d7f23bdc54e79c1d727217e20",
+      "commit": "4c2fa251be88ac3932d96d833e2fbf96565d1bd6",
       "upstream": "https://github.com/xodus-gaming/wine.git",
       "upstream_commit": "b1dd32734a34472a28eb5be9922df06e07ac0834",
       "modified_paths": [
@@ -163,6 +164,9 @@
         "dlls/ntdll/unix/unix_private.h",
         "dlls/ntdll/unix/virtual.c",
         "dlls/twinapi.appcore/main.c",
+        "dlls/uiautomationcore/tests/uiautomation.c",
+        "dlls/uiautomationcore/uia_provider.c",
+        "dlls/uiautomationcore/uiautomationcore.spec",
         "dlls/win32u/sysparams.c",
         "dlls/windows.system.profile.systemid/classes.idl",
         "dlls/windows.system.profile.systemid/main.c",
@@ -187,6 +191,7 @@
         "dlls/ws2_32/socket.c",
         "dlls/xgameruntime",
         "include/Makefile.in",
+        "include/uiautomationcoreapi.h",
         "include/windows.foundation.diagnostics.idl",
         "include/windows.internal.system.profile.idl",
         "libs/nghttp2/COPYING",
@@ -252,7 +257,7 @@
     },
     "proton": {
       "repository": "https://github.com/icex/Proton-UWP.git",
-      "commit": "4d912cbd4d4b7e46825c5ca3ddf0cb8d29a04665",
+      "commit": "567f63128a69bfee67b90b4b055e2dabc0621d33",
       "upstream": "https://github.com/xodus-gaming/Proton.git",
       "upstream_commit": "7c0b435495814349735c913fde78da906aecea52",
       "modified_paths": [
