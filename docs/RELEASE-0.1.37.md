@@ -16,3 +16,13 @@ Thanks to HeavyLvy for the fixes, the test and both recipes.
 - **The screen stays on for Epic and Steam games with Ferestre closed.** An installed Ferestre starts a small background watcher at login. Turning off its autostart entry is respected, and `--uninstall` removes it.
 - **The performance profile is held for every game Ferestre launches, Steam's included,** whatever the display settings. It uses CachyOS's `game-performance`, then `powerprofilesctl`, then GameMode.
 - **Remove from library** sits with the main buttons on a non-Xbox game's details page.
+
+## Tested
+
+- The runtime test suite on a build of these pins: the DLC ownership check fails on runtime 11.0.20261202.1 and passes on this one.
+- Stardew Valley to its main menu and a normal quit, on both runtimes, and Minecraft Dungeons II for two minutes on the new one.
+- Not tested by us: Trailmakers and Crossout Remastered in the game itself. Those results are HeavyLvy's.
+
+## Known issue
+
+- A save submitted at the very moment a game exits can be lost if it is only half written. This is not new: runtime 11.0.20261202.1 does the same.

@@ -86,6 +86,9 @@ say "compiling the WebSocket lifecycle harness (not run: it needs a title's libH
 
 # Fixtures: a MicrosoftGame.config in the cwd, and a scratch save root.
 cp "$REPO_DIR/tests/fixtures/MicrosoftGame.config" "$WORK/"
+# The metadata a finished streaming install leaves behind: without it the DLL
+# reports the package as still installing.
+: > "$WORK/.xodus-streaming.msixvc"
 cp "$DLL" "$WORK/xgameruntime.dll"
 mkdir -p "$WORK/wgs"
 
