@@ -23,16 +23,16 @@
 #   the GitHub cache instead.
 # - Everything else is hosted and never waits for a slot: `preflight`
 #   (rustfmt, and on a pull request which of msrv, gui and sources the change
-#   can affect -- .github/scripts/ci-changes.sh; a push to main or dev, or a
-#   manual run, runs them all), `msrv`, `sources`, and the window, which is
+#   can affect -- .github/scripts/ci-changes.sh; a push to main, or a manual
+#   run, runs them all), `msrv`, `sources`, and the window, which is
 #   built once (`gui-build`) and tested in four shards at once (`gui`,
 #   tests/run_gui_ci.py). Hosted jobs restore the GitHub cache and save it
 #   from main only.
 # - On a pull request, msrv type-checks with the old compiler instead of
 #   building and running every test a second time. The full msrv test runs on
-#   every push to main and dev.
-# - A newer push to a pull request cancels its older run. Main, dev, tags and
-#   manual runs are never cancelled.
+#   every push to main.
+# - A newer push to a pull request cancels its older run. Main, tags and manual
+#   runs are never cancelled.
 #
 # Neither the persistent directory nor these caches reach a release: release
 # and runtime builds run on hosted runners in a clean checkout
@@ -49,11 +49,7 @@ name: Rust
 
 on:
   push:
-    # dev as well as main. Work lands on dev and only reaches main to be
-    # released, so a filter naming main alone would mean every ordinary
-    # push ran no checks at all -- and the checks would come back exactly
-    # when the work was already finished.
-    branches: [main, dev]
+    branches: [main]
     paths:
       - 'crates/**'
       - 'Cargo.toml'
@@ -216,7 +212,7 @@ permissions:
 
 # One run per pull request: a newer push, or the second event a stacked
 # force-push fires for the same commit, cancels the run before it. Pushes to
-# main and dev, tags and manual runs each get a group of their own (the run
+# main, tags and manual runs each get a group of their own (the run
 # id), so they never cancel or queue behind one another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
@@ -295,7 +291,7 @@ jobs:
       # and every copy counts against the repository's 10 GB.
       #
       # Pull requests and pushes build in separate directories, so nothing a
-      # pull request compiled is ever reused by a main or dev build.
+      # pull request compiled is ever reused by a main build.
       - name: Persistent build directory
         if: runner.environment == 'self-hosted'
         env:
@@ -397,7 +393,7 @@ jobs:
   # lock; tests/test_workflows.py checks the two agree.
   #
   # On a pull request it type-checks every target, tests included, which is
-  # what catches a newer std or language feature; a push to main or dev
+  # what catches a newer std or language feature; a push to main
   # builds and runs the whole test suite with it. Pull requests that touch
   # no Rust skip it. Hosted, so it never waits for a build slot.
   msrv:

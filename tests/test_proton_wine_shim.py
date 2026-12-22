@@ -218,7 +218,7 @@ class RendererDefaultTests(unittest.TestCase):
                        VK_ICD_FILENAMES=str(root / 'missing-icd.json'),
                        FERESTRE_LOCAL_GAME='1' if local else '0',
                        FERESTRE_DESKTOP_INTEGRATION='1' if desktop else '0',
-                       FERESTRE_PERFORMANCE='0')
+                       FERESTRE_PERFORMANCE_READY='1')
             env.update(extra)
             if probe_timeout:
                 tools = root / 'tools'

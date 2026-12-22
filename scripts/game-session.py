@@ -296,6 +296,8 @@ def performance(os_release, available):
                     if '=' in line and not line.lstrip().startswith('#'))
     if identity.get('ID', '').strip().strip('\"\'').lower() == 'cachyos' and available('game-performance'):
         return 'game-performance'
+    if available('powerprofilesctl'):
+        return 'powerprofilesctl'
     return 'gamemoderun' if available('gamemoderun') else None
 
 
@@ -321,11 +323,14 @@ class PerformanceHold:
     def __init__(self):
         self.process = None
 
-    def start(self, env):
+    def start(self, env, tool='game-performance'):
         import select
         code = "import sys;print('ferestre-performance-ready',flush=True);sys.stdin.buffer.read()"
         try:
-            self.process = subprocess.Popen(['game-performance', sys.executable, '-I', '-c', code],
+            command = [tool]
+            if tool == 'powerprofilesctl':
+                command += ['launch', '-p', 'performance', '-r', 'Ferestre game session', '--']
+            self.process = subprocess.Popen([*command, sys.executable, '-I', '-c', code],
                                             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
             deadline = time.monotonic() + 3
@@ -435,7 +440,69 @@ def report_display(address):
             pass
 
 
-def run(command, env, screen):
+def start_performance(hold, env, steam=False):
+    if not steam and env.get('FERESTRE_PERFORMANCE_READY') == '1':
+        return None
+    try:
+        release = Path('/etc/os-release').read_text()
+    except OSError:
+        release = ''
+    tool = performance(release, shutil.which)
+    if tool in ('game-performance', 'powerprofilesctl'):
+        if hold.start(env, tool):
+            print(f':: performance profile held for this game ({tool})', file=sys.stderr)
+            return None
+        print(f'-- {tool} could not hold the performance profile', file=sys.stderr)
+    if not steam and shutil.which('gamemoderun'):
+        print(':: requesting GameMode for this game', file=sys.stderr)
+        return 'gamemoderun'
+    print('-- performance profile unavailable for this launch', file=sys.stderr)
+    return None
+
+
+def steam_title_running(app_id, proc=Path('/proc')):
+    expected = os.fsencode(f'AppId={app_id}')
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            args = (entry / 'cmdline').read_bytes().split(b'\0', 4)
+        except OSError:
+            continue
+        # The reaper is Steam's per-title launch supervisor. Do not follow
+        # the Steam client, a different title, or the short forwarding stub.
+        if (len(args) >= 3 and os.path.basename(args[0]) == b'reaper'
+                and args[1:3] == [b'SteamLaunch', expected]):
+            return True
+    return False
+
+
+def run_steam(command, env, app_id):
+    hold = PerformanceHold()
+    try:
+        start_performance(hold, env, steam=True)
+        request = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 60
+        seen = False
+        while True:
+            now = time.monotonic()
+            if steam_title_running(app_id):
+                seen = True
+                deadline = now + 3
+            elif now >= deadline or (not seen and request.poll() not in (0, None)):
+                if not seen:
+                    print('-- Steam did not expose a game session; releasing performance hold',
+                          file=sys.stderr)
+                return 0
+            time.sleep(.5)
+    finally:
+        hold.close()
+
+
+def run(command, env, screen, performance_only=False):
     runtime = Path(env.get('PROTON_DIR', env.get('XODUS_PROTON_DIR', '')))
     if screen is None and env.get('FERESTRE_GAMESCOPE_RESOLUTION') and env.get('DISPLAY'):
         try:
@@ -444,7 +511,8 @@ def run(command, env, screen):
                 screen = xrandr_display(result.stdout)
         except (OSError, subprocess.SubprocessError):
             pass
-    selected, use_gamescope, native = selection(env, runtime, screen, bool(shutil.which('gamescope')))
+    selected, use_gamescope, native = (dict(env), False, False) if performance_only else (
+        selection(env, runtime, screen, bool(shutil.which('gamescope'))))
     hold, compositor = PerformanceHold(), GamescopeHold()
     child = None
     pending = []
@@ -457,16 +525,7 @@ def run(command, env, screen):
                 pass
     previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
-        try:
-            release = Path('/etc/os-release').read_text()
-        except OSError:
-            release = ''
-        wrapper = performance(release, shutil.which) if env.get('FERESTRE_PERFORMANCE', '1') != '0' else None
-        if wrapper == 'game-performance':
-            if hold.start(env):
-                print(':: CachyOS performance profile held for this game', file=sys.stderr)
-            else:
-                print('-- CachyOS performance profile unavailable; continuing without it', file=sys.stderr)
+        wrapper = start_performance(hold, env)
         if use_gamescope:
             nested = compositor.start(selected, screen)
             if nested is not None:
@@ -482,10 +541,11 @@ def run(command, env, screen):
                 print('-- Gamescope unavailable; continuing with the regular display path', file=sys.stderr)
         elif native:
             print(':: using the selected runtime\'s native Wayland display driver', file=sys.stderr)
-        elif not env.get('GAMESCOPE_WAYLAND_DISPLAY'):
+        elif not performance_only and not env.get('GAMESCOPE_WAYLAND_DISPLAY'):
             print(':: using the compatibility display path (XWayland on a Wayland desktop); native Wayland requires FERESTRE_NATIVE_WAYLAND=1', file=sys.stderr)
-        if wrapper == 'gamemoderun':
-            command = ['gamemoderun', *command]
+        selected['FERESTRE_PERFORMANCE_READY'] = '1'
+        if wrapper:
+            command = [wrapper, *command]
         if pending:
             return 128 + pending[0]
         # Xodus image descriptors and the GUI Stop channel must reach Proton.
@@ -506,11 +566,17 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == '--report-display':
         report_display(sys.argv[2])
         return 0
-    if len(sys.argv) < 3 or sys.argv[1] != '--':
-        print('usage: game-session.py -- command [arguments...]', file=sys.stderr)
-        return 2
+    args = sys.argv[1:]
     env = dict(os.environ)
-    return run(sys.argv[2:], env, display(env))
+    if len(args) >= 4 and args[0] == '--steam' and args[1].isascii() and args[1].isdigit() and args[2] == '--':
+        return run_steam(args[3:], env, int(args[1]))
+    performance_only = bool(args and args[0] == '--performance-only')
+    if performance_only:
+        args = args[1:]
+    if len(args) < 2 or args[0] != '--':
+        print('usage: game-session.py [--performance-only | --steam APP_ID] -- command [arguments...]', file=sys.stderr)
+        return 2
+    return run(args[1:], env, None if performance_only else display(env), performance_only)
 
 
 if __name__ == '__main__':

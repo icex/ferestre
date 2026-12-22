@@ -327,9 +327,8 @@ the checkout, which checkout's clean step removes before the next job. It is
 emptied when it grows past its cap or the disk runs low.
 
 - Pull requests build in `~/.cache/ferestre-ci/ferestre-pr`, pushes to `main`
-  and `dev` in `~/.cache/ferestre-ci/ferestre-push`, so nothing a pull request
-  compiled is ever reused by a `main` build. Either only ever feeds CI test
-  results.
+  in `~/.cache/ferestre-ci/ferestre-push`, so nothing a pull request compiled
+  is ever reused by a `main` build. Either only ever feeds CI test results.
 - The release and runtime workflows never use it, and never run on that host.
   `tests/test_workflows.py` checks both.
 - Hosted Rust jobs restore the GitHub cache everywhere and save it only on
