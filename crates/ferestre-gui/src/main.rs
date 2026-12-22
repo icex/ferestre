@@ -27,7 +27,6 @@ mod handheld;
 mod home;
 mod icons;
 mod install_drives;
-mod keep_awake_ui;
 mod launch_show;
 mod launch_state;
 mod max_width;
@@ -972,7 +971,13 @@ fn build_ui(app: &adw::Application) {
 
     sidebar_top.append(&notification_bell(&ui));
     endless::follow(&ui);
-    keep_awake_ui::install(&ui);
+    // Games another launcher starts keep the screen on too, with this window
+    // closed as well when Ferestre is installed.
+    std::thread::spawn(|| {
+        if !ferestre_core::game_watch::enable_installed() {
+            ferestre_core::game_watch::watch(None);
+        }
+    });
     let dialog_ui = ui.clone();
     ui.window.connect_visible_dialog_notify(move |window| {
         if window.visible_dialog().is_none() && dialog_ui.render_dirty.get() {
@@ -3831,7 +3836,6 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
         None => details.clone(),
     };
     let detail_main = details_ui::Main::of(ui, row);
-    let detail_more = details_ui::More::of(row);
     let show_details: Rc<dyn Fn()> = Rc::new(move || {
         details_ui::open(
             &detail_ui,
@@ -3841,7 +3845,6 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             &report,
             local,
             &detail_main,
-            &detail_more,
         );
     });
     let details_item = show_details.clone();
@@ -3900,7 +3903,7 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
         }
     }
     // Move location, Uninstall and Remove from library are on the details
-    // page (`details_ui::Main` and `More`): the menu keeps what is done
+    // page (`details_ui::Main`): the menu keeps what is done
     // often.
     actions.append(&more);
 

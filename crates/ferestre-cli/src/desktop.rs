@@ -14,6 +14,7 @@
 
 use super::{print_json, usage, Cli, Result};
 use anyhow::{bail, Context};
+use ferestre_core::game_watch::{self, exec_quote};
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
@@ -233,32 +234,6 @@ fn rewrite_entry(entry: &str, image: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// One `Exec=` argument, quoted the way the Desktop Entry spec requires when
-/// it has to be: inside double quotes, `"`, `` ` ``, `$` and `\` take a
-/// backslash, and then the string-value escaping doubles every backslash.
-fn exec_quote(arg: &str) -> String {
-    let plain = arg
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@".contains(c));
-    if plain {
-        return arg.to_string();
-    }
-    let mut quoted = String::from("\"");
-    for c in arg.chars() {
-        match c {
-            '"' | '`' | '$' => {
-                quoted.push_str("\\\\");
-                quoted.push(c);
-            }
-            '\\' => quoted.push_str("\\\\\\\\"),
-            '%' => quoted.push_str("%%"),
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
 /// Files under `root` whose name, without its extension, is `id`.
 fn icons_named(root: &Path, id: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -382,12 +357,18 @@ pub fn cmd_install(cli: &Cli) -> Result<ExitCode> {
         .ok_or_else(|| usage(NOT_AN_APPIMAGE))?;
     let targets = Targets::from_env()?;
     let report = install(&image, &appdir, &targets)?;
+    // Best effort: games play without it, the screen just may not stay on.
+    let keep_awake = game_watch::enable(&report.image).unwrap_or_else(|e| {
+        eprintln!("-- could not set up the background keep-awake: {e:#}");
+        false
+    });
     let window = window_problem();
 
     if cli.json {
         print_json(&serde_json::json!({
             "schema": super::JSON_SCHEMA,
             "installed": report,
+            "keep_awake": keep_awake,
             "window_missing": window.as_ref().map(|(missing, _)| missing),
         }));
         return Ok(ExitCode::SUCCESS);
@@ -415,6 +396,9 @@ pub fn cmd_install(cli: &Cli) -> Result<ExitCode> {
             );
         }
     }
+    if keep_awake {
+        println!("   keep awake      on: the screen stays on while a game runs");
+    }
     println!();
     println!("Open Ferestre from your app menu. Updates from Settings → Check for Updates");
     println!("replace this copy. The downloaded file can be deleted once Ferestre is closed.");
@@ -439,7 +423,10 @@ pub fn cmd_uninstall(cli: &Cli) -> Result<ExitCode> {
         None => crate::APP_ID.to_string(),
     };
     let targets = Targets::from_env()?;
-    let report = uninstall(&id, &targets)?;
+    let mut report = uninstall(&id, &targets)?;
+    report
+        .removed
+        .extend(game_watch::remove_entry(&game_watch::config_home()?)?);
     if cli.json {
         print_json(&serde_json::json!({ "schema": super::JSON_SCHEMA, "uninstalled": report }));
         return Ok(ExitCode::SUCCESS);

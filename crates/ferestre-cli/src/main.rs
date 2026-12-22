@@ -266,6 +266,11 @@ enum Cmd {
         prefix: PathBuf,
     },
 
+    /// Keep the screen on and the machine awake while any game runs, whoever
+    /// started it: what the desktop starts at login.
+    #[command(hide = true)]
+    KeepAwakeWatch,
+
     /// Open a GitHub report for a game, filled in, in the browser: the
     /// game, Ferestre's version, the system and the end of the last run's
     /// log, with the user name, home folder, gamertag, XUID, e-mail
@@ -512,6 +517,10 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         Cmd::ImportSteam { dry_run, user } => cmd_import_steam(cli, *dry_run, user.as_deref()),
         Cmd::ImportEpic { dry_run } => cmd_import_epic(cli, *dry_run),
         Cmd::KeepAwake { name, prefix } => cmd_keep_awake(name, prefix),
+        Cmd::KeepAwakeWatch => {
+            ferestre_core::game_watch::run_in_background()?;
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Report {
             product_id,
             playable,
@@ -2938,7 +2947,7 @@ fn cmd_keep_awake(name: &str, prefix: &Path) -> Result<ExitCode> {
     // game, is gone for a moment.
     const GONE_FOR: Duration = Duration::from_secs(20);
     let pfx = prefix.join("pfx");
-    let running = || !running::running_in(&pfx).is_empty();
+    let running = || running::in_use(&pfx);
     let asked = Instant::now();
     while !running() {
         if asked.elapsed() > START_WITHIN {
