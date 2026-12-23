@@ -140,8 +140,7 @@ microphone, and `voice` is false.
 **One site is heard at a time.** If both are in a call, that is the one that
 began first, and the bar shows its call. The other gets silence, and the chat's
 window says so. When the first call ends, the other one is shown, muted: the
-player did not say that it should be heard. Two calls at once are possible only
-in this way.
+player did not say that it should be heard.
 
 The recording streams are also muted in the sound server (`pactl`), so that the
 desktop's own mixer shows the same. The chat knows its streams by a mark in
@@ -162,13 +161,13 @@ lock:** not the bar, not a controller, and not the notification, which then has
 only Hang up. A call that starts there is muted. When the lock is over the
 microphone stays muted until somebody presses Unmute. The lock is over
 
-- when the desktop says so: logind's `LockedHint` or `Unlock` for this session,
-  or the `ActiveChanged` of its screen saver,
+- when the desktop says so: `LockedHint` or `Unlock` for this session, from
+  logind itself, or the `ActiveChanged` of the desktop's screen saver,
 - when the bar says so (`show`, or `lock` with `"on": false`), unless the desktop
   itself said that the screen is locked and has not said that it is free, or
-- when a real button is pressed in the chat's own window or the small one.
-  Behind a lock nobody can do that. It is the way out if a desktop never says
-  when its lock ends.
+- when somebody clicks in the chat's own window or the small one with a real
+  mouse, which nobody can behind a lock. The controller's pointer does not count.
+  It is the way out if a desktop never says when its lock ends.
 
 Waking up is not the end of a lock. An `Unmute` on the notification does not
 count as a press, as the chat cannot see where that was.

@@ -52,18 +52,20 @@ fn is_on(body: &glib::Variant) -> bool {
     body.get::<(bool,)>() != Some((false,))
 }
 
+/// Anybody's signal, or logind's own about this session. Every program may send
+/// one, and what says that the screen is free must not be made up.
 fn listen(
     bus: &gio::DBusConnection,
-    path: Option<&str>,
+    session: Option<&str>,
     interface: Option<&str>,
     signal: &str,
     heard: impl Fn(&str, &glib::Variant) + 'static,
 ) {
     bus.signal_subscribe(
-        None,
+        session.map(|_| LOGIND),
         interface,
         Some(signal),
-        path,
+        session,
         None,
         gio::DBusSignalFlags::NONE,
         move |_, _, _, interface, _, body| heard(interface, body),

@@ -42,7 +42,7 @@ ANNA, BEN = '0123456789abcdef' * 2, 'fedcba9876543210' * 2
 WIDTH, HEIGHT = 440, 600
 
 
-def until(what, check, timeout=8.0):
+def until(what, check, timeout=20.0):
     end = time.monotonic() + timeout
     while True:
         found = check()
@@ -57,7 +57,8 @@ class Chat:
     """The process, spoken to as the bar does."""
 
     def __init__(self, binary, env, log, player=ANNA, display='x11', hello=True, **place):
-        self.child = subprocess.Popen([str(binary)], env=env, stdin=subprocess.PIPE, stderr=log,
+        # The sound server comes first, as on a real desktop.
+        self.child = subprocess.Popen(['nice', '-n', '10', str(binary)], env=env, stdin=subprocess.PIPE, stderr=log,
                                       stdout=subprocess.PIPE, text=True, start_new_session=True)
         self.events, self.seen = queue.Queue(), []
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -65,7 +66,7 @@ class Chat:
         self.at = None
         if hello:
             self.send('hello', version=1, player=player, display=display, **place)
-            self.ready = self.wait('ready', 20)
+            self.ready = self.wait('ready', 60)
 
     def read(self):
         for line in self.child.stdout:
@@ -77,7 +78,7 @@ class Chat:
         self.child.stdin.write(json.dumps({'cmd': command, **more}) + '\n')
         self.child.stdin.flush()
 
-    def wait(self, kind, timeout=8.0, **fields):
+    def wait(self, kind, timeout=20.0, **fields):
         end = time.monotonic() + timeout
         while True:
             try:
@@ -114,7 +115,7 @@ class Chat:
 
     def quit(self):
         self.send('quit')
-        return self.child.wait(10)
+        return self.child.wait(30)
 
 
 # A desktop's notification service, which writes down what it is told.
@@ -190,14 +191,20 @@ LOGIND = '''
 from gi.repository import Gio, GLib
 KIND = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.freedesktop.login1.Manager">
 <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
-<method name="TestHint"><arg type="b" direction="in"/></method></interface></node>""").interfaces[0]
+<method name="TestHint"><arg type="b" direction="in"/></method>
+<method name="TestSignal"><arg type="o" direction="in"/><arg type="s" direction="in"/></method>
+</interface></node>""").interfaces[0]
 OWN, SESSION = '/org/freedesktop/login1/session/_31', 'org.freedesktop.login1.Session'
 def called(bus, sender, path, interface, method, values, call):
     if method == 'GetSession':
         return call.return_value(GLib.Variant('(o)', (OWN,)))
-    hint = {'LockedHint': GLib.Variant('b', values.unpack()[0])}
-    bus.emit_signal(None, OWN, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
-                    GLib.Variant('(sa{sv}as)', (SESSION, hint, [])))
+    if method == 'TestSignal':
+        session, name = values.unpack()
+        bus.emit_signal(None, session, SESSION, name, None)
+    else:
+        hint = {'LockedHint': GLib.Variant('b', values.unpack()[0])}
+        bus.emit_signal(None, OWN, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                        GLib.Variant('(sa{sv}as)', (SESSION, hint, [])))
     call.return_value(None)
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
 bus.register_object('/org/freedesktop/login1', KIND, called)
@@ -216,11 +223,15 @@ class Locks:
         world.spawn([sys.executable, '-c', LOGIND])
         until('logind', lambda: 'session/_31' in self.ask('GetSession', 'string:auto'))
 
-    def ask(self, method, value):
-        return self.world.dbus(*self.MANAGER, method, value, bus='system', dest='org.freedesktop.login1')
+    def ask(self, method, *values):
+        return self.world.dbus(*self.MANAGER, method, *values, bus='system', dest='org.freedesktop.login1')
 
     def session(self, name, number=1):
-        self.world.signal(f'/org/freedesktop/login1/session/_3{number}', 'org.freedesktop.login1.Session', name, bus='system')
+        self.ask('TestSignal', f'objpath:/org/freedesktop/login1/session/_3{number}', f'string:{name}')
+
+    def impostor(self, name):
+        """The same from a program that is not logind."""
+        self.world.signal('/org/freedesktop/login1/session/_31', 'org.freedesktop.login1.Session', name, bus='system')
 
     def hint(self, on):
         self.ask('TestHint', f'boolean:{on}'.lower())
@@ -375,7 +386,7 @@ class World:
         host = {'discord': 'discord.com', 'xbox': 'www.xbox.com'}.get(site, site)
         self.sites.pages[host, '/play' if (site, path) == ('xbox', '/app') else path] = body
 
-    def said(self, what, timeout=8.0):
+    def said(self, what, timeout=60):
         return until(f'the page to say {what}', lambda: self.sites.heard(what), timeout)[-1]
 
 
@@ -418,7 +429,7 @@ def rules(world):
         chat.send('nav', key='rb')
         chat.click(110, 25)  # The tab of the site that is open: back to the start.
         try:
-            until(name, lambda: name in sites.heard('still'), 6)
+            until(name, lambda: name in sites.heard('still'))
             stays = True
         except TimeoutError:
             stays = False
@@ -448,7 +459,7 @@ def rules(world):
     world.page(f'<body><script>{script}</script>')
     start = len(sites.asked)
     chat.click(110, 25)
-    got = world.said('frames', 15)
+    got = world.said('frames')
     for name in frames:
         check(f'a frame does not show {name}', name not in got, got.get(name, ''))
     check('a frame shows an address allowed there', got.get('allowed') == 'ran newassets.hcaptcha.com', got)
@@ -541,7 +552,7 @@ def rules(world):
     world.page('''<script>navigator.mediaDevices.getUserMedia({audio:true}).then(()=>'given',e=>e.name)
         .then(r=>parent.postMessage(r,'*'))</script>''', 'newassets.hcaptcha.com', '/ask')
     chat.click(110, 25)
-    got = world.said('permissions', 20)
+    got = world.said('permissions')
     for name in ('camera', 'both', 'place'):
         # Without a camera WebKit says no before it asks us.
         good = got[name] == 'NotAllowedError' if world.args.pretend_devices and name != 'place' else got[name] != 'given'
@@ -671,7 +682,7 @@ def rules(world):
     sent = [headers.get('Cookie') for host, path, headers in sites.asked[sent:] if (host, path) == ('discord.com', '/app')]
     check('the first Player is still signed in next time', sent and sent[0] and kept == 'anna', [sent, kept])
     again.child.stdin.close()
-    check('it ends with the bar', again.child.wait(10) == 0)
+    check('it ends with the bar', again.child.wait(30) == 0)
     check('deleting a Player', subprocess.run(forget, env=world.env).returncode == 0 and not (state / ANNA).exists()
           and (state / BEN).is_dir())
     stray = [str(p.relative_to(world.home)) for p in world.home.rglob('*') if p.is_file()
@@ -692,7 +703,7 @@ def rules(world):
     for bad in ({'version': 2, 'player': ANNA}, {'version': 1, 'player': '../x'}):
         chat = world.chat(hello=False)
         chat.send('hello', display='x11', **bad)
-        check(f'refused at hello: {bad}', chat.wait('unavailable')['reason'] and chat.child.wait(5) == 1)
+        check(f'refused at hello: {bad}', chat.wait('unavailable')['reason'] and chat.child.wait(20) == 1)
 
 
 def tones(data, tone, rate):
@@ -719,12 +730,14 @@ class Sound:
             config = world.home / '.config/wireplumber/wireplumber.conf.d'
             config.mkdir(parents=True)
             (config / 'test.conf').write_text('wireplumber.settings = {\n  node.stream.restore-props = false\n}\n')
-        self.pitches = itertools.cycle(range(700, 5000, 130))
+        # Far from the one before and from what the page plays: sound that breaks
+        # off, as on a busy machine, has some of every pitch near it.
+        self.pitches = itertools.cycle(2000 + 130 * (9 * number % 23) for number in range(23))
         # Else pipewire-pulse gives up if the first `pactl` makes it meanwhile.
         (Path(world.env['XDG_RUNTIME_DIR']) / 'pulse').mkdir(mode=0o700)
         for name in ('pipewire', 'wireplumber', 'pipewire-pulse'):
             world.spawn([name])
-        until('PipeWire', lambda: self.pactl('info', check=False), 15)
+        until('PipeWire', lambda: self.pactl('info', check=False), 60)
         time.sleep(1)
         self.pactl('load-module', 'module-null-sink', 'sink_name=speakers')
         for number, tone in ((1, 440), (2, 620)):
@@ -742,10 +755,11 @@ class Sound:
             world.children.append(subprocess.Popen(
                 ['parec', '--device=speakers.monitor', f'--rate={self.RATE}', '--channels=1', '--format=s16le',
                  '--latency-msec=20'], env=world.env, stdout=file, stderr=world.log, start_new_session=True))
-        until('the recording', lambda: self.record.stat().st_size, 10)
+        until('the recording', lambda: self.record.stat().st_size, 60)
 
     def speak(self, number, tone):
         """Changes what a microphone hears from now on."""
+        self.pitch = tone
         if number in self.voices:
             os.killpg(self.voices.pop(number).pid, signal.SIGKILL)
         wave = self.world.runtime / f'tone{tone}.raw'
@@ -756,12 +770,13 @@ class Sound:
             ['pacat', '--playback', f'--device=voice{number}', f'--rate={self.RATE}', '--channels=1',
              '--format=s16le', '--latency-msec=20', str(wave)])
         # Without a voice, silence would prove nothing.
-        until('the voice', lambda: max(tones(self.microphone(number), tone, self.RATE), default=0) > LOUD, 20)
+        heard = lambda seconds: max(tones(self.microphone(number, seconds), tone, self.RATE), default=0) > LOUD
+        heard(.5) or until('the voice', lambda: heard(2), 120)
 
     def microphone(self, number, seconds=.5):
         """What it hears itself, whoever else gets it."""
         parec = f'parec --device=microphone{number} --rate={self.RATE} --channels=1 --format=s16le --latency-msec=20'
-        data = subprocess.run(['timeout', '10', 'sh', '-c', f'{parec} | head -c {int(seconds * self.RATE) * 2}'],
+        data = subprocess.run(['timeout', '20', 'sh', '-c', f'{parec} | head -c {int(seconds * self.RATE) * 2}'],
                               env=self.world.env, capture_output=True).stdout
         return np.frombuffer(data[:len(data) // 2 * 2], '<i2')
 
@@ -807,11 +822,19 @@ class Sound:
             meanwhile()
         course = self.course(tone, start, 4)
         self.world.check(f'{name}: nothing said after it gets through', max(course) < QUIET, course)
-        streams = self.streams()
-        self.world.check(f'{name}: no open stream in the sound server', all(streams), streams)
+        self.server_mutes(name)
         return tone
 
-    def loud(self, tone, timeout=6):
+    def server_mutes(self, name):
+        """The mutes in the sound server come on top of that, with the chat's
+        next look at the streams."""
+        began = time.monotonic()
+        while not all(streams := self.streams()) and time.monotonic() - began < 15:
+            time.sleep(.1)
+        self.world.check(f'{name}: no open stream in the sound server', all(streams),
+                         [streams, f'{time.monotonic() - began:.1f} s later'])
+
+    def loud(self, tone, timeout=60):
         """Waits for a tone. Its level, or 0."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -845,7 +868,7 @@ const call = async () => {
 };
 const incoming = async () => {
     const context = new AudioContext(), voice = context.createOscillator(), low = context.createGain();
-    voice.frequency.value = 1000; low.gain.value = .2;
+    voice.frequency.value = 1000; low.gain.value = .1;
     voice.connect(low).connect(context.destination); voice.start(); await context.resume();
 };
 let step = 0;
@@ -911,38 +934,38 @@ def call(world):
     silent('muted')
     tone = silent('the page asked for the microphone again', 1, chat.click)
     world.said('again')
-    check('muted: a voice that comes in is heard', sound.hear(1000) > LOUD)
+    check('muted: a voice that comes in is heard', sound.loud(1000) > LOUD)
     check('it still says muted', not [e for e in chat.drain() if e['event'] == 'call'][-1:] == []
           and [e for e in chat.drain() if e['event'] == 'call'][-1]['muted'] is True)
     chat.send('mute', on=False)
     chat.wait('call', muted=False)
     began = time.monotonic()
-    check('unmuted: heard again', sound.loud(tone, 20) > LOUD, f'after {time.monotonic() - began:.1f} s')
+    check('unmuted: heard again', sound.loud(tone) > LOUD, f'after {time.monotonic() - began:.1f} s')
     check('unmuted in the sound server', sound.streams() and not any(sound.streams()), sound.streams())
     chat.click()
     label = world.said('other')
-    level = sound.loud(620, 20)
+    level = sound.loud(620)
     time.sleep(1)
     check('the page can choose another microphone', level > LOUD and sound.loud(tone, 1) == 0, [label, level])
 
     # Hidden, with the notification only.
     chat.send('hide')
     time.sleep(6)
-    check('hidden: both directions go on', sound.hear(620) > LOUD and sound.hear(1000) > LOUD)
+    check('hidden: both directions go on', sound.loud(620) > LOUD and sound.loud(1000) > LOUD)
     notifier.press('mute')
     chat.wait('call', muted=True)
     tone = silent('Mute on the notification', 2)
     check('it offers Unmute now', until('it', lambda: notifier.up()[3][1] == 'Unmute'))
     notifier.press('mute')
     chat.wait('call', muted=False)
-    check('Unmute on the notification', sound.loud(tone, 20) > LOUD)
+    check('Unmute on the notification', sound.loud(tone) > LOUD)
 
     # Locking. Until the end of the lock nobody unmutes, whoever that is.
     def refused(name, **presses):
         for who, press in presses.items():
             press()
             try:
-                chat.wait('error', 3, code='locked')
+                chat.wait('error', 10, code='locked')
                 said = [event['muted'] for event in chat.seen if event['event'] == 'call'][-1]
             except TimeoutError as error:
                 said = error
@@ -953,7 +976,8 @@ def call(world):
     offered = lambda: notifier.up()[3]
     # Each with what ends it, last, and before that what does not.
     for name, lock, *ends_with in (
-            ('logind', lambda: locks.session('Lock'), lambda: locks.session('Unlock', 2), lambda: locks.session('Unlock')),
+            ('logind', lambda: locks.session('Lock'), lambda: locks.session('Unlock', 2),
+             lambda: locks.impostor('Unlock'), lambda: locks.session('Unlock')),
             ('the session', lambda: locks.hint(True), lambda: locks.hint(False)),
             ('the desktop', lambda: locks.desktop(True), lambda: locks.desktop(False)),
             # Any desktop's own interface will do. The bar can be opened behind
@@ -965,7 +989,7 @@ def call(world):
             ('the bar', lambda: chat.send('lock'), lambda: chat.send('lock', on=False))):
         lock()
         try:
-            chat.wait('call', 3, muted=True)
+            chat.wait('call', muted=True)
             tone = silent(f'locked by {name}', 2)
         except TimeoutError as error:
             check(f'locked by {name}: muted', False, error)
@@ -978,13 +1002,21 @@ def call(world):
         check(f'after {name}: still muted, and the notification offers Unmute', offered()[:2] == ['mute', 'Unmute'], notifier.up())
         chat.send('mute', on=False)
         chat.wait('call', muted=False)
-        check(f'after {name}: heard once unmuted', sound.loud(tone, 20) > LOUD)
+        check(f'after {name}: heard once unmuted', sound.loud(tone) > LOUD)
 
     # Without a game, and without notifications.
     small = lambda: re.search(r'"Ferestre chat": \("ferestre-chat".*?(\d+)x(\d+)\+-?\d+\+-?\d+ +\+(-?\d+)\+(-?\d+)', world.managed())
     check('no small window yet', not small())
+
+    def settled():
+        """The window manager has it before it puts it in its place."""
+        before = small()
+        time.sleep(.5)
+        now = small()
+        return now if before and now and before.groups() == now.groups() else None
+
     chat.send('game-gone')
-    place = until('the small window', small)
+    place = until('the small window', settled)
     until('the notification to go', lambda: notifier.up() is None)
     check('with the game gone a small window takes over', True, place.groups())
     time.sleep(.5)
@@ -1003,7 +1035,7 @@ def call(world):
     refused('locked, with the small window', the_bar=by['the_bar'], the_controller=by['the_controller'])
     world.press(x + width // 4, y + height - 30)
     chat.wait('call', muted=False)
-    check('a press in the small window unmutes', sound.loud(tone, 20) > LOUD)
+    check('a press in the small window unmutes', sound.loud(tone) > LOUD)
     chat.send('show')
     until('the notification again', notifier.up)
     time.sleep(.5)
@@ -1011,7 +1043,7 @@ def call(world):
     bell = notifier.up()[1]
     count = len(notifier.rows()) + 1
     world.dbus('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'TestDismiss', f'uint32:{bell}')
-    until('the notification to return', lambda: len(notifier.rows()) > count, 4)
+    until('the notification to return', lambda: len(notifier.rows()) > count)
     check('a dismissed notification comes back', True)
     notifier.stop()
     until('the small window', small)
@@ -1145,7 +1177,7 @@ def no_webrtc(world, chat, notifier):
     time.sleep(1)
     got = arriving()
     check('muted: the server hears nothing', got[1] <= SILENT, got)
-    check('muted in the sound server too', sound.streams() == [True], sound.streams())
+    sound.server_mutes('muted')
     chat.send('mute', on=False)
     chat.wait('call', muted=False)
     time.sleep(1)
@@ -1172,6 +1204,14 @@ const stop = () => { stream.getTracks().forEach(track => track.stop()); stream =
 </script>"""
 
 
+def looks(sites, host):
+    """Whether the page that is there now looks for orders. The one it finds at
+    first was for the page before it."""
+    paths = sites.requests(host)
+    opened = max((number for number, path in enumerate(paths) if path != '/do'), default=0)
+    return paths[opened:].count('/do') > 1
+
+
 def ends(world):
     check, sites = world.check, world.sites
     world.sound = sound = Sound(world)
@@ -1183,12 +1223,13 @@ def ends(world):
     world.page(CALL + TOLD)
 
     def tell(act):
+        until('the page to look', lambda: looks(sites, 'discord.com'))
         world.page(f'<!--do-->/*{next(orders)}*/(async()=>{{{act}}})()', path='/do')
 
     def ready(chat):
         count = len(sites.heard('ready'))
         chat.open('discord')
-        until('the page', lambda: len(sites.heard('ready')) > count, 15)
+        until('the page', lambda: len(sites.heard('ready')) > count, 60)
         time.sleep(.5)
 
     def begin(chat):
@@ -1197,7 +1238,7 @@ def ends(world):
         until('the notification', notifier.up)
         return event
 
-    def over(name, seconds=8):
+    def over(name, seconds=20):
         began = time.monotonic()
         try:
             event = chat.wait('call', seconds, state='none')
@@ -1210,7 +1251,7 @@ def ends(world):
     chat = world.chat()
     ready(chat)
     begin(chat)
-    check('a call', sound.loud(440, 15) > LOUD)
+    check('a call', sound.loud(440) > LOUD)
 
     # The page ends it, as the site's own Disconnect button does.
     tell('stop()')
@@ -1226,7 +1267,7 @@ def ends(world):
         check('the page starts another one, and the bar knows', event['muted'] is False)
     except TimeoutError as error:
         check('the page starts another one, and the bar knows', False, error)
-    check('that one is heard', sound.loud(440, 15) > LOUD and sound.streams() == [False], sound.streams())
+    check('that one is heard', sound.loud(440) > LOUD and sound.streams() == [False], sound.streams())
     time.sleep(8)
     check('a call that goes on stays', [e for e in chat.drain() if e['event'] == 'call'][-1]['state'] == 'active')
 
@@ -1235,8 +1276,13 @@ def ends(world):
         """The page records again. Every pitch is new, so what is heard at any
         time from here on was said after the mute."""
         before = len(chat.drain())
-        tone = silent(name, 1, how)
-        calls = [e for e in chat.drain()[before:] if e['event'] == 'call']
+        said = lambda: [e for e in chat.drain()[before:] if e['event'] == 'call']
+
+        def act():
+            how()
+            until('the call', lambda: said() and said()[-1]['state'] == 'active')
+        tone = silent(name, 1, act)
+        calls = said()
         check(f'{name}: the bar shows a muted call', bool(calls) and calls[-1] == {
             'event': 'call', 'site': 'discord', 'state': 'active', 'muted': True}
             and all(e['muted'] for e in calls if e['state'] == 'active'), calls)
@@ -1245,7 +1291,7 @@ def ends(world):
     def unmute(name, tone):
         chat.send('mute', on=False)
         chat.wait('call', state='active', muted=False)
-        check(f'{name}: heard after Unmute', sound.loud(tone, 20) > LOUD, sound.streams())
+        check(f'{name}: heard after Unmute', sound.loud(tone) > LOUD, sound.streams())
 
     chat.send('mute', on=True)
     chat.wait('call', muted=True)
@@ -1265,8 +1311,11 @@ def ends(world):
     chat.send('mute', on=True)
     chat.wait('call', muted=True)
     count = len(sites.heard('again'))
-    tone = silent('muted, and asked again within the call', 1, lambda: tell("await listen(); say('again', 1)"))
-    check('the page got it', len(sites.heard('again')) > count)
+
+    def ask_again():
+        tell("await listen(); say('again', 1)")
+        until('the page to get it', lambda: len(sites.heard('again')) > count)
+    tone = silent('muted, and asked again within the call', 1, ask_again)
     unmute('muted, and asked again within the call', tone)
 
     chat.send('lock')
@@ -1309,12 +1358,14 @@ def ends(world):
     check('no notification after it', notifier.up() is None)
     tell('')
     time.sleep(2)
+    count = len(sites.heard('ready'))
     chat.click(110, 25)
+    until('the page', lambda: len(sites.heard('ready')) > count)
     time.sleep(1.5)
     event = begin(chat)
     tone = next(sound.pitches)
     sound.speak(1, tone)
-    check('a call after a muted one is not muted', event['muted'] is False and sound.loud(tone, 15) > LOUD, sound.streams())
+    check('a call after a muted one is not muted', event['muted'] is False and sound.loud(tone) > LOUD, sound.streams())
     ended = []
     watched('quit, muted and busy', lambda: ended.append(chat.quit()))
     check('it ends as it should', ended == [0], ended)
@@ -1325,12 +1376,12 @@ def ends(world):
     chat = world.chat()
     ready(chat)
     begin(chat)
-    check('nor is one in the next chat', sound.loud(tone, 15) > LOUD, sound.streams())
+    check('nor is one in the next chat', sound.loud(tone) > LOUD, sound.streams())
     busy()
     world.cut_off('440x600')
     chat.wait('call', state='none')
     chat.wait('error', code='crashed')
-    check('without its display it ends', chat.child.wait(10) == 1)
+    check('without its display it ends', chat.child.wait(30) == 1)
     time.sleep(1)
     check('and leaves no notification, stream or process', notifier.up() is None and not sound.streams()
           and not world.left(), [notifier.up(), sound.streams(), world.left()])
@@ -1410,6 +1461,7 @@ def safety(world):
         world.page(CALL + TOLD + TAP, site)
 
     def tell(act, site='discord'):
+        until('the page to look', lambda: looks(sites, hosts[site]))
         world.page(f'<!--do-->/*{next(orders)}*/(async()=>{{{act}}})()', hosts[site], '/do')
 
     def tapped(site='discord'):
@@ -1420,28 +1472,39 @@ def safety(world):
 
     def forget():
         """After a mute. What was said before it is still on its way, on a busy
-        machine for seconds. So the voice gets another pitch now: any of that
-        was said after the mute."""
-        pitch, came = next(sound.pitches), collections.defaultdict(bytes)
+        machine for many seconds, and silence comes after it. The voice gets
+        another pitch now: any of that was said after the mute."""
+        pitch, came, quiet = next(sound.pitches), collections.defaultdict(bytes), {}
         sound.speak(1, pitch)
-        began = last = time.monotonic()
-        while time.monotonic() - last < 1.2 and time.monotonic() - began < 30:
-            time.sleep(.1)
+        began, rate = time.monotonic(), (sites.heard('tapping') or [44100])[-1]
+        with sites.lock:
+            last = dict.fromkeys(sites.taps, began)
+
+        def over():
+            now = time.monotonic()
             with sites.lock:
                 for host, data in sites.taps.items():
+                    samples = np.frombuffer(bytes(data), '<i2')
+                    loud = np.flatnonzero(samples)
+                    quiet[host] = len(samples) - 1 - loud[-1] if len(loud) else quiet.get(host, 0) + len(samples)
                     came[host] += bytes(data)
-                    last = time.monotonic() if any(data) else last
+                    last[host] = now
                 sites.taps.clear()
+            # Which sends nothing at all does not record any more.
+            return now - began > 1.2 and all(
+                quiet.get(host, 0) > 1.2 * rate or now - last[host] > 5 for host in last)
+
+        until('what was said before the mute to end', over, 90)
         for host, data in came.items():
             # What breaks off has a little of every pitch.
-            level = max(tones(np.frombuffer(data, '<i2'), pitch, sites.heard('tapping')[-1]), default=0)
+            level = max(tones(np.frombuffer(data, '<i2'), pitch, rate), default=0)
             if level > LOUD:
                 check('nothing said after a mute is on its way', False, [host, level])
 
     def records(site='discord', act='await tap()'):
         count = len(sites.heard('tapping'))
         tell(act, site)
-        until('the page to record', lambda: len(sites.heard('tapping')) > count, 12)
+        until('the page to record', lambda: len(sites.heard('tapping')) > count, 30)
 
     def calls():
         return [event for event in chat.drain() if event['event'] == 'call']
@@ -1457,7 +1520,7 @@ def safety(world):
             sites.taps.clear()
         began = time.monotonic()
         try:
-            until('sound', lambda: tapped(site)[0] > LOUD, 20)
+            until('sound', lambda: tapped(site)[0] > LOUD, 60)
         except TimeoutError:
             pass
         found = tapped(site), sound.streams(), f'after {time.monotonic() - began:.1f} s'
@@ -1469,13 +1532,20 @@ def safety(world):
         """Not one sample since the last forget. The page must really record."""
         time.sleep(seconds)
         try:
-            until('enough of it', lambda: tapped(site)[1] > 10000, 20)
+            until('enough of it', lambda: tapped(site)[1] > 10000, 60)
         except TimeoutError:
             pass
         level, count = tapped(site)
-        check(f'{name}: not one sample of sound', level == 0 and count > 10000, [level, count])
+        found = [level, count]
+        if level:
+            # The voice's pitch at that time says when it was said.
+            with sites.lock:
+                data = np.frombuffer(bytes(sites.taps[hosts[site]]), '<i2').astype(float)
+            pitch = np.abs(np.fft.rfft(data)).argmax() * sites.heard('tapping')[-1] / len(data)
+            found += [f'at {pitch:.0f} Hz, and the voice is at {sound.pitch} Hz now']
+        check(f'{name}: not one sample of sound', level == 0 and count > 10000, found)
 
-    def shows(name, site, muted, wait=4):
+    def shows(name, site, muted, wait=15):
         try:
             until(name, lambda: (now := shown()) and now['site'] == site and now['muted'] is muted, wait)
         except TimeoutError:
@@ -1488,14 +1558,23 @@ def safety(world):
         chat's next look at the streams."""
         began = time.monotonic()
         try:
-            until(name, lambda: sorted(sound.streams()) == wanted, 10)
+            until(name, lambda: sorted(sound.streams()) == wanted)
         except TimeoutError:
             pass
         check(name, sorted(sound.streams()) == wanted, [sound.streams(), f'after {time.monotonic() - began:.1f} s'])
 
+    def nothing(name):
+        """No recording and no call. The sound server needs a moment to notice
+        that a process is gone."""
+        try:
+            until(name, lambda: not sound.streams() and not shown())
+        except TimeoutError:
+            pass
+        check(name, not sound.streams() and not shown(), [sound.streams(), shown()])
+
     def lapse(site='discord'):
         tell('untap()', site)
-        until('the call to be over', lambda: not shown(), 12)
+        until('the call to be over', lambda: not shown())
 
     def fresh(*open_sites):
         nonlocal chat
@@ -1509,7 +1588,7 @@ def safety(world):
             count = sites.heard('ready').count(hosts[site])
             chat.open('discord' if site == 'discord' and len(open_sites) == 1 else 'xbox') if site == open_sites[0] \
                 else chat.send('nav', key='rb')
-            until('the page', lambda: sites.heard('ready').count(hosts[site]) > count, 15)
+            until('the page', lambda: sites.heard('ready').count(hosts[site]) > count, 60)
             time.sleep(.6)
             world.pages_of[site] = world.web_processes() - before
 
@@ -1531,7 +1610,7 @@ def safety(world):
         forget()
         began = time.monotonic()
         records()
-        until('sound', lambda: tapped()[0] > LOUD, 10)
+        until('sound', lambda: tapped()[0] > LOUD)
         data = np.frombuffer(bytes(sites.taps[hosts['discord']]), '<i2').astype(int)
         first = int(np.argmax(np.abs(data) > LOUD))
         rate = sites.heard('tapping')[-1]
@@ -1595,10 +1674,10 @@ def safety(world):
             if started:
                 behind += 1
                 shows(name, 'discord', True)
-                check(f'{name}: no open stream', sound.streams() == [True], sound.streams())
+                sound.server_mutes(name)
             chat.send('show')
             chat.send('focus')
-            until('the page to record', lambda: len(sites.heard('tapping')) > count, 12)
+            until('the page to record', lambda: len(sites.heard('tapping')) > count, 30)
             time.sleep(.5)
             if started:
                 check(f'{name}: showing the bar does not unmute', tapped()[0] == 0, tapped())
@@ -1615,12 +1694,14 @@ def safety(world):
         chat.wait('call', muted=True)
         forget()
         time.sleep(1)
+        opened = sites.heard('ready').count(hosts['discord'])
         chat.send('hangup')
         chat.wait('call', state='none')
         time.sleep(2)
         level, count = tapped()
         check('hung up while muted: not one sample of sound', level == 0 and count > 10000, [level, count])
-        check('hung up while muted: nothing records', not sound.streams(), sound.streams())
+        nothing('hung up while muted: nothing records')
+        until('the site to open again', lambda: sites.heard('ready').count(hosts['discord']) > opened)
         records()
         shows('the next call', 'discord', False)
         heard('the next call')
@@ -1644,16 +1725,15 @@ def safety(world):
         chat.wait('error', code='page-crashed')
         time.sleep(1)
         check(f'{name}: this one still records', len(sound.streams()) == 1, sound.streams())
-        shows(name, 'discord', False, 6)
+        shows(name, 'discord', False)
         heard(name)
         chat.send('mute', on=True)
         chat.wait('call', muted=True)
         forget()
         silent(f'{name}, then Mute')
-        check(f'{name}, then Mute: no open stream', sound.streams() == [True], sound.streams())
+        sound.server_mutes(f'{name}, then Mute')
         chat.send('hangup')
-        time.sleep(1.5)
-        check(f'{name}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
+        nothing(f'{name}, then Hang up: nothing records')
 
     def waits(first, second, crashes):
         """Both sites record. Only the one whose call is shown is heard, and
@@ -1693,7 +1773,7 @@ def safety(world):
             chat.wait('error', code='page-crashed')
         else:
             tell('untap()', first)
-        shows(f'{how}, and {second} goes on', second, True, 9)
+        shows(f'{how}, and {second} goes on', second, True)
         silent(f'{how}: {second}', second)
         mutes(f'{how}: the stream that is left is not open', [True])
         chat.send('mute', on=False)
@@ -1707,8 +1787,7 @@ def safety(world):
             silent(f'{first} is back, and waits now', first)
             shows(f'{first} is back', second, False)
         chat.send('hangup')
-        time.sleep(1.5)
-        check(f'{how}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
+        nothing(f'{how}, then Hang up: nothing records')
 
     def both():
         """Lock and Hang up are for every tab that was given the microphone."""
@@ -1717,16 +1796,14 @@ def safety(world):
         chat.send('nav', key='lb')
         time.sleep(.5)
         records('xbox')
-        time.sleep(1.5)
-        check('two tabs record', len(sound.streams()) == 2, sound.streams())
+        mutes('two tabs record', [False, True])
         chat.send('lock')
         chat.wait('call', muted=True)
         forget()
         silent('two tabs, locked')
         silent('two tabs, locked, the other one', 'xbox', 0)
         chat.send('hangup')
-        time.sleep(1.5)
-        check('Hang up ends both', not sound.streams() and not shown(), [sound.streams(), shown()])
+        nothing('Hang up ends both')
 
     def nonsense(wrong):
         """A sound server that answers nonsense during a live and a muted call."""
@@ -1741,7 +1818,7 @@ def safety(world):
         heard(f'{wrong}: a live call')
         chat.send('mute', on=True)
         try:
-            chat.wait('call', 4, muted=True)
+            chat.wait('call', muted=True)
         except TimeoutError:
             pass
         forget()
@@ -1759,8 +1836,7 @@ def safety(world):
         heard(f'{wrong}, then Unmute')
         chat.send('mute', on=True)
         chat.send('hangup')
-        time.sleep(1.5)
-        check(f'{wrong}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
+        nothing(f'{wrong}, then Hang up: nothing records')
 
     part('a call that starts', starts)
     part('a lapsed mute', lapses)

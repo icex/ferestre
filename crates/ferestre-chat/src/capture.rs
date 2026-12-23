@@ -186,9 +186,13 @@ fn parents() -> HashMap<u32, u32> {
         .collect()
 }
 
-/// Fails after a third of a second: a sound server that hangs must not hold
-/// up a mute.
-fn pactl(arguments: &[&str]) -> Option<Vec<u8>> {
+/// How long `pactl` may take while the window waits for it, which must not hang
+/// with the sound server, and in the thread that looks after the streams. A
+/// busy machine needs the longer one.
+const SHORT: Duration = Duration::from_millis(330);
+const LONG: Duration = Duration::from_secs(10);
+
+fn pactl(limit: Duration, arguments: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("pactl");
     if let Some(server) = gate::server() {
         // Not by way of the gate, and not with the pages' mark.
@@ -210,7 +214,7 @@ fn pactl(arguments: &[&str]) -> Option<Vec<u8>> {
         let read = output.read_to_end(&mut data);
         let _ = send.send(read.map(|_| data));
     });
-    let data = done.recv_timeout(Duration::from_millis(330));
+    let data = done.recv_timeout(limit);
     if data.is_err() {
         let _ = child.kill();
     }
@@ -218,8 +222,8 @@ fn pactl(arguments: &[&str]) -> Option<Vec<u8>> {
     data.ok()?.ok().filter(|_| succeeded)
 }
 
-fn own_streams() -> Found {
-    let Some(streams) = pactl(&["-f", "json", "list", "source-outputs"]) else {
+fn own_streams(limit: Duration) -> Found {
+    let Some(streams) = pactl(limit, &["-f", "json", "list", "source-outputs"]) else {
         return Found::default();
     };
     if streams.trim_ascii() == b"[]" {
@@ -229,7 +233,7 @@ fn own_streams() -> Found {
             ..Found::default()
         };
     }
-    let clients = pactl(&["-f", "json", "list", "clients"]).unwrap_or_default();
+    let clients = pactl(limit, &["-f", "json", "list", "clients"]).unwrap_or_default();
     let us = Us {
         mark: gate::mark(),
         processes: &family(&parents(), std::process::id()),
@@ -260,19 +264,16 @@ impl Streams {
     /// clearly.
     pub fn look_again(&self) -> Option<Vec<usize>> {
         let mut ending = self.ending.lock().ok()?;
-        let found = without(own_streams(), &mut ending);
+        let found = without(own_streams(LONG), &mut ending);
         let mut count = vec![0; self.gate.pages()];
         for stream in &found.streams {
             let muted = !stream.page.is_some_and(|page| self.gate.is_open(page));
             if stream.muted != Some(muted) {
                 let index = stream.index.to_string();
+                let muted = if muted { "1" } else { "0" };
                 // One can end in between, and the others still have to be
                 // muted.
-                pactl(&[
-                    "set-source-output-mute",
-                    &index,
-                    if muted { "1" } else { "0" },
-                ]);
+                pactl(LONG, &["set-source-output-mute", &index, muted]);
             }
             if let Some(count) = stream.page.and_then(|page| count.get_mut(page)) {
                 *count += 1;
@@ -288,7 +289,7 @@ impl Streams {
         let Some(mut ending) = self.soon() else {
             return false;
         };
-        let found = own_streams();
+        let found = own_streams(SHORT);
         ending.extend(found.streams.iter().map(|stream| stream.index));
         found.sure
     }
