@@ -419,11 +419,10 @@ def few(rig, compact):
             rig.pad.press('b')
             show('Chat')
             time.sleep(.4)
-            while rig.overlay.child.poll() is None and not any(
-                    line['cmd'] == 'focus' for line in rig.heard()[-3:]):
-                rig.pad.press('rb')
-                if len(rig.heard()) > 400:
+            for _ in range(12):
+                if any(line['cmd'] == 'focus' for line in rig.heard()[-3:]):
                     break
+                rig.pad.press('rb')
             rig.say(event='want-keyboard', on=True)
             time.sleep(.2)
             rig.shot('keyboard')
@@ -466,9 +465,8 @@ def idle(rig):
     def spent():
         folder = Path(f'/proc/{rig.overlay.child.pid}')
         times = (folder / 'stat').read_text().rsplit(')', 1)[1].split()
-        switches = 0
-        for task in (folder / 'task').iterdir():
-            switches += sum(map(int, re.findall(r'ctxt_switches:\s+(\d+)', (task / 'status').read_text())))
+        switches = {task.name: sum(map(int, re.findall(r'ctxt_switches:\s+(\d+)', (task / 'status').read_text())))
+                    for task in (folder / 'task').iterdir()}
         return (int(times[11]) + int(times[12])) / ticks, switches
 
     results = {}
@@ -485,8 +483,10 @@ def idle(rig):
         before = spent()
         time.sleep(30)
         after = spent()
+        # A thread that ended in between takes its count with it.
+        woken = sum(count - before[1].get(thread, 0) for thread, count in after[1].items())
         results[name] = {'cpu_percent': round((after[0] - before[0]) / 30 * 100, 3),
-                         'wakeups_per_s': round((after[1] - before[1]) / 30, 2),
+                         'wakeups_per_s': round(woken / 30, 2),
                          'controller_reads': rig.pad.polls() - polls}
         print(name, results[name], flush=True)
     rig.check('the closed bar sleeps with nothing pinned', results['nothing pinned']['wakeups_per_s'] < 1

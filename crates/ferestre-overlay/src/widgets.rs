@@ -561,7 +561,7 @@ impl Performance {
         list.set_margin_top(6);
         let stats: Vec<_> = STATS
             .iter()
-            .map(|(title, about)| {
+            .map(|(title, _)| {
                 let line = row(10);
                 let title = label(title, "strong");
                 title.set_hexpand(true);
@@ -1205,21 +1205,18 @@ pub fn call_text(call: &Call) -> String {
 
 /// Mute and hang up, for the bar and the chat.
 pub fn call_buttons(call: &Call, acts: &Acts, class: &str) -> [gtk::Button; 2] {
-    let (muted, hang_up) = (call.muted, "Hang up");
+    let muted = call.muted;
     let text = if muted {
         "Turn the microphone on"
     } else {
         "Mute the microphone"
     };
     let (mute, _) = icon_button(text, if muted { "mic-off" } else { "mic" }, 22);
-    let (end, _) = icon_button(hang_up, "hang-up", 22);
+    let (end, _) = icon_button("Hang up", "hang-up", 22);
     if muted {
         mute.add_css_class("on");
     }
-    for (button, text, act) in [
-        (&mute, text, Act::Mute(!muted)),
-        (&end, hang_up, Act::HangUp),
-    ] {
+    for (button, act) in [(&mute, Act::Mute(!muted)), (&end, Act::HangUp)] {
         button.add_css_class(class);
         let acts = acts.clone();
         button.connect_clicked(move |_| acts(act.clone()));

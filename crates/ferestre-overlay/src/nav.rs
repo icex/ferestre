@@ -102,7 +102,9 @@ pub fn step(root: &gtk::Widget, focus: &gtk::Widget, way: Way) -> bool {
             Way::Down | Way::Right => at.map(|at| at + 1),
             Way::Up | Way::Left => at.and_then(|at| at.checked_sub(1)),
         };
-        return next.and_then(|at| all.get(at)).is_some_and(|w| w.grab_focus());
+        return next
+            .and_then(|at| all.get(at))
+            .is_some_and(|w| w.grab_focus());
     }
     let others: Vec<_> = focusable(root)
         .into_iter()

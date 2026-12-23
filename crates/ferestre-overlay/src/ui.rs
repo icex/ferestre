@@ -429,7 +429,10 @@ impl Ui {
             (!words && !open).then(|| (button.widget_name(), button))
         });
         let place = text.and_then(|(text, button)| {
-            let at = button.compute_bounds(&self.root)?;
+            // Before the first layout there is no place for it.
+            let at = button
+                .compute_bounds(&self.root)
+                .filter(|at| at.width() > 1.0)?;
             self.tip.set_label(&text);
             let width = self.tip.measure(gtk::Orientation::Horizontal, -1).0;
             let area = self.area.get();

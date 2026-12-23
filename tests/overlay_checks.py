@@ -34,10 +34,18 @@ class Tree:
         from gi.repository import Atspi, GLib
         self.Atspi, self.GLib = Atspi, GLib
 
+    def is_the_bar(self, app):
+        try:
+            return 'ferestre' in Path(f'/proc/{app.get_process_id()}/comm').read_text()
+        except (OSError, self.GLib.Error):
+            return False  # It has ended.
+
     def nodes(self):
         desktop = self.Atspi.get_desktop(0)
         desktop.clear_cache()
         todo = [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
+        # GNOME Shell is in there too.
+        todo = [app for app in todo if app and self.is_the_bar(app)]
         while todo:
             node = todo.pop()
             try:
@@ -95,6 +103,7 @@ def screen(rig, open_, current=None, places=None):
 
 
 def places(rig):
+    until('the saved layout', lambda: rig.layout_now()['screens'], 2)
     return next(iter(rig.layout_now()['screens'].values()))['places']
 
 
@@ -194,6 +203,7 @@ def names(rig):
     layout(rig, **screen(rig, ['session', 'audio', 'performance', 'achievements', 'friends', 'settings']))
     rig.start()
     rig.open()
+    until('the screen reader to see the bar', tree.names, 5)
     unnamed = tree.unnamed()
     rig.check('everything that takes the focus has a name', not unnamed, unnamed)
     found = tree.names()
