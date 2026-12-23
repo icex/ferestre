@@ -40,7 +40,7 @@ sway|ubuntu|preview_session.py --session sway
 frames|arch|preview_session.py --session kwin --frames
 "
 
-usage() { sed -n '2,/^set -/s/^# \{0,1\}//p' "$0" | sed '$d'; }
+usage() { sed -n '2,/^set -/s/^# \{0,1\}//p' "$0"; }
 case "${1:---help}" in
 --list) sed -n 's/|.*//p' <<<"$RUNS"; exit ;;
 -h | --help) usage; exit ;;

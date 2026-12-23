@@ -14,7 +14,9 @@ The client and Wine can come from other checkouts (`--client`, `--wine`), and
 with `--remote HOST:DIR` another machine does the building.
 
 `tests/run-preview-tests.sh FOLDER` then tries it in containers, before anybody
-installs it ([docs/TESTING.md](../../docs/TESTING.md)).
+installs it ([docs/TESTING.md](../../docs/TESTING.md)). After `--remote HOST:DIR`
+the other machine has all it needs for that:
+`DIR/sources/ferestre/tests/run-preview-tests.sh DIR/result`.
 
 It builds what is committed, not what the working tree has, and says so where
 the two differ.
