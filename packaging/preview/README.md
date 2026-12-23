@@ -13,6 +13,9 @@ script itself installs, signs and publishes nothing. `--help` lists its options.
 The client and Wine can come from other checkouts (`--client`, `--wine`), and
 with `--remote HOST:DIR` another machine does the building.
 
+`tests/run-preview-tests.sh FOLDER` then tries it in containers, before anybody
+installs it ([docs/TESTING.md](../../docs/TESTING.md)).
+
 It builds what is committed, not what the working tree has, and says so where
 the two differ.
 
