@@ -1,0 +1,66 @@
+//! Stands in for `ferestre-overlay` in the tests of the launch and of what
+//! opens the bar: everything but the bar itself. It writes one JSON object per
+//! line to standard output, and goes, as the overlay must, once nothing has
+//! needed it for a while.
+
+use ferestre_core::bar::overlay::Overlay;
+use ferestre_core::bar::start::Idle;
+use ferestre_core::paths::Paths;
+use ferestre_trigger::Dirs;
+use serde_json::json;
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+fn say(event: serde_json::Value) {
+    println!("{event}");
+}
+
+fn main() {
+    let paths = Paths::from_env().expect("paths");
+    let runtime = paths.var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+    let dirs = Dirs {
+        runtime: runtime.into(),
+        config: paths.config_dir().into(),
+        state: paths.state_dir().into(),
+    };
+    let Some(overlay) = Overlay::start(&dirs.runtime, || {}).expect("the socket") else {
+        return say(json!({"event": "second"}));
+    };
+    let env: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
+    say(
+        json!({"event": "started", "pid": std::process::id(), "env": env,
+               "args": std::env::args().count() - 1}),
+    );
+    let main_loop = glib::MainLoop::new(None, false);
+    let triggers = ferestre_trigger::start(
+        &dirs,
+        |toggle| say(json!({"event": "toggle", "source": toggle.source})),
+        {
+            let before = std::sync::Mutex::new(usize::MAX);
+            move |pads| {
+                let mut before = before.lock().unwrap();
+                if std::mem::replace(&mut *before, pads.len()) != pads.len() {
+                    say(json!({"event": "pads", "count": pads.len()}));
+                }
+            }
+        },
+    );
+    let known = RefCell::new((Vec::new(), Idle::default()));
+    let quit = main_loop.clone();
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        let (before, idle) = &mut *known.borrow_mut();
+        let now = overlay.launches();
+        if now != *before {
+            triggers.set_game_running(!now.is_empty());
+            say(json!({"event": "launches", "launches": now}));
+            *before = now;
+        }
+        if idle.is_over(!before.is_empty(), Instant::now()) {
+            say(json!({"event": "idle"}));
+            quit.quit();
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    main_loop.run();
+}

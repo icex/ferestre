@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""What opens the in-game bar: the desktop's shortcut service, a key on X11 and
+`ferestre bar toggle`, and how the overlay lives from one game to the next.
+
+`bar_stand_in` (an example of ferestre-trigger) stands in for the overlay: the
+shipped code for all of that, without the bar. Its launches are played by this
+test. The portal is a stand-in on a private bus. The X11 part needs Xvfb and
+xdotool, and uses only an X server of its own.
+
+    cargo build -p ferestre-cli && cargo build -p ferestre-trigger --example bar_stand_in
+    python3 tests/test_bar_trigger.py
+"""
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+BINARY = Path(os.environ.get("FERESTRE_BINARY", REPO / "target/debug/ferestre")).resolve()
+STAND_IN = Path(os.environ.get("FERESTRE_BAR_STAND_IN",
+                               BINARY.parent / "examples/bar_stand_in")).resolve()
+ID = "in-game-bar"
+
+
+def start_time(pid):
+    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+
+
+class Stand:
+    """The stand-in overlay, and what it says."""
+
+    def __init__(self, env):
+        self.process = subprocess.Popen([STAND_IN], env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, text=True)
+        self.lines = queue.Queue()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.process.stdout:
+            self.lines.put(json.loads(line))
+        self.lines.put(None)
+
+    def next(self, kind, seconds=20):
+        """The next event of this kind; other kinds before it are skipped."""
+        deadline = time.monotonic() + seconds
+        while True:
+            event = self.lines.get(timeout=max(0.01, deadline - time.monotonic()))
+            if event is None:
+                raise AssertionError(f"the overlay ended before {kind}")
+            if event["event"] == kind:
+                return event
+
+    def toggles(self, seconds=0.7):
+        """Every toggle until it has been quiet this long."""
+        found = []
+        while True:
+            try:
+                event = self.lines.get(timeout=seconds)
+            except queue.Empty:
+                return found
+            if event is None:
+                return found
+            if event["event"] == "toggle":
+                found.append(event["source"])
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        self.process.stdout.close()
+
+
+class Home(unittest.TestCase):
+    def setUp(self):
+        for program in (BINARY, STAND_IN):
+            if not program.is_file():
+                self.fail(f"{program} is not there; see the top of this file")
+        scratch = tempfile.TemporaryDirectory(prefix="ferestre-trigger-", dir="/var/tmp")
+        self.addCleanup(scratch.cleanup)
+        self.home = home = Path(scratch.name)
+        self.run_dir = home / "run"
+        self.run_dir.mkdir(mode=0o700)
+        self.settings = home / "config/ferestre/settings.toml"
+        self.settings.parent.mkdir(parents=True)
+        self.state = home / "state/ferestre/in-game-bar-shortcut.json"
+        self.env = {"HOME": str(home), "PATH": os.environ["PATH"],
+                    "XDG_CONFIG_HOME": str(home / "config"),
+                    "XDG_STATE_HOME": str(home / "state"),
+                    "XDG_RUNTIME_DIR": str(self.run_dir), "XODUS_REPO_DIR": str(REPO),
+                    # A bus that is not there, and no pads.
+                    "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home}/no-bus",
+                    "SDL_JOYSTICK_DISABLE_UDEV": "1", "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT":
+                    "0xffff/0xffff", "SDL_VIDEODRIVER": "dummy"}
+        if "LD_LIBRARY_PATH" in os.environ:
+            self.env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+
+    def overlay(self):
+        stand = Stand(self.env)
+        self.addCleanup(stand.close)
+        stand.next("started")
+        return stand
+
+    def launch(self):
+        """A launch of this process's own, as `ferestre run` registers one."""
+        id = os.urandom(8).hex()
+        folder = self.run_dir / "ferestre/bar" / id
+        folder.mkdir(mode=0o700)
+        stream = socket.socket(socket.AF_UNIX)
+        self.addCleanup(stream.close)
+        stream.connect(str(folder.parent / "overlay.sock"))
+        stream.sendall(json.dumps({"type": "register", "version": 1, "launch": {
+            "id": id, "pid": os.getpid(), "start_time": start_time(os.getpid()),
+            "name": "Fixture", "product_id": "FIXTURE", "title_id": None, "player": None,
+            "capabilities": [], "can_stop": False}}).encode() + b"\n")
+        return stream
+
+    def toggle(self):
+        return subprocess.run([BINARY, "bar", "toggle"], env=self.env, text=True,
+                              capture_output=True, timeout=20)
+
+    def shortcut(self):
+        return json.loads(self.state.read_text()) if self.state.exists() else None
+
+    def until(self, check, seconds=15):
+        deadline = time.monotonic() + seconds
+        while not check():
+            self.assertLess(time.monotonic(), deadline, "too late")
+            time.sleep(0.05)
+
+
+class Overlay(Home):
+    def test_the_command_opens_the_bar_once_and_says_when_it_cannot(self):
+        answer = self.toggle()
+        self.assertNotEqual(answer.returncode, 0)
+        self.assertIn("no game with the in-game bar is running", answer.stderr)
+        overlay = self.overlay()
+        self.assertEqual(self.toggle().returncode, 0)
+        self.assertEqual(overlay.toggles(), ["command"])
+        overlay.close()
+        self.assertIn("no game with the in-game bar", self.toggle().stderr)
+
+    def test_the_overlay_goes_after_the_last_game_and_not_between_games(self):
+        overlay = self.overlay()
+        first = self.launch()
+        self.assertEqual(len(overlay.next("launches")["launches"]), 1)
+        first.close()
+        self.assertEqual(overlay.next("launches")["launches"], [])
+        time.sleep(4)
+        second = self.launch()
+        overlay.next("launches")
+        # Longer than it waits without a game.
+        time.sleep(11)
+        self.assertIsNone(overlay.process.poll())
+        second.close()
+        ended = time.monotonic()
+        overlay.next("idle")
+        self.assertGreater(time.monotonic() - ended, 8)
+        self.assertEqual(overlay.process.wait(10), 0)
+
+    def test_there_is_one_overlay(self):
+        self.overlay()
+        second = Stand(self.env)
+        self.addCleanup(second.close)
+        second.next("second")
+        self.assertEqual(second.process.wait(10), 0)
+
+
+def has_portal_parts():
+    try:
+        import gi  # noqa: F401
+    except ImportError:
+        return False
+    return shutil.which("dbus-daemon") is not None
+
+
+@unittest.skipUnless(has_portal_parts(), "needs python3-gi and dbus-daemon")
+class Portal(Home):
+    def setUp(self):
+        super().setUp()
+        self.bus()
+        self.portal_state = self.home / "portal"
+        self.portal_state.mkdir()
+
+    def bus(self):
+        path = self.home / "bus"
+        config = self.home / "bus.conf"
+        config.write_text(
+            '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"'
+            ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+            f"<busconfig><type>session</type><listen>unix:path={path}</listen>"
+            '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
+            '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
+        daemon = subprocess.Popen(["dbus-daemon", f"--config-file={config}", "--nofork"])
+        self.addCleanup(daemon.wait)
+        self.addCleanup(daemon.kill)
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={path}"
+        self.until(path.exists)
+
+    def portal(self):
+        portal = subprocess.Popen(
+            [sys.executable, REPO / "tests/fake_shortcuts_portal.py", self.portal_state],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        for cleanup in (portal.wait, portal.stdout.close, portal.stdin.close, portal.kill):
+            self.addCleanup(cleanup)
+        self.assertEqual(portal.stdout.readline(), "ready\n")
+        return lambda line: portal.stdin.write(line + "\n")
+
+    def known(self, keys):
+        (self.portal_state / "shortcuts").write_text(json.dumps({ID: keys}))
+
+    def calls(self):
+        path = self.portal_state / "calls"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def agreed(self):
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        self.state.write_text('{"keys": "Meta+G"}')
+
+    def test_each_press_of_the_desktops_shortcut_is_one_toggle(self):
+        tell = self.portal()
+        self.known("Meta+Shift+G")
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        self.assertEqual(self.shortcut()["keys"], "Meta+Shift+G")
+        tell(f"press {ID}")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+        tell("press something-else")
+        tell(f"press {ID}")
+        tell(f"press {ID}")
+        self.assertEqual(overlay.toggles(), ["shortcut", "shortcut"])
+        self.assertEqual(self.calls()[0], ["Register", "io.github.icex.ferestre"])
+        self.assertNotIn("BindShortcuts", [call[0] for call in self.calls()])
+        tell(f"keys {ID} F9")
+        self.until(lambda: self.shortcut()["keys"] == "F9")
+
+    def test_nothing_is_asked_over_a_game_that_was_not_agreed_to(self):
+        self.portal()
+        overlay = self.overlay()
+        self.until(lambda: "ListShortcuts" in [call[0] for call in self.calls()])
+        self.assertEqual(overlay.toggles(), [])
+        self.assertNotIn("BindShortcuts", [call[0] for call in self.calls()])
+        self.assertIsNone(self.shortcut())
+
+    def test_what_was_agreed_to_is_bound_with_the_players_keys(self):
+        self.settings.write_text('[in-game-bar]\nshortcut = "Ctrl+Alt+B"\n')
+        self.agreed()
+        tell = self.portal()
+        overlay = self.overlay()
+        self.until(lambda: self.shortcut()["keys"] != "Meta+G")
+        [[_, [[name, about]]]] = [c for c in self.calls() if c[0] == "BindShortcuts"]
+        self.assertEqual((name, about["preferred_trigger"]), (ID, "CTRL+ALT+b"))
+        tell(f"press {ID}")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+
+    def test_a_desktop_without_the_service_is_said_and_the_command_still_works(self):
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        self.assertIsNone(self.shortcut()["keys"])
+        self.assertIn("no shortcut service", self.shortcut()["problem"])
+        self.assertEqual(self.toggle().returncode, 0)
+        self.assertEqual(overlay.toggles(), ["command"])
+
+
+@unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool"), "needs Xvfb and xdotool")
+class X11(Home):
+    def setUp(self):
+        super().setUp()
+        read, write = os.pipe()
+        server = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-nolisten", "tcp"],
+                                  pass_fds=(write,), stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        os.close(write)
+        with os.fdopen(read) as number:
+            self.env["DISPLAY"] = f":{number.readline().strip()}"
+
+    def keys(self, *args):
+        subprocess.run(["xdotool", *args], env=self.env, check=True, timeout=20)
+
+    def test_the_key_opens_the_bar_also_with_locks_on(self):
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        self.assertEqual(self.shortcut()["keys"], "Super+Shift+G")
+        self.keys("key", "super+shift+g")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+        self.keys("key", "Num_Lock")
+        self.keys("key", "Caps_Lock")
+        self.keys("key", "super+shift+g")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+        for other in ("g", "super+g", "ctrl+super+shift+g"):
+            self.keys("key", other)
+        self.assertEqual(overlay.toggles(), [])
+
+    def test_holding_the_key_is_one_press(self):
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        self.keys("keydown", "super", "keydown", "shift", "keydown", "g")
+        time.sleep(1.5)
+        self.keys("keyup", "g", "keyup", "shift", "keyup", "super")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+
+    def test_a_key_that_is_taken_is_said(self):
+        first = self.overlay()
+        self.until(self.shortcut)
+        self.state.unlink()
+        # A second login's overlay on the same X server.
+        other = self.home / "run2"
+        other.mkdir(mode=0o700)
+        self.env["XDG_RUNTIME_DIR"] = str(other)
+        self.overlay()
+        self.until(self.shortcut)
+        self.assertIsNone(self.shortcut()["keys"])
+        self.assertIn("Another program has Super+Shift+G", self.shortcut()["problem"])
+        self.keys("key", "super+shift+g")
+        self.assertEqual(first.toggles(), ["shortcut"])
+
+
+if __name__ == "__main__":
+    unittest.main()
