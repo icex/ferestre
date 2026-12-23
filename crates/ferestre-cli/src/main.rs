@@ -272,6 +272,13 @@ enum Cmd {
     #[command(hide = true)]
     KeepAwakeWatch,
 
+    /// The in-game bar.
+    #[command(hide = true)]
+    Bar {
+        #[command(subcommand)]
+        command: BarCmd,
+    },
+
     /// Open a GitHub report for a game, filled in, in the browser: the
     /// game, Ferestre's version, the system and the end of the last run's
     /// log, with the user name, home folder, gamertag, XUID, e-mail
@@ -336,6 +343,16 @@ enum Cmd {
 
     /// Print the version.
     Version,
+}
+
+#[derive(Subcommand, Debug)]
+enum BarCmd {
+    /// Open the bar over the running game, or close it: for a keyboard
+    /// shortcut set by hand in the desktop's settings.
+    Toggle,
+    /// Run the bar itself. `run` starts it; from an AppImage, through this.
+    #[command(hide = true)]
+    Overlay,
 }
 
 #[derive(Subcommand, Debug)]
@@ -522,6 +539,10 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
             ferestre_core::game_watch::run_in_background()?;
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Bar { command } => match command {
+            BarCmd::Toggle => bar::cmd_toggle(),
+            BarCmd::Overlay => bar::cmd_overlay(),
+        },
         Cmd::Report {
             product_id,
             playable,
@@ -2104,8 +2125,14 @@ fn launch_prepared_with(
             running::refusal(&recipe.title.name, &images),
         ));
     }
+    // Before anything runs Wine in the prefix: the first process of a session
+    // decides which folder its input driver watches.
+    let bar = bar::prepare(paths, &options, &runtime, || {
+        session_ended(&prefix.join("pfx"), LEFTOVER_WAIT)
+    });
+    let bar_dir = bar.as_ref().map(|bar| bar.path().to_path_buf());
     if let Some(registry) = registry.as_ref().filter(|_| !local) {
-        register_winrt_classes(&prefix, registry, &runtime);
+        register_winrt_classes(&prefix, registry, &runtime, bar_dir.as_deref());
     }
     run_setup(
         &recipe,
@@ -2113,6 +2140,7 @@ fn launch_prepared_with(
         &dirs.scripts_dir,
         &game_dir,
         Some(&prefix),
+        bar_dir.as_deref(),
     )?;
     // After the game's own setup, before anything starts: re-check the
     // anti-cheat gate and the install, and only then add the launch env.
@@ -2194,20 +2222,20 @@ fn launch_prepared_with(
     }
     // Dropped when this returns: the overlay's entry for the game ends, and
     // the folder goes. After everything else has read the plan, so that only
-    // the game is told where the folder is.
+    // Wine is told where the folder is.
     let _bar = bar::start(
         &mut plan,
         paths,
         &bar::Launching {
             recipe: &recipe,
             runtime: &runtime,
-            options: &options,
             prefix: &prefix,
             game_dir: &game_dir,
             player: (!local)
                 .then(|| bar::player(roles.as_ref(), profiles.as_ref()))
                 .flatten(),
         },
+        bar,
     );
     let session = dirs.scripts_dir.join("game-session.py");
     let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
@@ -2572,7 +2600,8 @@ fn install_package(
         let scripts = paths
             .scripts_dir()
             .ok_or_else(|| anyhow!("cannot find the scripts directory; set XODUS_REPO_DIR"));
-        if let Err(error) = scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest, None))
+        if let Err(error) =
+            scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest, None, None))
         {
             print_error(&error);
             eprintln!(
@@ -3743,7 +3772,12 @@ fn container_state(dir: &Path) -> Option<ContainerState> {
 /// may still run, and failing a launch over it would trade a definite loss for
 /// a possible one. What it must not do is stay quiet -- if a title then dies in
 /// `RoGetActivationFactory`, the reason is on screen above it.
-fn register_winrt_classes(prefix: &Path, registry: &Registry, runtime: &InstalledRuntime) {
+fn register_winrt_classes(
+    prefix: &Path,
+    registry: &Registry,
+    runtime: &InstalledRuntime,
+    bar_dir: Option<&Path>,
+) {
     let classes = registry.winrt_classes();
     if classes.is_empty() {
         return;
@@ -3762,7 +3796,9 @@ fn register_winrt_classes(prefix: &Path, registry: &Registry, runtime: &Installe
     let wine_prefix = prefix.join("pfx");
     let session_before = wineserver_running(&wine_prefix);
     for class in missing {
-        let status = Command::new(runtime.path.join("files/bin/wine"))
+        let mut register = Command::new(runtime.path.join("files/bin/wine"));
+        set_bar_dir(&mut register, bar_dir);
+        let status = register
             .args([
                 "reg",
                 "add",
@@ -3810,6 +3846,42 @@ fn register_winrt_classes(prefix: &Path, registry: &Registry, runtime: &Installe
         if !wait_at_most(&mut wait, std::time::Duration::from_secs(15)) {
             eprintln!("{STILL_RUNNING}");
         }
+    }
+}
+
+/// What a setup step's Wine is told of the in-game bar's folder: this launch's,
+/// and never one inherited from a game that started this launch.
+fn set_bar_dir(command: &mut Command, dir: Option<&Path>) {
+    match dir {
+        Some(dir) => command.env(ferestre_core::bar::DIR_ENV, dir),
+        None => command.env_remove(ferestre_core::bar::DIR_ENV),
+    };
+}
+
+/// How long a Wine session left in the prefix may take to end by itself. The
+/// game has gone by then; its services follow within a few seconds.
+const LEFTOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Whether no Wine session runs in this prefix, after waiting up to `limit`
+/// for one to end. Nothing is asked to: what still runs may be a launcher or a
+/// download the player wants.
+fn session_ended(wine_prefix: &Path, limit: std::time::Duration) -> bool {
+    if !wine_prefix.exists() {
+        return true;
+    }
+    let deadline = std::time::Instant::now() + limit;
+    let mut said = false;
+    loop {
+        match wineserver_running(wine_prefix) {
+            Some(false) => return true,
+            None => return false,
+            Some(true) if std::time::Instant::now() >= deadline => return false,
+            Some(true) => {}
+        }
+        if !std::mem::replace(&mut said, true) {
+            eprintln!(":: waiting for Wine from an earlier launch to end");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -5836,6 +5908,7 @@ fn run_setup(
     scripts_dir: &Path,
     game_dir: &Path,
     prefix: Option<&Path>,
+    bar_dir: Option<&Path>,
 ) -> Result<()> {
     for step in recipe
         .setup
@@ -5859,6 +5932,7 @@ fn run_setup(
                 eprintln!(":: setup: {} ({when})", step.action);
                 let mut command = Command::new(script);
                 command.arg(&dir);
+                set_bar_dir(&mut command, bar_dir);
                 let code = run_inherited(command)?;
                 if code != 0 {
                     bail!("setup step '{}' failed (exit {code})", step.action);
@@ -5871,6 +5945,7 @@ fn run_setup(
                     .arg(scripts_dir.join("fallout-borderless.py"))
                     .arg(game_dir)
                     .arg(prefix);
+                set_bar_dir(&mut command, bar_dir);
                 let code = run_inherited(command)?;
                 if code != 0 {
                     bail!("setup step '{}' failed (exit {code})", step.action);
@@ -9180,19 +9255,24 @@ summary = "Runs."
         let launching = bar::Launching {
             recipe: &prepared.recipe,
             runtime: &prepared.runtime,
-            options: &prepared.options,
             prefix: &prefix,
             game_dir: &game,
             player: bar::player(Some(&roles), Some(&profiles)),
         };
-        assert!(bar::start(&mut plan, &paths, &launching).is_none());
+        let prepare =
+            |ended: bool| bar::prepare(&paths, &prepared.options, &prepared.runtime, || ended);
+        assert!(prepare(true).is_none());
+        assert!(bar::start(&mut plan, &paths, &launching, None).is_none());
         assert!(plan.get(DIR_ENV).is_none() && plan.is_unset(DIR_ENV));
         assert!(!run.join("ferestre").exists(), "off, it leaves nothing");
 
         ferestre_core::settings::set_in_game_bar(paths.config_dir(), true).unwrap();
         let mut plan = launch::plan(&prepared.recipe, &prepared.dirs, &prepared.options);
         let overlay = Overlay::start(&run, || {}).unwrap().unwrap();
-        let session = bar::start(&mut plan, &paths, &launching).unwrap();
+        let bar = prepare(true);
+        let folder = bar.as_ref().unwrap().path().to_path_buf();
+        assert!(folder.is_dir(), "there before anything runs Wine");
+        let session = bar::start(&mut plan, &paths, &launching, bar).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let listed = loop {
             if let Some(listed) = overlay.launches().pop() {
@@ -9206,7 +9286,7 @@ summary = "Runs."
         assert_eq!(listed.player.as_deref(), Some(player.as_str()));
         assert_eq!(listed.capabilities, ["loader.memfd-main-image"]);
         assert!(!listed.can_stop, "this runtime has no wine to ask with");
-        let folder = overlay.folder(&listed.id).unwrap();
+        assert_eq!(overlay.folder(&listed.id).unwrap(), folder);
         assert_eq!(plan.get(DIR_ENV).map(Path::new), Some(folder.as_path()));
         assert!(!plan.is_unset(DIR_ENV));
         drop(session);
