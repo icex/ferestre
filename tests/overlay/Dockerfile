@@ -1,0 +1,23 @@
+# The four desktops the in-game overlay is tested on, with Wine and the
+# compilers for the overlay and its test game. See tests/run-overlay-sessions.sh.
+FROM ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates dbus dbus-x11 procps python3 python3-gi python3-pil \
+        python3-xlib gir1.2-glib-2.0 x11-utils x11-xserver-utils xkb-data \
+        libxkbcommon-tools fonts-dejavu-core \
+        rustc cargo gcc pkg-config libgtk-4-dev gcc-mingw-w64-x86-64 \
+    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb openbox xfwm4 imagemagick wine wine64 \
+        libgtk4-layer-shell0 libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xwayland sway grim kwin-wayland libkscreen-bin gnome-shell pipewire \
+        gir1.2-gst-plugins-base-1.0 \
+    && rm -rf /var/lib/apt/lists/*
+# KWin's screenshot interface, what tells X11 programs GNOME's scale, and what
+# kscreen-doctor needs to set KWin's.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        kwin-common gnome-settings-daemon qt6-wayland \
+    && rm -rf /var/lib/apt/lists/*
