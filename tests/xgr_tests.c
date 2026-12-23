@@ -2783,7 +2783,9 @@ static void test_gamesave_async_writes(void);
 static void test_gamesave_sync_after_async(void);
 static void test_gamesave_async_from_callback(void);
 static void test_gamesave_queued_at_exit(void);
+static void test_gamesave_cut_short_at_exit(void);
 static int exit_after_async_save_child( const char *container_name );
+static int exit_during_async_save_child( int round, int delay );
 static void test_pfx_backend_recovery(void);
 static void test_pfx_reused_block(void);
 
@@ -2860,7 +2862,8 @@ int main(int argc, char **argv)
     }
     /* a test's helper process starts from a clean slate and says nothing */
     if (argc < 2 || (strcmp( argv[1], "--identity-race" ) && strcmp( argv[1], "--read-owner" ) &&
-                     strcmp( argv[1], "--pfx-recovery-child" ) && strcmp( argv[1], "--exit-after-async-save" )))
+                     strcmp( argv[1], "--pfx-recovery-child" ) && strcmp( argv[1], "--exit-after-async-save" ) &&
+                     strcmp( argv[1], "--exit-during-async-save" )))
         test_runtime_discovery( mod );
     init( 10002, 7822 );
 
@@ -2879,6 +2882,8 @@ int main(int argc, char **argv)
     if (argc > 2 && !strcmp(argv[1], "--read-owner")) return read_owner_child( argv[2] );
     if (argc > 1 && !strcmp(argv[1], "--pfx-recovery-child")) return pfx_recovery_child();
     if (argc > 2 && !strcmp(argv[1], "--exit-after-async-save")) return exit_after_async_save_child( argv[2] );
+    if (argc > 3 && !strcmp(argv[1], "--exit-during-async-save"))
+        return exit_during_async_save_child( atoi( argv[2] ), atoi( argv[3] ) );
     if (argc > 1 && !strcmp(argv[1], "--store-lifetime"))
     {
         test_store_product_lifetime();
@@ -2945,6 +2950,7 @@ int main(int argc, char **argv)
     test_gamesave_sync_after_async();
     test_gamesave_async_from_callback();
     test_gamesave_queued_at_exit();
+    test_gamesave_cut_short_at_exit();
 
     printf( "\n1..%d\n", g_run );
     printf( "%s: %d checks, %d failed\n", g_failed ? "FAILED" : "PASSED", g_run, g_failed );
@@ -3744,6 +3750,79 @@ static int exit_after_async_save_child( const char *container_name )
     if (FAILED( IXGameSaveImpl3_XGameSaveSubmitBlobWrite( gs, update, "last", (UINT8 *)"kept", 5 ) )) return 104;
     if (FAILED( IXGameSaveImpl3_XGameSaveSubmitUpdateAsync( gs, update, &async ) )) return 105;
     ExitProcess( 0 );
+}
+
+/* Child: replace a save too large to write at once and queue a second one,
+ * then quit while the writer is somewhere inside the first. */
+#define EXIT_SAVE_SIZE (4 * 1024 * 1024)
+
+static int exit_during_async_save_child( int round, int delay )
+{
+    static const char *const names[2] = { "exit_large", "exit_next" };
+    static XAsyncBlock async[2];
+    static UINT8 data[EXIT_SAVE_SIZE];
+    XGameSaveProviderHandle provider = NULL;
+    XGameSaveContainerHandle container;
+    XGameSaveUpdateHandle update;
+    XUserHandle owner;
+    int i;
+
+    memset( data, round, sizeof(data) );
+    if (!(owner = add_quiet_user())) return 100;
+    if (FAILED( IXGameSaveImpl3_XGameSaveInitializeProvider( gs, owner, exit_save_scid, FALSE, &provider ) )) return 101;
+    for (i = 0; i < 2; i++)
+    {
+        if (FAILED( IXGameSaveImpl3_XGameSaveCreateContainer( gs, provider, names[i], &container ) )) return 102;
+        if (FAILED( IXGameSaveImpl3_XGameSaveCreateUpdate( gs, container, NULL, &update ) )) return 103;
+        if (FAILED( IXGameSaveImpl3_XGameSaveSubmitBlobWrite( gs, update, "data", data, i ? 1 : sizeof(data) ) )) return 104;
+        if (FAILED( IXGameSaveImpl3_XGameSaveSubmitUpdateAsync( gs, update, &async[i] ) )) return 105;
+    }
+    if (delay) Sleep( delay );
+    ExitProcess( 0 );
+}
+
+/* Whether a container holds exactly the given round's data. */
+static BOOL exit_save_is( XGameSaveProviderHandle provider, const char *name, int round, SIZE_T size )
+{
+    const char *names[1] = { "data" };
+    XGameSaveContainerHandle container = NULL;
+    SIZE_T i, space = sizeof(XGameSaveBlob) + size + 64;
+    XGameSaveBlob *blob = malloc( space );
+    UINT32 count = 1;
+    BOOL ok;
+
+    ok = blob && SUCCEEDED( IXGameSaveImpl3_XGameSaveCreateContainer( gs, provider, name, &container ) ) &&
+         SUCCEEDED( IXGameSaveImpl3_XGameSaveReadBlobData( gs, container, names, &count, space, blob ) ) &&
+         count == 1 && blob->info.size == size;
+    for (i = 0; ok && i < size; i++) ok = blob->data[i] == round;
+    if (container) IXGameSaveImpl3_XGameSaveCloseContainer( gs, container );
+    free( blob );
+    return ok;
+}
+
+static void test_gamesave_cut_short_at_exit(void)
+{
+    static const int delays[] = { 0, 0, 1, 1, 2, 3, 5, 8, 13, 21 };
+    XGameSaveProviderHandle provider = NULL;
+    int i, large = 0, next = 0, clean = 0;
+    char args[64];
+    HRESULT hr;
+
+    printf( "# XGameSave async save being written when the title quits\n" );
+    hr = IXGameSaveImpl3_XGameSaveInitializeProvider( gs, user, exit_save_scid, FALSE, &provider );
+    CHECK( SUCCEEDED( hr ) && provider, "provider opens (0x%08lx)", hr );
+    if (!provider) return;
+    for (i = 0; i < ARRAY_SIZE(delays); i++)
+    {
+        snprintf( args, sizeof(args), "--exit-during-async-save %d %d", i + 1, delays[i] );
+        if (!run_child( args, NULL )) clean++;
+        if (exit_save_is( provider, "exit_large", i + 1, EXIT_SAVE_SIZE )) large++;
+        if (exit_save_is( provider, "exit_next", i + 1, 1 )) next++;
+    }
+    CHECK( clean == i, "every child submits and quits normally (%d of %d)", clean, i );
+    CHECK( large == i, "a save cut short by quitting is on disk whole (%d of %d)", large, i );
+    CHECK( next == i, "and so is the one queued behind it (%d of %d)", next, i );
+    IXGameSaveImpl3_XGameSaveCloseProvider( gs, provider );
 }
 
 static void test_gamesave_queued_at_exit(void)

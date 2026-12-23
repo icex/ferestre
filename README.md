@@ -320,7 +320,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Releasing](docs/RELEASING.md) | Release builds and signing |
 | [Debugging notes](notes/) | Technical investigations |
 
-Current releases: **[Ferestre 0.1.37](https://github.com/icex/ferestre/releases/tag/v0.1.37)** and **[runtime 11.0.20261222.1](https://github.com/icex/ferestre/releases/tag/runtime-11.0.20261222.1)**. Read the [0.1.37](docs/RELEASE-0.1.37.md), [0.1.36](docs/RELEASE-0.1.36.md), [0.1.35](docs/RELEASE-0.1.35.md), [0.1.34](docs/RELEASE-0.1.34.md), [0.1.33](docs/RELEASE-0.1.33.md), [0.1.32](docs/RELEASE-0.1.32.md), [0.1.30](docs/RELEASE-0.1.30.md), [0.1.29](docs/RELEASE-0.1.29.md) and [0.1.27](docs/RELEASE-0.1.27.md) release notes for tested scope.
+Current releases: **[Ferestre 0.1.37](https://github.com/icex/ferestre/releases/tag/v0.1.37)** and **[runtime 11.0.20261223.1](https://github.com/icex/ferestre/releases/tag/runtime-11.0.20261223.1)**. Read the [0.1.37](docs/RELEASE-0.1.37.md), [0.1.36](docs/RELEASE-0.1.36.md), [0.1.35](docs/RELEASE-0.1.35.md), [0.1.34](docs/RELEASE-0.1.34.md), [0.1.33](docs/RELEASE-0.1.33.md), [0.1.32](docs/RELEASE-0.1.32.md), [0.1.30](docs/RELEASE-0.1.30.md), [0.1.29](docs/RELEASE-0.1.29.md) and [0.1.27](docs/RELEASE-0.1.27.md) release notes for tested scope.
 
 ## About the project
 
