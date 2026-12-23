@@ -17,6 +17,8 @@ names to tests/chat/sites.py. Never run it on a desktop in use.
 Prints one line per check, and exits with 1 if any failed.
 """
 import argparse
+import collections
+import itertools
 import json
 import os
 from pathlib import Path
@@ -183,6 +185,53 @@ class Notifier:
         self.child.wait()
 
 
+# As much of logind as tells the chat which session is its own.
+LOGIND = '''
+from gi.repository import Gio, GLib
+KIND = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.freedesktop.login1.Manager">
+<method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+<method name="TestHint"><arg type="b" direction="in"/></method></interface></node>""").interfaces[0]
+OWN, SESSION = '/org/freedesktop/login1/session/_31', 'org.freedesktop.login1.Session'
+def called(bus, sender, path, interface, method, values, call):
+    if method == 'GetSession':
+        return call.return_value(GLib.Variant('(o)', (OWN,)))
+    hint = {'LockedHint': GLib.Variant('b', values.unpack()[0])}
+    bus.emit_signal(None, OWN, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                    GLib.Variant('(sa{sv}as)', (SESSION, hint, [])))
+    call.return_value(None)
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+bus.register_object('/org/freedesktop/login1', KIND, called)
+Gio.bus_own_name_on_connection(bus, 'org.freedesktop.login1', 0, None, None)
+GLib.MainLoop().run()
+'''
+
+
+class Locks:
+    """Everybody who says that the screen is locked, or that it is free."""
+
+    MANAGER = '/org/freedesktop/login1', 'org.freedesktop.login1.Manager'
+
+    def __init__(self, world):
+        self.world = world
+        world.spawn([sys.executable, '-c', LOGIND])
+        until('logind', lambda: 'session/_31' in self.ask('GetSession', 'string:auto'))
+
+    def ask(self, method, value):
+        return self.world.dbus(*self.MANAGER, method, value, bus='system', dest='org.freedesktop.login1')
+
+    def session(self, name, number=1):
+        self.world.signal(f'/org/freedesktop/login1/session/_3{number}', 'org.freedesktop.login1.Session', name, bus='system')
+
+    def hint(self, on):
+        self.ask('TestHint', f'boolean:{on}'.lower())
+
+    def sleep(self, on):
+        self.world.signal(*self.MANAGER, 'PrepareForSleep', f'boolean:{on}'.lower(), bus='system')
+
+    def desktop(self, on, name='freedesktop'):
+        self.world.signal(f'/org/{name}/ScreenSaver', f'org.{name}.ScreenSaver', 'ActiveChanged', f'boolean:{on}'.lower())
+
+
 class World:
     """A private X server, buses and home."""
 
@@ -237,9 +286,9 @@ class World:
         self.children.append(chat.child)
         return chat
 
-    def dbus(self, path, interface, method, *values, bus='session'):
+    def dbus(self, path, interface, method, *values, bus='session', dest=None):
         return subprocess.run(
-            ['dbus-send', f'--{bus}', '--print-reply', f'--dest={interface}', path, f'{interface}.{method}', *values],
+            ['dbus-send', f'--{bus}', '--print-reply', f'--dest={dest or interface}', path, f'{interface}.{method}', *values],
             env=self.env, capture_output=True, text=True).stdout
 
     def signal(self, path, interface, name, *values, bus='session'):
@@ -526,6 +575,9 @@ def rules(world):
     check('nor the chat\'s storage', all(f'{keys}/'.startswith(f'{name}/') or name.startswith(f'{keys}/') for name in seen)
           and (world.home / '.local/state/ferestre/chat' / ANNA / 'discord/cookies.sqlite').exists(), seen)
     (world.home / 'secret').unlink()
+    sockets = lambda root: sorted(path.name for path in Path(root + world.env['XDG_RUNTIME_DIR']).glob('ferestre-chat-*/*'))
+    check('it has its own way to the sound server, and not the other site\'s',
+          sockets('') == ['discord', 'xbox'] and sockets(str(inside)) == ['discord'], [sockets(''), sockets(str(inside))])
 
     # Typing with the controller.
     world.page('''<body><input id=all style="opacity:1;width:100%"><script>
@@ -643,6 +695,18 @@ def rules(world):
         check(f'refused at hello: {bad}', chat.wait('unavailable')['reason'] and chat.child.wait(5) == 1)
 
 
+def tones(data, tone, rate):
+    """The level of a tone in each tenth of a second of some sound, where 9000
+    is what a microphone hears. Sound that breaks off, as on a busy machine, has
+    a little of every pitch. So a tone only counts where it is three times as
+    loud as the pitches beside it."""
+    size = rate // 10
+    data = data[:len(data) // size * size].reshape(-1, size).astype(float)
+    level, *beside = (np.abs(data @ np.exp(-2j * np.pi * pitch * np.arange(size) / rate)) * 2 / size
+                      for pitch in (tone, tone - 55, tone + 55))
+    return np.where(level > 3 * np.maximum(*beside), level, 0).round().astype(int).tolist()
+
+
 class Sound:
     """A private PipeWire: two microphones that hear a tone each, and the
     speakers, whose sound is recorded all the time."""
@@ -655,7 +719,9 @@ class Sound:
             config = world.home / '.config/wireplumber/wireplumber.conf.d'
             config.mkdir(parents=True)
             (config / 'test.conf').write_text('wireplumber.settings = {\n  node.stream.restore-props = false\n}\n')
-        self.pitches = iter(range(700, 5000, 130))
+        self.pitches = itertools.cycle(range(700, 5000, 130))
+        # Else pipewire-pulse gives up if the first `pactl` makes it meanwhile.
+        (Path(world.env['XDG_RUNTIME_DIR']) / 'pulse').mkdir(mode=0o700)
         for name in ('pipewire', 'wireplumber', 'pipewire-pulse'):
             world.spawn([name])
         until('PipeWire', lambda: self.pactl('info', check=False), 15)
@@ -689,17 +755,19 @@ class Sound:
         self.voices[number] = self.world.spawn(
             ['pacat', '--playback', f'--device=voice{number}', f'--rate={self.RATE}', '--channels=1',
              '--format=s16le', '--latency-msec=20', str(wave)])
+        # Without a voice, silence would prove nothing.
+        until('the voice', lambda: max(tones(self.microphone(number), tone, self.RATE), default=0) > LOUD, 20)
+
+    def microphone(self, number, seconds=.5):
+        """What it hears itself, whoever else gets it."""
+        parec = f'parec --device=microphone{number} --rate={self.RATE} --channels=1 --format=s16le --latency-msec=20'
+        data = subprocess.run(['timeout', '10', 'sh', '-c', f'{parec} | head -c {int(seconds * self.RATE) * 2}'],
+                              env=self.world.env, capture_output=True).stdout
+        return np.frombuffer(data[:len(data) // 2 * 2], '<i2')
 
     def course(self, tone, start, seconds):
-        """The level of a tone in each tenth of a second. Sound that breaks
-        off, as on a busy machine, has a little of every pitch. So a tone only
-        counts where it is three times as loud as the pitches beside it."""
         time.sleep(seconds)
-        size, found = self.RATE // 10 * 2, []
-        for at in range(start, self.mark() - size, size):
-            level, *beside = (self.level(pitch, at, at + size) or 0 for pitch in (tone, tone - 55, tone + 55))
-            found.append(round(level) if level > 3 * max(beside) else 0)
-        return found
+        return tones(np.frombuffer(self.record.read_bytes()[start:self.mark()], '<i2'), tone, self.RATE)
 
     def pactl(self, *args, check=True):
         done = subprocess.run([self.program, *args], env=self.world.env, capture_output=True, text=True)
@@ -802,6 +870,7 @@ def call(world):
     check, sites = world.check, world.sites
     world.sound = sound = Sound(world)
     notifier = Notifier(world, 'actions', 'body', 'persistence')
+    locks = Locks(world)
     chat = world.chat()
     if not chat.ready['voice']:
         # What a system without WebRTC says; the rest cannot be tested on it.
@@ -868,24 +937,48 @@ def call(world):
     chat.wait('call', muted=False)
     check('Unmute on the notification', sound.loud(tone, 20) > LOUD)
 
-    # Locking.
-    for name, *what in (
-            ('logind', '/org/freedesktop/login1/session/_31', 'org.freedesktop.login1.Session', 'Lock'),
-            ('going to sleep', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'PrepareForSleep', 'boolean:true'),
-            ('the desktop', '/org/freedesktop/ScreenSaver', 'org.freedesktop.ScreenSaver', 'ActiveChanged', 'boolean:true'),
-            ('the bar', None)):
-        if what[0]:
-            world.signal(*what, bus='session' if 'ScreenSaver' in what[1] else 'system')
-        else:
-            chat.send('lock')
+    # Locking. Until the end of the lock nobody unmutes, whoever that is.
+    def refused(name, **presses):
+        for who, press in presses.items():
+            press()
+            try:
+                chat.wait('error', 3, code='locked')
+                said = [event['muted'] for event in chat.seen if event['event'] == 'call'][-1]
+            except TimeoutError as error:
+                said = error
+            check(f'{name}: no Unmute from {who.replace("_", " ")}', said is True, said)
+
+    by = {'the_bar': lambda: chat.send('mute', on=False), 'the_controller': lambda: chat.send('nav', key='x'),
+          'the_notification': lambda: notifier.press('mute')}
+    offered = lambda: notifier.up()[3]
+    # Each with what ends it, last, and before that what does not.
+    for name, lock, *ends_with in (
+            ('logind', lambda: locks.session('Lock'), lambda: locks.session('Unlock', 2), lambda: locks.session('Unlock')),
+            ('the session', lambda: locks.hint(True), lambda: locks.hint(False)),
+            ('the desktop', lambda: locks.desktop(True), lambda: locks.desktop(False)),
+            # Any desktop's own interface will do. The bar can be opened behind
+            # a lock that it has not heard of.
+            ('another desktop', lambda: locks.desktop(True, 'cinnamon'), lambda: chat.send('show'),
+             lambda: locks.desktop(False, 'cinnamon')),
+            # Nobody says whether there is a locker after it.
+            ('going to sleep', lambda: locks.sleep(True), lambda: locks.sleep(False), lambda: chat.send('show')),
+            ('the bar', lambda: chat.send('lock'), lambda: chat.send('lock', on=False))):
+        lock()
         try:
             chat.wait('call', 3, muted=True)
             tone = silent(f'locked by {name}', 2)
         except TimeoutError as error:
             check(f'locked by {name}: muted', False, error)
+        check(f'locked by {name}: the notification offers no Unmute', offered() == ['hangup', 'Hang up'], notifier.up())
+        for number, end in enumerate(ends_with):
+            refused(f'locked by {name}{", still" * number}', **by)
+            check(f'locked by {name}{", still" * number}: nothing gets through', sound.hear(tone) < QUIET)
+            end()
+            time.sleep(.5)
+        check(f'after {name}: still muted, and the notification offers Unmute', offered()[:2] == ['mute', 'Unmute'], notifier.up())
         chat.send('mute', on=False)
         chat.wait('call', muted=False)
-    check('heard again after that', sound.loud(tone, 20) > LOUD)
+        check(f'after {name}: heard once unmuted', sound.loud(tone, 20) > LOUD)
 
     # Without a game, and without notifications.
     small = lambda: re.search(r'"Ferestre chat": \("ferestre-chat".*?(\d+)x(\d+)\+-?\d+\+-?\d+ +\+(-?\d+)\+(-?\d+)', world.managed())
@@ -902,6 +995,15 @@ def call(world):
     tone = silent('Mute in the small window', 2)
     world.press(x + width // 4, y + height - 30)
     chat.wait('call', muted=False)
+    # A locker that does not say when it is done. Without the bar this window is
+    # the only way back, and behind a lock nobody could press anything in it.
+    locks.session('Lock')
+    chat.wait('call', muted=True)
+    tone = silent('locked, with the small window', 2)
+    refused('locked, with the small window', the_bar=by['the_bar'], the_controller=by['the_controller'])
+    world.press(x + width // 4, y + height - 30)
+    chat.wait('call', muted=False)
+    check('a press in the small window unmutes', sound.loud(tone, 20) > LOUD)
     chat.send('show')
     until('the notification again', notifier.up)
     time.sleep(.5)
@@ -1241,23 +1343,30 @@ let context, recorder;
 const tap = async () => {
     stream = await navigator.mediaDevices.getUserMedia({audio: true});
     context = context || new AudioContext();
-    recorder = context.createScriptProcessor(1024, 1, 1);
+    // Large ones: with 40 requests a second a busy machine falls behind, and
+    // the page is still at what was said long ago.
+    recorder = context.createScriptProcessor(8192, 1, 1);
     recorder.onaudioprocess = e => fetch('/tap', {method: 'POST',
         body: Int16Array.from(e.inputBuffer.getChannelData(0), v => v * 32767).buffer});
     context.createMediaStreamSource(stream).connect(recorder).connect(context.destination);
     context.resume();
-    say('tapping', 1);
+    say('tapping', context.sampleRate);
 };
 const untap = () => { recorder.disconnect(); stop(); };
 </script>"""
 
-# In front of the real pactl. It spoils the lists as the file says.
-PACTL = """#!/usr/bin/env python3
-import json, subprocess, sys
-how = open(%r).read()
+# In front of the real pactl. It spoils the lists as the file says. The chat
+# does not wait long for it, so with nothing to spoil it is the real one at once.
+PACTL = """#!/bin/sh
+read -r how < '%s'
+[ "$how" = fine ] && exec '%s' "$@"
+exec python3 '%s' "$how" "$@"
+"""
+SPOIL = """import json, subprocess, sys
+how = sys.argv.pop(1)
 done = subprocess.run([%r, *sys.argv[1:]], capture_output=True)
 out = done.stdout
-if 'list' in sys.argv and how != 'fine' and out.strip() != b'[]':
+if 'list' in sys.argv and out.strip() != b'[]':
     ours = lambda entry: 'WebKit' in json.dumps(entry)
     found = json.loads(out)
     if how == 'truncated':
@@ -1286,7 +1395,9 @@ def safety(world):
     how.write_text('fine')
     tools = world.runtime / 'bin'
     tools.mkdir()
-    (tools / 'pactl').write_text(PACTL % (str(how), shutil.which('pactl')))
+    real = shutil.which('pactl')
+    (tools / 'spoil.py').write_text(SPOIL % real)
+    (tools / 'pactl').write_text(PACTL % (how, real, tools / 'spoil.py'))
     (tools / 'pactl').chmod(0o755)
     world.sound = sound = Sound(world)
     world.env['PATH'] = f'{tools}:{world.env["PATH"]}'
@@ -1308,9 +1419,24 @@ def safety(world):
         return int(np.abs(data).max()) if len(data) else 0, len(data)
 
     def forget():
-        time.sleep(1.2)  # What was said before is still on its way.
-        with sites.lock:
-            sites.taps.clear()
+        """After a mute. What was said before it is still on its way, on a busy
+        machine for seconds. So the voice gets another pitch now: any of that
+        was said after the mute."""
+        pitch, came = next(sound.pitches), collections.defaultdict(bytes)
+        sound.speak(1, pitch)
+        began = last = time.monotonic()
+        while time.monotonic() - last < 1.2 and time.monotonic() - began < 30:
+            time.sleep(.1)
+            with sites.lock:
+                for host, data in sites.taps.items():
+                    came[host] += bytes(data)
+                    last = time.monotonic() if any(data) else last
+                sites.taps.clear()
+        for host, data in came.items():
+            # What breaks off has a little of every pitch.
+            level = max(tones(np.frombuffer(data, '<i2'), pitch, sites.heard('tapping')[-1]), default=0)
+            if level > LOUD:
+                check('nothing said after a mute is on its way', False, [host, level])
 
     def records(site='discord', act='await tap()'):
         count = len(sites.heard('tapping'))
@@ -1326,18 +1452,26 @@ def safety(world):
         now = calls()
         return now[-1] if now and now[-1]['state'] == 'active' else None
 
-    def heard(name, site='discord', timeout=6):
+    def heard(name, site='discord'):
         with sites.lock:
             sites.taps.clear()
+        began = time.monotonic()
         try:
-            until('sound', lambda: tapped(site)[0] > LOUD, timeout)
+            until('sound', lambda: tapped(site)[0] > LOUD, 20)
         except TimeoutError:
             pass
-        check(f'{name}: heard', tapped(site)[0] > LOUD, [tapped(site), sound.streams()])
+        found = tapped(site), sound.streams(), f'after {time.monotonic() - began:.1f} s'
+        if tapped(site)[0] <= LOUD:
+            found += 'the microphone', int(np.abs(sound.microphone(1, 2).astype(int)).max(initial=0))
+        check(f'{name}: heard', tapped(site)[0] > LOUD, found)
 
     def silent(name, site='discord', seconds=3):
-        """Not one sample since the last forget."""
+        """Not one sample since the last forget. The page must really record."""
         time.sleep(seconds)
+        try:
+            until('enough of it', lambda: tapped(site)[1] > 10000, 20)
+        except TimeoutError:
+            pass
         level, count = tapped(site)
         check(f'{name}: not one sample of sound', level == 0 and count > 10000, [level, count])
 
@@ -1348,6 +1482,16 @@ def safety(world):
             pass
         now = shown()
         check(f'{name}: the bar shows the call', now and now['site'] == site and now['muted'] is muted, now)
+
+    def mutes(name, wanted):
+        """The mutes in the sound server come on top of the silence, with the
+        chat's next look at the streams."""
+        began = time.monotonic()
+        try:
+            until(name, lambda: sorted(sound.streams()) == wanted, 10)
+        except TimeoutError:
+            pass
+        check(name, sorted(sound.streams()) == wanted, [sound.streams(), f'after {time.monotonic() - began:.1f} s'])
 
     def lapse(site='discord'):
         tell('untap()', site)
@@ -1390,7 +1534,8 @@ def safety(world):
         until('sound', lambda: tapped()[0] > LOUD, 10)
         data = np.frombuffer(bytes(sites.taps[hosts['discord']]), '<i2').astype(int)
         first = int(np.argmax(np.abs(data) > LOUD))
-        check('a call starts with sound', first < 48000, f'after {first / 48:.0f} ms of recording, '
+        rate = sites.heard('tapping')[-1]
+        check('a call starts with sound', first < rate, f'after {first * 1000 / rate:.0f} ms of recording, '
               f'{time.monotonic() - began:.1f} s after the page was told to')
         shows('a call', 'discord', False)
         chat.send('mute', on=True)
@@ -1438,10 +1583,8 @@ def safety(world):
             chat.send('lock')
             time.sleep(1.2)
             if any(event['state'] == 'active' and not event['muted'] for event in calls()[before:]):
-                # The call was there first. What was said before the lock is
-                # still on its way.
-                with sites.lock:
-                    sites.taps.clear()
+                # The call was there first.
+                forget()
             else:
                 unseen += 1
                 name += ', and before the bar showed a call'
@@ -1504,12 +1647,68 @@ def safety(world):
         shows(name, 'discord', False, 6)
         heard(name)
         chat.send('mute', on=True)
+        chat.wait('call', muted=True)
         forget()
         silent(f'{name}, then Mute')
         check(f'{name}, then Mute: no open stream', sound.streams() == [True], sound.streams())
         chat.send('hangup')
         time.sleep(1.5)
         check(f'{name}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
+
+    def waits(first, second, crashes):
+        """Both sites record. Only the one whose call is shown is heard, and
+        that is the one that began first."""
+        name = f'{second} records during a call on {first}'
+        fresh('xbox', 'discord')
+        if first == 'xbox':
+            chat.send('nav', key='lb')
+            time.sleep(.5)
+        records(first)
+        shows(f'{first}, before {second}', first, False)
+        heard(f'{first}, before {second}', first)
+        chat.send('nav', key='rb')
+        time.sleep(.5)
+        with sites.lock:
+            sites.taps.pop(hosts[second], None)
+        records(second)
+        silent(f'{name}, from its first sample on', second)
+        shows(name, first, False)
+        heard(f'{name}: {first}', first)
+        mutes(f'{name}: one of two streams is open', [False, True])
+        world.shot(f'{second}-waits')
+        chat.send('mute', on=True)
+        chat.wait('call', muted=True)
+        forget()
+        silent(f'{name}, muted: {first}', first)
+        silent(f'{name}, muted: {second}', second, 0)
+        chat.send('mute', on=False)
+        heard(f'{name}, unmuted: {first}', first)
+        silent(f'{name}, unmuted: {second}', second, 1)
+
+        # The call that is shown ends, and the player has not said that the
+        # other one should be heard.
+        how = f'{first} crashes' if crashes else f'{first} stops'
+        if crashes:
+            world.kill(world.pages_of[first])
+            chat.wait('error', code='page-crashed')
+        else:
+            tell('untap()', first)
+        shows(f'{how}, and {second} goes on', second, True, 9)
+        silent(f'{how}: {second}', second)
+        mutes(f'{how}: the stream that is left is not open', [True])
+        chat.send('mute', on=False)
+        heard(f'{how}: {second} once unmuted', second)
+        if not crashes:
+            chat.send('nav', key='rb')
+            time.sleep(.5)
+            with sites.lock:
+                sites.taps.pop(hosts[first], None)
+            records(first)
+            silent(f'{first} is back, and waits now', first)
+            shows(f'{first} is back', second, False)
+        chat.send('hangup')
+        time.sleep(1.5)
+        check(f'{how}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
 
     def both():
         """Lock and Hang up are for every tab that was given the microphone."""
@@ -1521,6 +1720,7 @@ def safety(world):
         time.sleep(1.5)
         check('two tabs record', len(sound.streams()) == 2, sound.streams())
         chat.send('lock')
+        chat.wait('call', muted=True)
         forget()
         silent('two tabs, locked')
         silent('two tabs, locked, the other one', 'xbox', 0)
@@ -1556,7 +1756,7 @@ def safety(world):
         silent(f'{wrong}, muted, stopped and started')
         shows(f'{wrong}, muted, stopped and started', 'discord', True)
         chat.send('mute', on=False)
-        heard(f'{wrong}, then Unmute', timeout=8)
+        heard(f'{wrong}, then Unmute')
         chat.send('mute', on=True)
         chat.send('hangup')
         time.sleep(1.5)
@@ -1568,6 +1768,9 @@ def safety(world):
     part('hung up', hung_up)
     part('the other tab ends', other_ends, True)
     part('the other tab ends, after the sound server was unclear', other_ends, False)
+    part('discord first', waits, 'discord', 'xbox', False)
+    part('xbox first', waits, 'xbox', 'discord', False)
+    part('the shown one crashes', waits, 'xbox', 'discord', True)
     part('two tabs', both)
     for wrong in ('truncated', 'malformed', 'nonsense', 'ownerless', 'without a number', 'without its mute'):
         part(wrong, nonsense, wrong)

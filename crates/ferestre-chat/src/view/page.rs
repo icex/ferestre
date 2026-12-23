@@ -66,7 +66,7 @@ fn settings() -> Settings {
 }
 
 /// Storage of this site's own, for this Player only.
-fn context(directory: &Path) -> WebContext {
+fn context(site: &Site, directory: &Path) -> WebContext {
     let place = |name: &str| directory.join(name).to_string_lossy().into_owned();
     let data = WebsiteDataManager::builder()
         .base_data_directory(place("data"))
@@ -83,6 +83,10 @@ fn context(directory: &Path) -> WebContext {
         .build();
     // Before the first page's process, or WebKit ends this one.
     context.set_sandbox_enabled(true);
+    // No other way to the sound server is in there.
+    if let Some(socket) = gate::socket(site.id) {
+        context.add_path_to_sandbox(socket, false);
+    }
     context.connect_download_started(|_, download| download.cancel());
     context
 }
@@ -102,7 +106,7 @@ impl Page {
             &[],
         ));
         let view = WebView::builder()
-            .web_context(&context(directory))
+            .web_context(&context(site, directory))
             .user_content_manager(&scripts)
             .settings(&settings())
             .build();

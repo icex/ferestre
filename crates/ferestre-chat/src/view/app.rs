@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use ferestre_chat::calls::Calls;
 use ferestre_chat::capture::Streams;
+use ferestre_chat::locked::Signal;
 use ferestre_chat::protocol::{send, CallState, Command, Event, Key, Output};
 use ferestre_chat::sites::{Site, SITES};
 use ferestre_chat::storage::Storage;
@@ -47,6 +48,10 @@ struct Tab {
     page: RefCell<Option<Rc<Page>>>,
     /// Counts up with each change, for the timer that ends a call.
     change: Cell<u32>,
+    /// Since when it has no recording stream, in a call.
+    quiet: Cell<Option<Instant>>,
+    /// How often in a row it recorded without a call.
+    unseen: Cell<u32>,
 }
 
 /// The way of the microphone's sound to the pages.
@@ -66,6 +71,8 @@ pub struct App {
     /// The chooser and the sites.
     stack: gtk::Stack,
     note: gtk::Label,
+    /// Why nobody hears the player in the page that is open.
+    waiting: gtk::Label,
     prompt: gtk::Box,
     prompt_text: gtk::Label,
     allow: gtk::Button,
@@ -84,33 +91,32 @@ pub struct App {
     wants_keyboard: Cell<bool>,
     notice: RefCell<Option<Rc<Notice>>>,
     sound: Sound,
-    /// Since when a page in a call has no recording stream.
-    quiet: Cell<Option<Instant>>,
-    /// How often in a row something recorded without a call.
-    unseen: Cell<u32>,
     ending: Cell<bool>,
 }
+
+/// How many recording streams each page has. Nothing if that is not clear.
+type Found = Option<Vec<usize>>;
 
 /// Looks at the recording streams, away from the main loop, for as long as a
 /// page could have one: often after a change, and now and then otherwise. Says
 /// how many there are.
-fn mind_streams(streams: &Streams, changed: &mpsc::Receiver<()>, tell: impl Fn(Option<usize>)) {
+fn mind_streams(streams: &Streams, changed: &mpsc::Receiver<()>, tell: impl Fn(Found)) {
     // A new stream takes a moment to appear, and the sound server may have
     // remembered a mute from an earlier call.
     const OFTEN: u32 = 10;
     while changed.recv().is_ok() {
         let mut looks = OFTEN;
-        let mut found = 0;
+        let mut found = None;
         loop {
             while changed.try_recv().is_ok() {
                 looks = OFTEN;
             }
             let now = streams.look_again();
-            if now == Some(0) && found > 0 {
-                // Perhaps the end of the call.
+            if now.is_some() && now != found {
+                // Perhaps the end of a call.
                 looks = OFTEN;
+                found.clone_from(&now);
             }
-            found = now.unwrap_or(found);
             tell(now);
             if looks == 0 && !streams.watched() {
                 break;
@@ -157,6 +163,8 @@ impl App {
                 button: gtk::Button::with_label(site.name),
                 page: RefCell::default(),
                 change: Cell::new(0),
+                quiet: Cell::new(None),
+                unseen: Cell::new(0),
             })
             .collect();
         for tab in &tabs {
@@ -166,6 +174,12 @@ impl App {
         let hangup = gtk::Button::with_label("Hang up");
         top.pack_end(&hangup, false, false, 0);
         top.pack_end(&mute, false, false, 0);
+
+        let waiting = gtk::Label::new(None);
+        waiting.set_line_wrap(true);
+        waiting.set_xalign(0.0);
+        waiting.style_context().add_class("note");
+        waiting.style_context().add_class("row");
 
         let prompt = gtk::Box::new(gtk::Orientation::Vertical, 8);
         prompt.style_context().add_class("prompt");
@@ -195,6 +209,7 @@ impl App {
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.add(&top);
+        column.add(&waiting);
         column.add(&prompt);
         column.pack_start(&stack, true, true, 0);
         let pointer_layer = gtk::DrawingArea::new();
@@ -205,7 +220,8 @@ impl App {
         frame.window.add(&layers);
         layers.show_all();
         for hidden in [
-            prompt.upcast_ref::<gtk::Widget>(),
+            waiting.upcast_ref::<gtk::Widget>(),
+            prompt.upcast_ref(),
             mute.upcast_ref(),
             hangup.upcast_ref(),
         ] {
@@ -227,6 +243,7 @@ impl App {
             chosen: Cell::new(None),
             stack,
             note,
+            waiting,
             prompt,
             prompt_text,
             allow,
@@ -243,8 +260,6 @@ impl App {
             wants_keyboard: Cell::new(false),
             notice: RefCell::default(),
             sound,
-            quiet: Cell::new(None),
-            unseen: Cell::new(0),
             ending: Cell::new(false),
         });
         app.connect();
@@ -252,7 +267,7 @@ impl App {
         glib::spawn_future_local(async move {
             while let Some(found) = told.next().await {
                 let Some(app) = weak.upgrade() else { return };
-                app.found_streams(found);
+                app.found_streams(found.as_deref());
             }
         });
         Ok(app)
@@ -285,15 +300,16 @@ impl App {
         self.notice.replace(Some(Notice::new(move |action| {
             let Some(app) = weak.upgrade() else { return };
             match action {
+                Action::Pressed => app.pressed(),
                 Action::Mute => app.set_muted(!app.is_muted()),
                 Action::Hangup => app.hang_up(true),
             }
         })));
         let weak = Rc::downgrade(self);
         // The connections last as long as the process.
-        std::mem::forget(lock::watch(move || {
+        std::mem::forget(lock::watch(move |signal| {
             if let Some(app) = weak.upgrade() {
-                app.lock();
+                app.hear_of_lock(signal);
             }
         }));
 
@@ -305,7 +321,9 @@ impl App {
         press.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         press.connect_pressed(move |_, _, _, _| {
-            if let Some(app) = weak.upgrade().filter(|app| !app.frame.wants_focus()) {
+            let Some(app) = weak.upgrade() else { return };
+            app.pressed();
+            if !app.frame.wants_focus() {
                 app.take_focus();
             }
         });
@@ -388,8 +406,8 @@ impl App {
                 self.move_pointer(0.0, 0.0, self.pointer.get().is_some());
             }
             Command::Show => {
-                self.calls.borrow_mut().unlock();
-                self.settle();
+                // The bar does not open behind a lock that it knows of.
+                self.hear_of_lock(Signal::Asked(false));
                 self.tell_notice(|notice| notice.set_game_gone(false));
                 self.frame.show();
             }
@@ -402,7 +420,7 @@ impl App {
             Command::Text { text } => self.type_text(&text),
             Command::Mute { on } => self.set_muted(on),
             Command::Hangup => self.hang_up(true),
-            Command::Lock => self.lock(),
+            Command::Lock { on } => self.hear_of_lock(Signal::Asked(on)),
             Command::GameGone => {
                 self.hide();
                 self.tell_notice(|notice| notice.set_game_gone(true));
@@ -440,10 +458,21 @@ impl App {
         self.say_keyboard(false);
     }
 
-    fn lock(&self) {
-        self.calls.borrow_mut().lock();
+    fn hear_of_lock(&self, signal: Signal) {
+        self.calls.borrow_mut().hear(signal);
         self.settle();
-        self.hide();
+        if signal.begins() {
+            self.hide();
+        }
+    }
+
+    /// Somebody pressed a real button in one of our windows, and so is in front
+    /// of a screen that is not locked, whatever was said about that.
+    fn pressed(&self) {
+        if self.calls.borrow().is_locked() {
+            self.calls.borrow_mut().pressed();
+            self.settle();
+        }
     }
 
     fn quit(&self) {
@@ -542,7 +571,7 @@ impl App {
     // The microphone.
 
     fn ask(&self, number: usize, request: PermissionRequest, origin: String) {
-        let seen = self.frame.is_shown() && !self.calls.borrow().locked();
+        let seen = self.frame.is_shown() && !self.calls.borrow().is_locked();
         // Hidden, a page only gets back what it is already using.
         let calling = self.calls.borrow().is_calling(number);
         if !self.sound.works || !seen && !calling {
@@ -631,43 +660,43 @@ impl App {
 
     fn begin_call(&self, number: usize) {
         self.calls.borrow_mut().begin(number);
-        self.quiet.set(None);
-        self.unseen.set(0);
+        self.tabs[number].quiet.set(None);
+        self.tabs[number].unseen.set(0);
         self.settle();
     }
 
-    /// What the sound server says about our recording streams, or nothing if
-    /// that is not clear. WebKit does not always tell when a page lets go of
-    /// the microphone, or takes it again.
-    fn found_streams(&self, found: Option<usize>) {
-        let passing = self.sound.streams.gate.is_recording();
-        if !self.is_calling() {
-            let recording = found.map_or(passing, |streams| streams > 0);
-            let unseen = if recording { self.unseen.get() + 1 } else { 0 };
-            self.unseen.set(unseen);
-            // The stream of a process that just ended can still be there.
-            if unseen >= 3 && !self.ending.get() {
-                let known = |number| self.has_microphone(number);
-                self.calls.borrow_mut().begin_unseen(known);
-                self.settle();
-            }
-            return;
-        }
-        if passing || found != Some(0) {
-            // A call that may be going on is one.
-            return self.quiet.set(None);
-        }
-        let since = self.quiet.get().unwrap_or_else(Instant::now);
-        self.quiet.set(Some(since));
-        if since.elapsed() >= CALL_GAP {
-            for number in 0..self.tabs.len() {
-                self.lapse(number);
+    /// What the sound server says about each page's recording streams, or
+    /// nothing if that is not clear. WebKit does not always tell when a page
+    /// lets go of the microphone, or takes it again.
+    fn found_streams(&self, found: Option<&[usize]>) {
+        for (number, tab) in self.tabs.iter().enumerate() {
+            let passing = self.sound.streams.gate.is_recording(number);
+            let streams = found.map(|found| found[number]);
+            if !self.calls.borrow().is_calling(number) {
+                // Without its process there is nothing to show, but a stream of
+                // it can still be there.
+                let given = self.calls.borrow().was_given(number);
+                let recording = given && streams.map_or(passing, |streams| streams > 0);
+                let unseen = if recording { tab.unseen.get() + 1 } else { 0 };
+                tab.unseen.set(unseen);
+                if unseen >= 3 && !self.ending.get() {
+                    self.begin_call(number);
+                }
+            } else if passing || streams != Some(0) {
+                // A call that may be going on is one.
+                tab.quiet.set(None);
+            } else {
+                let since = tab.quiet.get().unwrap_or_else(Instant::now);
+                tab.quiet.set(Some(since));
+                if since.elapsed() >= CALL_GAP {
+                    self.lapse(number);
+                }
             }
         }
     }
 
     fn is_calling(&self) -> bool {
-        self.calls.borrow().calling().is_some()
+        self.calls.borrow().shown().is_some()
     }
 
     fn is_muted(&self) -> bool {
@@ -676,45 +705,52 @@ impl App {
 
     fn set_muted(&self, on: bool) {
         // Without a call there is nothing that would show it.
-        if self.is_calling() {
-            self.calls.borrow_mut().set_muted(on);
-            self.settle();
+        if !self.is_calling() {
+            return;
         }
+        if !self.calls.borrow_mut().set_muted(on) {
+            return send(&Event::Error {
+                code: "locked",
+                detail: Some("the screen may be locked, so the microphone stays muted".into()),
+            });
+        }
+        self.settle();
     }
 
     /// The page let go of the microphone. A mute stays for its next call: only
     /// the player ends it.
     fn lapse(&self, number: usize) {
         self.calls.borrow_mut().lapse(number);
-        self.tabs[number]
-            .change
-            .set(self.tabs[number].change.get() + 1);
-        self.quiet.set(None);
+        self.forget_timers(number);
         self.settle();
+    }
+
+    /// What was timed about this tab's call belongs to one that is over.
+    fn forget_timers(&self, number: usize) {
+        let tab = &self.tabs[number];
+        tab.change.set(tab.change.get() + 1);
+        tab.quiet.set(None);
     }
 
     /// The processes of these pages were killed, and their calls and mutes are
     /// over with them.
     fn processes_ended(&self, numbers: &[usize]) {
+        self.calls.borrow_mut().ended(numbers);
         for number in numbers {
-            self.calls.borrow_mut().ended(*number);
-            self.tabs[*number]
-                .change
-                .set(self.tabs[*number].change.get() + 1);
+            self.forget_timers(*number);
         }
         let over = self.is_muted() && !self.calls.borrow().any_given();
         // Without an answer from the sound server the next call starts muted.
         if over && self.sound.streams.let_go() {
             self.calls.borrow_mut().forget_mute();
         }
-        self.quiet.set(None);
         self.settle();
     }
 
     /// Ends every page that was given the microphone, whether or not it is
     /// known to use it, or all of them if it is not `again`.
     fn hang_up(&self, again: bool) {
-        self.sound.streams.gate.set_open(false);
+        self.sound.streams.gate.open_for(None);
         let ended: Vec<_> = (0..self.tabs.len())
             .filter(|number| !again || self.calls.borrow().was_given(*number))
             .collect();
@@ -732,8 +768,9 @@ impl App {
     /// Follows every change to the calls: the gate first, then the sound
     /// server, and then what the player is shown.
     fn settle(&self) {
-        let open = self.calls.borrow().may_sound() && !self.ending.get();
-        self.sound.streams.gate.set_open(open);
+        let heard_by = self.calls.borrow().heard_by();
+        let heard_by = heard_by.filter(|_| !self.ending.get());
+        self.sound.streams.gate.open_for(heard_by);
         self.sound.streams.watch(self.calls.borrow().any_given());
         let _ = self.sound.changed.send(());
         self.refresh();
@@ -741,12 +778,21 @@ impl App {
 
     /// Shows what is going on, here, to the bar and in the notification.
     fn refresh(&self) {
-        let site = self
-            .calls
-            .borrow()
-            .calling()
-            .map(|number| self.tabs[number].site);
+        let (shown, waiting, locked) = {
+            let calls = self.calls.borrow();
+            let waiting = calls.waiting().first().copied();
+            (calls.shown(), waiting, calls.is_locked())
+        };
+        let site = shown.map(|number| self.tabs[number].site);
         let muted = site.is_some() && self.is_muted();
+        if let (Some(site), Some(other)) = (site, waiting) {
+            self.waiting.set_text(&format!(
+                "{} is in a call too, but hears nothing until the call on {} is over. \
+                 Hang up ends both.",
+                self.tabs[other].site.name, site.name
+            ));
+        }
+        self.waiting.set_visible(waiting.is_some());
         self.mute.set_visible(site.is_some());
         self.hangup.set_visible(site.is_some());
         self.mute.set_label(if muted { "Unmute" } else { "Mute" });
@@ -765,6 +811,7 @@ impl App {
         let call = site.map(|site| Call {
             site: site.name,
             muted,
+            locked,
         });
         self.tell_notice(|notice| notice.set(call.clone()));
     }

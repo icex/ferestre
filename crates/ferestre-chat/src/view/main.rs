@@ -18,6 +18,7 @@ use anyhow::{bail, Context, Result};
 use ferestre_chat::capture::Streams;
 use ferestre_chat::protocol::{self, send, Command, Display, Event};
 use ferestre_chat::sandbox;
+use ferestre_chat::sites::SITES;
 use ferestre_chat::storage::{self, Storage};
 use futures_channel::mpsc::unbounded;
 use futures_util::StreamExt;
@@ -67,10 +68,11 @@ fn run() -> Result<()> {
     glib::set_application_name("Ferestre");
     glib::set_prgname(Some("ferestre-chat"));
     // Before GTK's threads, and before the pages' processes.
-    let streams = Arc::new(Streams::default());
+    let streams = Arc::new(Streams::new(SITES.len()));
     let (streams_changed, changed) = mpsc::channel();
     let heard = streams_changed.clone();
-    let gate = streams.gate.install(move || {
+    let sites = SITES.map(|site| site.id);
+    let gate = streams.gate.install(&sites, move || {
         let _ = heard.send(());
     });
     gtk::init().context("the display does not open")?;

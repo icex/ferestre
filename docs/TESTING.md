@@ -181,13 +181,17 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   Without those WebKit refuses them before the chat is asked.
 - `call-arch`: a WebRTC call to itself, with a fake microphone in a private
   PipeWire. It listens at the far end: every mute is checked with a pitch that
-  was never spoken before. `ends-arch`: calls that the page ends, mutes that
+  was never spoken before. It locks the screen in every way the chat listens to,
+  with a stand-in for logind, and tries to unmute until the lock is over.
+  `ends-arch`: calls that the page ends, mutes that
   have to outlast them, hanging up and a lost display with a busy page.
   `ends-forgets-arch` is the same with a sound server that does not remember a
   mute. `safety-arch` and `safety-forgets-arch`: a page that records when nobody
-  said it may, two sites at once, and a `pactl` that answers nonsense. The page
-  sends its server everything it records from the first sample on, and every
-  sample has to be silent. `no-webrtc` is the same on a WebKitGTK without calls.
+  said it may, two sites at once, of which only one may be heard, and a `pactl`
+  that answers nonsense. The page sends its server everything it records from the
+  first sample on, and every sample has to be silent. After a mute the voice
+  changes its pitch, so that what is still on its way can be told from a leak.
+  `no-webrtc` is the same on a WebKitGTK without calls.
 - `no-webkit`, `no-window`, `no-layer-shell`, `no-sandbox*`, `no-bubblewrap`:
   what it says when that is missing. The other runs have WebKit's sandbox, for
   which their containers get Docker's `unconfined` options, and an Ubuntu host

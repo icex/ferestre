@@ -25,6 +25,8 @@ pub struct Stream {
     pub index: u64,
     /// Nothing if the sound server does not say.
     pub muted: Option<bool>,
+    /// Whose it is. Nothing if it is ours, and does not say more.
+    pub page: Option<usize>,
 }
 
 /// What the sound server said about this program's recording streams.
@@ -41,18 +43,36 @@ struct Us<'a> {
     processes: &'a HashSet<u32>,
 }
 
+/// Whose an entry is.
+#[derive(Debug, PartialEq, Eq, Clone, Copy, PartialOrd, Ord)]
+enum Whose {
+    /// It does not say.
+    Unknown,
+    Another,
+    /// Ours, and no more than that.
+    Ours,
+    Page(usize),
+}
+
 impl Us<'_> {
-    /// Whether an entry is ours. Nothing if it does not say whose it is.
-    fn own(&self, entry: &Value) -> Option<bool> {
+    fn whose(&self, entry: &Value) -> Whose {
         let properties = &entry["properties"];
-        if self.mark.is_some() && properties[gate::MARK_NAME].as_str() == self.mark {
-            return Some(true);
+        let mark = properties[gate::MARK_NAME].as_str();
+        if let Some(rest) = self.mark.and_then(|own| mark?.strip_prefix(own)) {
+            let page = rest.strip_prefix('-').and_then(|page| page.parse().ok());
+            return page.map_or(Whose::Ours, Whose::Page);
         }
         let ids: Vec<u32> = ["pipewire.sec.pid", "application.process.id"]
             .iter()
             .filter_map(|name| properties[name].as_str()?.parse().ok())
             .collect();
-        (!ids.is_empty()).then(|| ids.iter().any(|id| self.processes.contains(id)))
+        if ids.is_empty() {
+            Whose::Unknown
+        } else if ids.iter().any(|id| self.processes.contains(id)) {
+            Whose::Ours
+        } else {
+            Whose::Another
+        }
     }
 }
 
@@ -71,30 +91,33 @@ fn streams_of(streams: &[u8], clients: &[u8], us: &Us) -> Found {
     let Some(streams) = list(streams) else {
         return Found::default();
     };
-    let clients: HashMap<u64, Option<bool>> = list(clients)
+    let clients: HashMap<u64, Whose> = list(clients)
         .unwrap_or_default()
         .iter()
-        .filter_map(|client| Some((index(&client["index"])?, us.own(client))))
+        .filter_map(|client| Some((index(&client["index"])?, us.whose(client))))
         .collect();
     let mut found = Found {
         streams: Vec::new(),
         sure: true,
     };
     for stream in &streams {
-        let client = index(&stream["client"]).and_then(|client| *clients.get(&client)?);
-        match (us.own(stream), client) {
-            (Some(true), _) | (_, Some(true)) => {}
-            (Some(false), _) | (_, Some(false)) => continue,
-            _ if is_the_servers(stream) => continue,
-            _ => {
+        let client = index(&stream["client"]).and_then(|client| clients.get(&client));
+        // Either can say more than the other.
+        let whose = us.whose(stream).max(*client.unwrap_or(&Whose::Unknown));
+        let page = match whose {
+            Whose::Page(page) => Some(page),
+            Whose::Ours => None,
+            Whose::Another => continue,
+            Whose::Unknown if is_the_servers(stream) => continue,
+            Whose::Unknown => {
                 found.sure = false;
                 continue;
             }
-        }
+        };
         let muted = stream["mute"].as_bool();
-        found.sure &= muted.is_some();
+        found.sure &= muted.is_some() && page.is_some();
         match index(&stream["index"]) {
-            Some(index) => found.streams.push(Stream { index, muted }),
+            Some(index) => found.streams.push(Stream { index, muted, page }),
             None => found.sure = false,
         }
     }
@@ -215,7 +238,6 @@ fn own_streams() -> Found {
 }
 
 /// What the streams should be, for the threads that see to it.
-#[derive(Default)]
 pub struct Streams {
     pub gate: Arc<Gate>,
     watched: AtomicBool,
@@ -225,27 +247,38 @@ pub struct Streams {
 }
 
 impl Streams {
+    pub fn new(pages: usize) -> Self {
+        Streams {
+            gate: Arc::new(Gate::new(pages)),
+            watched: AtomicBool::new(false),
+            ending: Mutex::default(),
+        }
+    }
+
     /// Mutes or unmutes whatever is not as the gate is. Returns how many
-    /// streams there are, or nothing if the sound server does not say clearly.
-    pub fn look_again(&self) -> Option<usize> {
+    /// streams each page has, or nothing if the sound server does not say
+    /// clearly.
+    pub fn look_again(&self) -> Option<Vec<usize>> {
         let mut ending = self.ending.lock().ok()?;
         let found = without(own_streams(), &mut ending);
-        let muted = !self.gate.is_open();
-        let wrong: Vec<_> = found
-            .streams
-            .iter()
-            .filter(|it| it.muted != Some(muted))
-            .collect();
-        for stream in wrong {
-            let index = stream.index.to_string();
-            // One can end in between, and the others still have to be muted.
-            pactl(&[
-                "set-source-output-mute",
-                &index,
-                if muted { "1" } else { "0" },
-            ]);
+        let mut count = vec![0; self.gate.pages()];
+        for stream in &found.streams {
+            let muted = !stream.page.is_some_and(|page| self.gate.is_open(page));
+            if stream.muted != Some(muted) {
+                let index = stream.index.to_string();
+                // One can end in between, and the others still have to be
+                // muted.
+                pactl(&[
+                    "set-source-output-mute",
+                    &index,
+                    if muted { "1" } else { "0" },
+                ]);
+            }
+            if let Some(count) = stream.page.and_then(|page| count.get_mut(page)) {
+                *count += 1;
+            }
         }
-        found.sure.then_some(found.streams.len())
+        found.sure.then_some(count)
     }
 
     /// Lets the mute end with the process that recorded, which must have been
@@ -297,6 +330,10 @@ fn without(found: Found, ending: &mut HashSet<u64>) -> Found {
 mod tests {
     use super::*;
 
+    fn stream(index: u64, muted: Option<bool>, page: Option<usize>) -> Stream {
+        Stream { index, muted, page }
+    }
+
     #[test]
     fn finds_only_the_streams_of_its_own_processes() {
         let json = br#"[
@@ -314,39 +351,32 @@ mod tests {
             processes: &HashSet::from([20, 21]),
         };
         let found = streams_of(json, clients, &us);
-        assert!(found.sure);
         assert_eq!(
             found.streams,
             [
-                Stream {
-                    index: 7,
-                    muted: Some(false)
-                },
-                Stream {
-                    index: 8,
-                    muted: Some(true)
-                },
-                Stream {
-                    index: 11,
-                    muted: Some(false)
-                }
+                stream(7, Some(false), None),
+                stream(8, Some(true), None),
+                stream(11, Some(false), None),
             ]
         );
+        assert!(!found.sure, "none of them says which page's it is");
         for nonsense in [&b""[..], b"{}", &json[..json.len() / 2]] {
             assert_eq!(streams_of(nonsense, clients, &us), Found::default());
         }
     }
 
     #[test]
-    fn knows_a_stream_from_a_sandbox_by_its_mark() {
+    fn knows_whose_a_stream_from_a_sandbox_is_by_its_mark() {
         // Process 2 is what the page's process is called in its sandbox, and
-        // here some program of the system.
+        // here some program of the system. Process 20 is the gate.
         let json = br#"[
             {"index": 7, "client": "50", "mute": false, "properties": {"application.process.id": "2"}},
-            {"index": 8, "client": "51", "mute": false, "properties": {"application.process.id": "2"}}]"#;
+            {"index": 8, "client": "51", "mute": false, "properties": {"application.process.id": "2"}},
+            {"index": 9, "client": "52", "mute": true, "properties": {"pipewire.sec.pid": "20"}}]"#;
         let clients = br#"[
-            {"index": 50, "properties": {"pipewire.sec.pid": "9", "ferestre.chat": "ab"}},
-            {"index": 51, "properties": {"pipewire.sec.pid": "9", "ferestre.chat": "cd"}}]"#;
+            {"index": 50, "properties": {"pipewire.sec.pid": "9", "ferestre.chat": "ab-0"}},
+            {"index": 51, "properties": {"pipewire.sec.pid": "9", "ferestre.chat": "cd-0"}},
+            {"index": 52, "properties": {"pipewire.sec.pid": "20", "ferestre.chat": "ab-1"}}]"#;
         let us = Us {
             mark: Some("ab"),
             processes: &HashSet::from([20]),
@@ -354,8 +384,11 @@ mod tests {
         let found = streams_of(json, clients, &us);
         assert!(found.sure);
         assert_eq!(
-            found.streams.iter().map(|it| it.index).collect::<Vec<_>>(),
-            [7]
+            found.streams,
+            [
+                stream(7, Some(false), Some(0)),
+                stream(9, Some(true), Some(1))
+            ]
         );
     }
 
@@ -365,13 +398,12 @@ mod tests {
             mark: Some("ab"),
             processes: &HashSet::from([20]),
         };
-        let ours = r#""properties": {"ferestre.chat": "ab"}"#;
+        let ours = r#""properties": {"ferestre.chat": "ab-1"}"#;
         let streams = |json: &str, clients: &str| {
             let found = streams_of(json.as_bytes(), clients.as_bytes(), &us);
             assert!(!found.sure, "{json}");
             found.streams
         };
-        let stream = |index, muted| Stream { index, muted };
         // Whose it is.
         assert_eq!(
             streams(r#"[{"index": 7, "mute": false, "properties": {}}]"#, "[]"),
@@ -388,19 +420,24 @@ mod tests {
         );
         // Which one it is, and whether it is muted. The others still count.
         let json = format!(r#"[{{"mute": false, {ours}}}, {{"index": 8, "mute": false, {ours}}}]"#);
-        assert_eq!(streams(&json, "[]"), [stream(8, Some(false))]);
+        assert_eq!(streams(&json, "[]"), [stream(8, Some(false), Some(1))]);
         assert_eq!(
             streams(&format!(r#"[{{"index": 7, {ours}}}]"#), "[]"),
-            [stream(7, None)]
+            [stream(7, None, Some(1))]
+        );
+        // Which page's: a mark whose end the gate did not change.
+        assert_eq!(
+            streams(
+                r#"[{"index": 7, "mute": false, "properties": {"ferestre.chat": "ab-x"}}]"#,
+                "[]"
+            ),
+            [stream(7, Some(false), None)]
         );
     }
 
     #[test]
     fn leaves_the_streams_of_an_ended_process_alone() {
-        let stream = |index| Stream {
-            index,
-            muted: Some(true),
-        };
+        let stream = |index| stream(index, Some(true), Some(0));
         let mut ending = HashSet::from([7, 8]);
         let found = |streams, sure| Found { streams, sure };
         // An answer that cannot be read does not say that one is gone.
