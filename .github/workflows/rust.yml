@@ -57,6 +57,8 @@ on:
       - 'tests/gui_smoke.py'
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
+      - 'tests/gui_in_game_bar.py'
+      - 'tests/fake_shortcuts_portal.py'
       - 'tests/gui_client_deps.py'
       - 'tests/gui_updater.py'
       - 'tests/gui_transfers.py'
@@ -110,6 +112,7 @@ on:
       - 'tests/test_launch_gdk.py'
       - 'tests/test_run_already_running.py'
       - 'tests/test_bar_launch.py'
+      - 'tests/test_bar_trigger.py'
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
       - 'tests/test_build_appimage.py'
@@ -136,6 +139,8 @@ on:
       - 'tests/gui_smoke.py'
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
+      - 'tests/gui_in_game_bar.py'
+      - 'tests/fake_shortcuts_portal.py'
       - 'tests/gui_client_deps.py'
       - 'tests/gui_updater.py'
       - 'tests/gui_transfers.py'
@@ -189,6 +194,7 @@ on:
       - 'tests/test_launch_gdk.py'
       - 'tests/test_run_already_running.py'
       - 'tests/test_bar_launch.py'
+      - 'tests/test_bar_trigger.py'
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
       - 'tests/test_build_appimage.py'
@@ -279,7 +285,7 @@ jobs:
         if: runner.environment != 'self-hosted'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev minisign shellcheck python3-yaml
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev minisign shellcheck python3-yaml python3-gi dbus xvfb xdotool
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
@@ -349,6 +355,8 @@ jobs:
           python3 tests/test_launch_gdk.py
           python3 tests/test_run_already_running.py
           python3 tests/test_bar_launch.py
+          cargo build --locked -p ferestre-trigger --example bar_stand_in
+          python3 tests/test_bar_trigger.py
           python3 tests/test_keep_awake_watch.py
           python3 tests/test_install_xodus_proton.py
 

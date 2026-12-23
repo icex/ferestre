@@ -4,11 +4,13 @@
 //! `nvngx_dlssnr.dll` may come from besides [`DLL_URL_ENV`] (this repository
 //! never holds such a URL), and `[dlssnr] menu-key`, the key that opens
 //! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled` turns
-//! the in-game bar on; it is off until then.
+//! the in-game bar on; it is off until then. `[in-game-bar] shortcut` and
+//! `button` say what opens it.
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
 
+use crate::bar::trigger::{Button, Shortcut};
 use crate::paths::Paths;
 use anyhow::{anyhow, bail, Result};
 use std::path::{Path, PathBuf};
@@ -22,6 +24,8 @@ const DLL_URL: &str = "dll-url";
 const MENU_KEY: &str = "menu-key";
 const BAR: &str = "in-game-bar";
 const ENABLED: &str = "enabled";
+const SHORTCUT: &str = "shortcut";
+const BUTTON: &str = "button";
 /// NR Control's key when none is set. Upstream's End is missing from many
 /// compact keyboards (a Mac's, an iPad's); `menu-key = "End"` keeps it.
 pub const DEFAULT_MENU_KEY: &str = "Ctrl+Y";
@@ -126,6 +130,52 @@ pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
 /// the default, so it removes the key.
 pub fn set_in_game_bar(config_dir: &Path, on: bool) -> Result<()> {
     set(config_dir, BAR, ENABLED, on.then_some(true))
+}
+
+/// One key of `[in-game-bar]` that is text, read by `parse`.
+fn bar_text<T>(
+    config_dir: &Path,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>> {
+    let table = read(config_dir)?;
+    let Some(value) = table.get(BAR).and_then(|t| t.get(name)) else {
+        return Ok(None);
+    };
+    match value.as_str().and_then(parse) {
+        Some(value) => Ok(Some(value)),
+        None => bail!(
+            "{}: [{BAR}] {name} is not one Ferestre knows",
+            file(config_dir).display()
+        ),
+    }
+}
+
+/// `[in-game-bar] shortcut`: the keys that open the bar. On X11 they are the
+/// shortcut; elsewhere they are what the desktop is asked for.
+pub fn in_game_bar_shortcut(config_dir: &Path) -> Result<Shortcut> {
+    Ok(bar_text(config_dir, SHORTCUT, Shortcut::parse)?.unwrap_or_else(default_shortcut))
+}
+
+fn default_shortcut() -> Shortcut {
+    Shortcut::parse(Shortcut::DEFAULT).expect("the default is a shortcut")
+}
+
+/// Set `[in-game-bar] shortcut`. The default removes the key.
+pub fn set_in_game_bar_shortcut(config_dir: &Path, shortcut: &Shortcut) -> Result<()> {
+    let own = (*shortcut != default_shortcut()).then(|| shortcut.to_string());
+    set(config_dir, BAR, SHORTCUT, own)
+}
+
+/// `[in-game-bar] button`: what opens the bar on a controller.
+pub fn in_game_bar_button(config_dir: &Path) -> Result<Button> {
+    Ok(bar_text(config_dir, BUTTON, Button::from_name)?.unwrap_or_default())
+}
+
+/// Set `[in-game-bar] button`. The default removes the key.
+pub fn set_in_game_bar_button(config_dir: &Path, button: Button) -> Result<()> {
+    let own = (button != Button::default()).then(|| button.name());
+    set(config_dir, BAR, BUTTON, own)
 }
 
 /// Set or, with `None`, remove `[dlssnr] menu-key` (back to
@@ -267,6 +317,40 @@ mod tests {
         set_dlssnr_menu_key(c, None).unwrap();
         assert_eq!(dlssnr_menu_key(c).unwrap(), "Ctrl+Y");
         assert!(file_dlssnr_dll_url(c).unwrap().is_some());
+    }
+
+    #[test]
+    fn what_opens_the_bar_is_kept_beside_the_switch() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert_eq!(in_game_bar_button(c).unwrap(), Button::Xbox);
+        assert_eq!(
+            in_game_bar_shortcut(c).unwrap().to_string(),
+            Shortcut::DEFAULT
+        );
+        set_in_game_bar(c, true).unwrap();
+        set_in_game_bar_button(c, Button::ViewMenu).unwrap();
+        set_in_game_bar_shortcut(c, &Shortcut::parse("ctrl+f9").unwrap()).unwrap();
+        assert!(in_game_bar(c).unwrap());
+        assert_eq!(in_game_bar_button(c).unwrap(), Button::ViewMenu);
+        assert_eq!(in_game_bar_shortcut(c).unwrap().to_string(), "Ctrl+F9");
+        set_in_game_bar_button(c, Button::Xbox).unwrap();
+        set_in_game_bar_shortcut(c, &default_shortcut()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(c.join(FILE)).unwrap(),
+            "[in-game-bar]\nenabled = true\n"
+        );
+        std::fs::write(
+            c.join(FILE),
+            "[in-game-bar]\nbutton = 3\nshortcut = \"G\"\n",
+        )
+        .unwrap();
+        for error in [
+            in_game_bar_button(c).unwrap_err(),
+            in_game_bar_shortcut(c).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("[in-game-bar]"), "{error}");
+        }
     }
 
     #[test]

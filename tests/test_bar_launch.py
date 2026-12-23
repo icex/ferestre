@@ -16,11 +16,18 @@ throwaway HOME and runtime folder under /var/tmp, no display or session bus is
 used, and the test ends only processes it started.
 
     FERESTRE_BINARY=target/debug/ferestre python3 tests/test_bar_launch.py
+
+The real overlay is never started: FERESTRE_OVERLAY names a stand-in, or
+nothing at all. No service manager is reached either, except in `Service`,
+which starts a systemd of its own and runs only with FERESTRE_TEST_SYSTEMD=1:
+it needs a container with a writable cgroup tree (docs/TESTING.md).
 """
 
+import ctypes
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import stat
@@ -166,6 +173,7 @@ class BarLaunch(unittest.TestCase):
             XODUS_PROTON_DIR=str(runtime), XODUS_GAMES_DIR=str(self.games),
             XODUS_STEAM_DIR=str(home / "steam"), FERESTRE_TITLES=str(home / "titles"),
             XODUS_REPO_DIR=str(REPO), DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/no-bus",
+            FERESTRE_OVERLAY=str(home / "no-overlay"),
             # No screen, power or graphics questions to the machine.
             FERESTRE_NO_KEEP_AWAKE="1", FERESTRE_PERFORMANCE_READY="1", PROTON_USE_WINED3D="0")
 
@@ -173,15 +181,15 @@ class BarLaunch(unittest.TestCase):
         path.write_text(text)
         path.chmod(0o755)
 
-    def recipe(self, launch=""):
-        (self.home / "titles/bar.toml").write_text(f'''schema = 1
+    def recipe(self, launch="", product=PRODUCT, slug="local-bar-fixture", game_dir=None):
+        (self.home / f"titles/{slug}.toml").write_text(f'''schema = 1
 [title]
-product-id = "{PRODUCT}"
+product-id = "{product}"
 name = "{NAME}"
-slug = "local-bar-fixture"
+slug = "{slug}"
 kind = "local"
 [install]
-dir = "{self.game_dir}"
+dir = "{game_dir or self.game_dir}"
 [launch]
 executable = "FakeGame.exe"
 {launch}
@@ -200,12 +208,12 @@ summary = "Private fixture"
         self.addCleanup(overlay.close)
         return overlay
 
-    def launch(self, *args, **env):
+    def launch(self, *args, product=PRODUCT, program=BINARY, **env):
         for old in ("seen", "wine-calls", "wineserver-calls", "closes"):
             (self.games / old).unlink(missing_ok=True)
         log = open(self.home / "stderr", "w+")
         self.addCleanup(log.close)
-        run = subprocess.Popen([BINARY, "run", PRODUCT, *args], env={**self.env, **env},
+        run = subprocess.Popen([program, "run", product, *args], env={**self.env, **env},
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
 
         def end():
@@ -459,6 +467,380 @@ summary = "Private fixture"
         prefix = self.games / "local-bar-fixture-proton/pfx"
         self.assertEqual(self.calls("wine-calls"), f"{prefix}/ taskkill /IM FakeGame.exe\n")
         self.assertTrue(self.running(game), "the game was ended")
+
+    def overlay_program(self, then):
+        """A stand-in overlay that writes down how it was started."""
+        out = self.home / "started"
+        path = self.home / "overlay-program"
+        self.script(path, f'''#!/usr/bin/env python3
+import json, os, sys
+fds = sorted(os.listdir("/proc/self/fd"))
+with open({str(out)!r}, "a") as f:
+    print(json.dumps([sys.argv[1:], dict(os.environ), os.getcwd(), os.getpgid(0) == os.getpid(),
+                      fds]), file=f)
+{then}
+''')
+        self.env["FERESTRE_OVERLAY"] = str(path)
+        return lambda: [json.loads(line) for line in out.read_text().splitlines()] \
+            if out.exists() else []
+
+    def until(self, check, seconds=15):
+        deadline = time.monotonic() + seconds
+        while not check():
+            self.assertLess(time.monotonic(), deadline, self.errors())
+            time.sleep(0.05)
+
+    def test_the_overlay_is_started_with_only_what_it_needs(self):
+        starts = self.overlay_program("sys.exit(1)")
+        run = self.launch(SWAYSOCK="/run/sway.sock", LD_PRELOAD="", STEAM_COMPAT_APP_ID="1",
+                          XDG_CURRENT_DESKTOP="sway", MY_SECRET="private")
+        game = self.seen(run)["pid"]
+        self.until(lambda: "this desktop cannot show it" in self.errors())
+        [[args, env, cwd, own_group, fds]] = starts()
+        self.assertEqual((args, cwd, own_group), ([], "/", True))
+        self.assertEqual(env["SWAYSOCK"], "/run/sway.sock")
+        self.assertEqual(env["XDG_CURRENT_DESKTOP"], "sway")
+        self.assertEqual(env["XDG_RUNTIME_DIR"], str(self.run_dir))
+        for name in ("MY_SECRET", "LD_PRELOAD", "STEAM_COMPAT_APP_ID", "FERESTRE_BAR_DIR",
+                     "FERESTRE_OVERLAY", "WINEPREFIX", "XGR_XUID"):
+            self.assertNotIn(name, env)
+        # The fourth is the listing's own.
+        self.assertEqual(fds, ["0", "1", "2", "3"], "the overlay inherited descriptors")
+        # It said that it cannot be shown here: not tried again.
+        time.sleep(2)
+        self.assertEqual(len(starts()), 1)
+        self.assertTrue(self.running(game))
+
+    def test_an_overlay_that_crashes_does_not_take_the_game_along(self):
+        starts = self.overlay_program("os.abort()")
+        run = self.launch()
+        game = self.seen(run)["pid"]
+        self.until(lambda: "it stopped 3 times" in self.errors())
+        time.sleep(1)
+        self.assertEqual(len(starts()), 3)
+        self.assertTrue(self.running(game))
+        self.end_game()
+        run.wait(25)
+        self.assertEqual(run.returncode, 0, self.errors())
+
+    def test_an_appimage_gives_the_overlay_a_mount_of_its_own(self):
+        starts = self.overlay_program("sys.exit(1)")
+        overlay = Path(self.env.pop("FERESTRE_OVERLAY"))
+        # Two mounts of one image, with the shipped AppRun: the launch's, and
+        # the one the image makes when it is run again.
+        for name in ("first", "second"):
+            mount = self.home / name
+            (mount / "usr/lib/ferestre/client").mkdir(parents=True)
+            (mount / "usr/lib/ferestre/scripts").symlink_to(REPO / "scripts")
+            (mount / "usr/bin").mkdir()
+            shutil.copy2(BINARY, mount / "usr/bin/ferestre")
+            shutil.copy2(overlay, mount / "usr/bin/ferestre-overlay")
+            shutil.copy2(REPO / "packaging/appimage/AppRun", mount / "AppRun")
+            (mount / "AppRun").chmod(0o755)
+            self.script(mount / "usr/lib/ferestre/client/xodus-cli", "#!/bin/sh\nexit 1\n")
+            (mount / "usr/lib/ferestre/VERSION").write_text(f"v-{name}\n")
+        first, second = self.home / "first", self.home / "second"
+        image = self.home / "Ferestre.AppImage"
+        self.script(image, f'''#!/bin/sh
+echo "$*" > {self.home}/image-args
+export APPDIR={second} APPIMAGE={image}
+exec {second}/AppRun "$@"
+''')
+        run = self.launch(program=first / "AppRun", APPDIR=str(first), APPIMAGE=str(image),
+                          XDG_DATA_DIRS=f"{first}/usr/share:/usr/share")
+        self.seen(run)
+        self.until(starts)
+        self.assertEqual((self.home / "image-args").read_text(), "bar overlay\n")
+        [args, env, *_] = starts()[0]
+        self.assertEqual(args, [])
+        self.assertNotIn(str(first), json.dumps(env), "the launch's mount goes with the launch")
+        self.assertEqual(env["XODUS_CLI_DIR"], f"{second}/usr/lib/ferestre/client")
+        self.assertEqual(env["PATH"], f"{second}/usr/bin:{self.env['PATH']}")
+        self.assertEqual(env["XDG_DATA_DIRS"], "/usr/share")
+        self.assertEqual(env["FERESTRE_PACKAGE_VERSION"], "v-second")
+        self.assertEqual(env["APPDIR"], str(second))
+
+    def as_steams_reaper(self):
+        """Take in what a launch leaves behind, as Steam does. The shortcut
+        shows as running until there is nothing left."""
+        def subreaper(on):
+            self.assertEqual(ctypes.CDLL(None).prctl(36, on, 0, 0, 0), 0)
+        subreaper(1)
+        self.addCleanup(subreaper, 0)
+
+    def left_behind(self):
+        """This process's running children, but for `ours`."""
+        found = []
+        for pid in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split():
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                if state != "Z" and int(pid) not in self.ours:
+                    found.append(Path(f"/proc/{pid}/cmdline").read_bytes())
+            except FileNotFoundError:
+                pass
+        return found
+
+    ours = ()
+
+    def test_no_overlay_is_left_for_steam_to_wait_for(self):
+        """Without a service manager the overlay goes with the launch that
+        started it, and another launch starts the next one."""
+        self.as_steams_reaper()
+        starts = self.overlay_program("import time; time.sleep(60)")
+        run = self.launch()
+        self.until(starts)
+        first = self.seen(run)["pid"]
+        other_dir = self.home / "other"
+        other_dir.mkdir()
+        (other_dir / "FakeGame.exe").write_bytes(b"on disk")
+        self.recipe(product="LOCAL-OTHER-FIXTURE", slug="local-other-fixture", game_dir=other_dir)
+        # The first overlay never answers, so the second launch has one too.
+        other = self.launch(product="LOCAL-OTHER-FIXTURE")
+        self.seen(other)
+        self.until(lambda: len(starts()) == 2)
+        os.kill(first, signal.SIGTERM)
+        self.assertEqual(run.wait(25), 0, self.errors())
+        self.ours = (other.pid,)
+        self.assertEqual(self.left_behind(), [])
+        self.end_game()
+        self.assertEqual(other.wait(25), 0, self.errors())
+        self.assertEqual(self.left_behind(), [])
+
+    def test_a_killed_launch_leaves_no_overlay_either(self):
+        self.as_steams_reaper()
+        starts = self.overlay_program("import time; time.sleep(60)")
+        run = self.launch()
+        self.seen(run)
+        self.until(starts)
+        run.kill()
+        run.wait()
+        overlay = lambda: [c for c in self.left_behind() if b"overlay-program" in c]  # noqa: E731
+        self.until(lambda: not overlay(), 5)
+
+    def test_bar_overlay_becomes_the_overlay(self):
+        starts = self.overlay_program("sys.exit(7)")
+        done = subprocess.run([BINARY, "bar", "overlay"], env=self.env, timeout=20)
+        self.assertEqual(done.returncode, 7)
+        self.assertEqual(starts()[0][0], [], "the overlay takes no arguments")
+
+    def test_another_launch_starts_the_overlay_when_the_first_ones_goes(self):
+        starts = self.overlay_program("import time; time.sleep(60)")
+        overlay = self.overlay()
+        run = self.launch()
+        overlay.accept()
+        overlay.send(type="registered", version=1)
+        self.seen(run)
+        time.sleep(1.5)
+        self.assertEqual(starts(), [], "there is one")
+        # As when the launch that has it as a child ends.
+        overlay.close()
+        self.until(starts)
+
+    def test_an_overlay_that_is_there_is_used(self):
+        starts = self.overlay_program("sys.exit(1)")
+        overlay = self.overlay()
+        run = self.launch()
+        overlay.accept()
+        overlay.send(type="registered", version=1)
+        self.seen(run)
+        time.sleep(2)
+        self.assertEqual(starts(), [])
+
+    def test_a_setup_step_that_may_run_wine_has_the_folder_too(self):
+        # The shipped scripts, but for the step's own.
+        repo = self.home / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        for entry in REPO.iterdir():
+            if entry.name != "scripts":
+                (repo / entry.name).symlink_to(entry)
+        for entry in (REPO / "scripts").iterdir():
+            if entry.name != "fix-xcurl.sh":
+                (repo / "scripts" / entry.name).symlink_to(entry)
+        step = self.home / "step"
+        self.script(repo / "scripts/fix-xcurl.sh",
+                    f'#!/bin/sh\necho "$FERESTRE_BAR_DIR" > {step}\n')
+        self.recipe('[[setup]]\naction = "substitute-xcurl"\nwhen = "every-launch"')
+        overlay = self.overlay()
+        run = self.launch(XODUS_REPO_DIR=str(repo), FERESTRE_BAR_DIR="/run/another/launch")
+        folder = self.root / overlay.accept()["launch"]["id"]
+        self.assertEqual(self.seen(run)["env"]["FERESTRE_BAR_DIR"], str(folder))
+        self.assertEqual(step.read_text(), f"{folder}\n")
+
+    def left_over(self, seconds):
+        """A wineserver an earlier launch left: something holding its lock."""
+        prefix = self.games / "local-bar-fixture-proton/pfx"
+        prefix.mkdir(parents=True)
+        at = prefix.stat()
+        base = Path(f"/tmp/.wine-{os.getuid()}")
+        if not base.exists():
+            base.mkdir(mode=0o700)
+            self.addCleanup(lambda: list(base.iterdir()) or base.rmdir())
+        server = base / f"server-{at.st_dev:x}-{at.st_ino:x}"
+        server.mkdir()
+        self.addCleanup(server.rmdir)
+        lock = server / "lock"
+        self.addCleanup(lock.unlink)
+        lock.touch()
+        # A record lock belongs to its process, so another one takes it.
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'w'); "
+             "fcntl.lockf(f, fcntl.LOCK_EX); print(flush=True); time.sleep(float(sys.argv[2]))",
+             str(lock), str(seconds)], stdout=subprocess.PIPE)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        holder.stdout.readline()
+        return holder
+
+    def test_wine_left_from_an_earlier_launch_is_waited_for(self):
+        overlay = self.overlay()
+        self.left_over(1.5)
+        run = self.launch()
+        self.assertEqual(overlay.accept()["launch"]["capabilities"], ["input.bar-suppress"])
+        self.seen(run)
+
+    def test_wine_that_stays_is_left_alone_and_controllers_are_not_promised(self):
+        overlay = self.overlay()
+        holder = self.left_over(60)
+        run = self.launch()
+        self.assertEqual(overlay.accept()["launch"]["capabilities"], [])
+        self.seen(run)
+        self.assertIn("Wine from an earlier launch still runs", self.errors())
+        self.assertIsNone(holder.poll(), "the earlier session was ended")
+        self.assertNotIn("-k", self.calls("wineserver-calls"))
+
+    def layer(self):
+        layer = self.home / "bar-layer"
+        (layer / "share/vulkan/implicit_layer.d").mkdir(parents=True)
+        self.env["FERESTRE_BAR_LAYER"] = str(layer)
+        return layer
+
+    def test_the_frame_counter_is_added_to_the_players_own_layers(self):
+        layer = self.layer()
+        run = self.launch(XDG_DATA_DIRS="/my/share", VK_IMPLICIT_LAYER_PATH="/my/layers")
+        env = self.seen(run)["env"]
+        self.assertEqual(env["FERESTRE_BAR_FRAMES"], "1")
+        self.assertEqual(env["XDG_DATA_DIRS"], f"/my/share:{layer}/share")
+        self.assertEqual(env["VK_IMPLICIT_LAYER_PATH"],
+                         f"/my/layers:{layer}/share/vulkan/implicit_layer.d")
+
+    def test_a_game_with_anti_cheat_never_gets_the_frame_counter(self):
+        layer = self.layer()
+        (self.game_dir / "EasyAntiCheat").mkdir()
+        (self.game_dir / "EasyAntiCheat/Settings.json").write_text("{}")
+        run = self.launch(FERESTRE_BAR_FRAMES="1")
+        env = self.seen(run)["env"]
+        self.assertNotIn("FERESTRE_BAR_FRAMES", env)
+        self.assertNotIn(str(layer), json.dumps(env.get("XDG_DATA_DIRS", "")))
+        self.assertIn("FERESTRE_BAR_DIR", env, "the bar itself stays")
+
+    def test_the_frame_counter_is_off_with_the_bar(self):
+        self.layer()
+        self.turn(False)
+        run = self.launch(FERESTRE_BAR_FRAMES="1")
+        self.assertNotIn("FERESTRE_BAR_FRAMES", self.seen(run)["env"])
+
+
+@unittest.skipUnless(os.environ.get("FERESTRE_TEST_SYSTEMD") == "1", "needs a container")
+class Service(BarLaunch):
+    """The overlay as a service of the login's systemd: here one started by
+    this test, with no unit of the machine's own."""
+
+    def setUp(self):
+        super().setUp()
+        units = self.home / "units"
+        units.mkdir()
+        for name in ("basic", "shutdown", "exit"):
+            (units / f"{name}.target").write_text("[Unit]\nDescription=Test\n")
+        # systemd-run --wait goes through the session bus, which systemd joins
+        # only as a service of its own.
+        (units / "dbus.socket").write_text("[Socket]\nListenStream=%t/bus\n")
+        (units / "dbus.service").write_text(
+            "[Unit]\nRequires=dbus.socket\n[Service]\nType=notify\nExecStart=/usr/bin/dbus-daemon "
+            "--session --address=systemd: --nofork --nopidfile --systemd-activation\n")
+        (units / "default.target").write_text("[Unit]\nWants=dbus.socket dbus.service\n")
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.run_dir}/bus"
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "MANAGER_SECRET": "private",
+               "XDG_RUNTIME_DIR": str(self.run_dir), "SYSTEMD_UNIT_PATH": str(units),
+               "SWAYSOCK": "/run/old-session"}
+        log = open(self.home / "systemd.log", "w")
+        self.addCleanup(log.close)
+        manager = subprocess.Popen(["/usr/lib/systemd/systemd", "--user"], env=env, stdout=log,
+                                   stderr=log)
+        self.ours = (manager.pid,)
+
+        def stop():
+            # Exit at once; SIGTERM would want systemd's own exit.target.
+            manager.send_signal(signal.SIGRTMIN + 24)
+            try:
+                manager.wait(15)
+            except subprocess.TimeoutExpired:
+                manager.kill()
+                manager.wait()
+        self.addCleanup(stop)
+        joined = ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.systemd1",
+                  "/org/freedesktop/systemd1", "org.freedesktop.DBus.Peer.Ping"]
+        deadline = time.monotonic() + 15
+        while subprocess.run(joined, env=self.env, capture_output=True, timeout=20).returncode:
+            text = (self.home / "systemd.log").read_text()
+            self.assertIsNone(manager.poll(), text)
+            self.assertLess(time.monotonic(), deadline, text)
+            time.sleep(0.05)
+        self.as_steams_reaper()
+
+    def units(self):
+        done = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain",
+                               "--no-legend", "*ferestre*.service"], env=self.env, text=True,
+                              capture_output=True, timeout=10)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout
+
+    def test_the_overlay_outlives_the_launch_and_is_not_its_child(self):
+        out = self.home / "pid"
+        starts = self.overlay_program(
+            f"open({str(out)!r}, 'w').write(str(os.getpid()))\nimport time; time.sleep(60)")
+        run = self.launch(MY_SECRET="private", XDG_CURRENT_DESKTOP="KDE",
+                          https_proxy="http://me:pass%word$HOME@proxy")
+        self.seen(run)
+        self.until(lambda: out.exists() and out.read_text())
+        [[args, env, cwd, _, _]] = starts()
+        self.assertEqual((args, cwd), ([], "/"))
+        self.assertEqual(env["XDG_CURRENT_DESKTOP"], "KDE")
+        self.assertEqual(env["https_proxy"], "http://me:pass%word$HOME@proxy")
+        for name in ("MY_SECRET", "MANAGER_SECRET", "SWAYSOCK", "FERESTRE_BAR_DIR",
+                     "INVOCATION_ID"):
+            self.assertNotIn(name, env)
+        self.assertIn("app-io.github.icex.ferestre@", self.units())
+        self.end_game()
+        self.assertEqual(run.wait(25), 0, self.errors())
+        self.assertEqual(self.left_behind(), [])
+        overlay = Path("/proc", out.read_text(), "cmdline")
+        time.sleep(1)
+        self.assertIn(b"overlay-program", overlay.read_bytes(), "it went with the launch")
+
+    def test_how_it_ended_is_known_through_the_manager(self):
+        for then, said, count in (("print('no display', flush=True); sys.exit(1)",
+                                   "this desktop cannot show it", 1),
+                                  ("os.abort()", "it stopped 3 times", 3),
+                                  ("os.kill(os.getpid(), 9)", "it stopped 3 times", 3)):
+            with self.subTest(then=then):
+                (self.home / "started").unlink(missing_ok=True)
+                starts = self.overlay_program(then)
+                run = self.launch()
+                self.seen(run)
+                self.until(lambda: said in self.errors(), 25)
+                self.assertEqual(len(starts()), count)
+                self.assertEqual(self.units(), "", "a failed service stays listed")
+                self.end_game()
+                run.wait(25)
+        self.assertIn("no display", (self.home / "state/ferestre/overlay.log").read_text())
+
+
+def load_tests(loader, tests, _pattern):
+    """`Service` has only its own tests, and not those it inherits."""
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(BarLaunch))
+    suite.addTests(Service(name) for name in vars(Service) if name.startswith("test_"))
+    return suite
 
 
 if __name__ == "__main__":

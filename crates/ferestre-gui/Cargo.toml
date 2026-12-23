@@ -17,6 +17,8 @@ path = "src/main.rs"
 # It never links Xodus: that stays a child process, for the licence and because
 # the decrypted executable has to remain a child of whoever opened it.
 ferestre-core = { path = "../ferestre-core" }
+# Agreeing on the in-game bar's shortcut with the desktop.
+ferestre-trigger = { path = "../ferestre-trigger" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

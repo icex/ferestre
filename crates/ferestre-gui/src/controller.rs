@@ -1,26 +1,10 @@
-//! Read mapped SDL controllers without grabbing devices or injecting global input.
-//! SDL is optional and loaded at runtime, as it already is for Wine controllers.
+//! Move through the window with a controller, without grabbing devices or
+//! injecting global input. The pads are read by `ferestre_core::bar::pads`, and
+//! `ferestre_core::bar::trigger` says when the Xbox button is this window's.
 use super::*;
-use std::{
-    ffi::{c_char, c_int, c_void},
-    time::{Duration, Instant},
-};
-
-type Handle = *mut c_void;
-type Init = unsafe extern "C" fn(u32) -> c_int;
-type Quit = unsafe extern "C" fn(u32);
-type Count = unsafe extern "C" fn() -> c_int;
-type IsController = unsafe extern "C" fn(c_int) -> c_int;
-type Open = unsafe extern "C" fn(c_int) -> Handle;
-type Close = unsafe extern "C" fn(Handle);
-type Update = unsafe extern "C" fn();
-type Poll = unsafe extern "C" fn(*mut c_void) -> c_int;
-type Attached = unsafe extern "C" fn(Handle) -> c_int;
-type Button = unsafe extern "C" fn(Handle, c_int) -> u8;
-type Axis = unsafe extern "C" fn(Handle, c_int) -> i16;
-type Kind = unsafe extern "C" fn(Handle) -> c_int;
-type Hint = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
-const GAMECONTROLLER: u32 = 0x00002000;
+use ferestre_core::bar::pads::{Input, Pads, Sample};
+use ferestre_core::bar::trigger::{Owner, XboxButton};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) enum Family {
@@ -735,200 +719,31 @@ pub(super) fn show_help(ui: &Ui) {
     } else {
         "PS"
     };
-    let text = format!("{home}: bring Ferestre to the front while a game is running.\n\nD-pad or left stick: move between games.\n\n{a}: select or launch the highlighted game.\n{b}: go back or close a menu.\n{y}: search.\n{view}: open or close navigation.\n{menu}: options for the highlighted game.\n{shoulders}: change tabs, or sections where there are none.\nTriggers: a page up or down a list.\n\nIn navigation, ↑/↓ chooses a section; → or {a} opens its games. ← from the first game returns to navigation.\n\nFullscreen is available in the window header (keyboard F11).");
+    let text = format!("{home}: bring Ferestre to the front while a game is running, or open the in-game bar if the game has it.\n\nD-pad or left stick: move between games.\n\n{a}: select or launch the highlighted game.\n{b}: go back or close a menu.\n{y}: search.\n{view}: open or close navigation.\n{menu}: options for the highlighted game.\n{shoulders}: change tabs, or sections where there are none.\nTriggers: a page up or down a list.\n\nIn navigation, ↑/↓ chooses a section; → or {a} opens its games. ← from the first game returns to navigation.\n\nFullscreen is available in the window header (keyboard F11).");
     let dialog = adw::AlertDialog::new(Some("Controller controls"), Some(&text));
     dialog.add_response("close", "Close");
     dialog.set_close_response("close");
     dialog.present(Some(&ui.window));
 }
 
-struct Pad {
-    library: Handle,
-    pads: Vec<(i32, Handle)>,
-    instance: IsController,
-    pump: Update,
-    poll: Poll,
-    quit: Quit,
-    count: Count,
-    is_controller: IsController,
-    open: Open,
-    close: Close,
-    update: Update,
-    attached: Attached,
-    button: Button,
-    axis: Axis,
-    kind: Option<Kind>,
-}
-impl Pad {
-    fn load() -> Option<Self> {
-        // The soname is fixed; no arbitrary plugin/library path is accepted.
-        unsafe {
-            let library = libc::dlopen(
-                c"libSDL2-2.0.so.0".as_ptr(),
-                libc::RTLD_NOW | libc::RTLD_LOCAL,
-            );
-            if library.is_null() {
-                return None;
-            }
-            let loaded = (|| {
-                let init: Init = symbol(library, c"SDL_InitSubSystem")?;
-                let quit: Quit = symbol(library, c"SDL_QuitSubSystem")?;
-                let count = symbol(library, c"SDL_NumJoysticks")?;
-                let is_controller = symbol(library, c"SDL_IsGameController")?;
-                let open = symbol(library, c"SDL_GameControllerOpen")?;
-                let close = symbol(library, c"SDL_GameControllerClose")?;
-                let update = symbol(library, c"SDL_GameControllerUpdate")?;
-                let instance = symbol(library, c"SDL_JoystickGetDeviceInstanceID")?;
-                let pump = symbol(library, c"SDL_PumpEvents")?;
-                let poll = symbol(library, c"SDL_PollEvent")?;
-                let attached = symbol(library, c"SDL_GameControllerGetAttached")?;
-                let button = symbol(library, c"SDL_GameControllerGetButton")?;
-                let axis = symbol(library, c"SDL_GameControllerGetAxis")?;
-                let hint: Hint = symbol(library, c"SDL_SetHint")?;
-                // GTK owns our window. SDL has no window of its own with
-                // which to identify focus; dispatch below checks GTK focus.
-                hint(c"SDL_NO_SIGNAL_HANDLERS".as_ptr(), c"1".as_ptr());
-                hint(
-                    c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS".as_ptr(),
-                    c"1".as_ptr(),
-                );
-                if init(GAMECONTROLLER) != 0 {
-                    return None;
-                }
-                Some(Self {
-                    library,
-                    pads: Vec::new(),
-                    instance,
-                    pump,
-                    poll,
-                    quit,
-                    count,
-                    is_controller,
-                    open,
-                    close,
-                    update,
-                    attached,
-                    button,
-                    axis,
-                    kind: symbol(library, c"SDL_GameControllerGetType"),
-                })
-            })();
-            if loaded.is_none() {
-                libc::dlclose(library);
-            }
-            loaded
-        }
-    }
-    fn sample(&mut self) -> Vec<Sample> {
-        // GTK owns the main loop. SDL still needs its own event pump for
-        // hotplug discovery; updating button state alone does not discover pads.
-        unsafe {
-            (self.pump)();
-            // SDL2's event union is 56 bytes on our 64-bit target. Extra room
-            // and u64 alignment also cover the compatibility library's ABI.
-            let mut event = [0u64; 8];
-            for _ in 0..256 {
-                if (self.poll)(event.as_mut_ptr().cast()) == 0 {
-                    break;
-                }
-            }
-            (self.update)();
-            self.pads.retain(|(_, handle)| {
-                if (self.attached)(*handle) != 0 {
-                    true
-                } else {
-                    (self.close)(*handle);
-                    false
-                }
-            });
-            for index in 0..(self.count)().clamp(0, 64) {
-                let id = (self.instance)(index);
-                if id < 0
-                    || self.pads.iter().any(|(present, _)| *present == id)
-                    || (self.is_controller)(index) == 0
-                {
-                    continue;
-                }
-                let handle = (self.open)(index);
-                if !handle.is_null() {
-                    self.pads.push((id, handle));
-                }
-            }
-            self.pads
-                .iter()
-                .map(|(id, handle)| {
-                    let mut buttons = 0u16;
-                    for button in [0, 1, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14] {
-                        if (self.button)(*handle, button) != 0 {
-                            buttons |= 1 << button;
-                        }
-                    }
-                    Sample {
-                        id: *id,
-                        family: Family::from_sdl_type(
-                            self.kind.map(|kind| kind(*handle)).unwrap_or(0),
-                        ),
-                        input: Input {
-                            buttons,
-                            x: (self.axis)(*handle, 0),
-                            y: (self.axis)(*handle, 1),
-                            left: (self.axis)(*handle, 4),
-                            right: (self.axis)(*handle, 5),
-                        },
-                    }
-                })
-                .collect()
-        }
-    }
-}
-impl Drop for Pad {
-    fn drop(&mut self) {
-        unsafe {
-            for (_, handle) in self.pads.drain(..) {
-                (self.close)(handle);
-            }
-            (self.quit)(GAMECONTROLLER);
-            libc::dlclose(self.library);
-        }
-    }
-}
-
-unsafe fn symbol<T: Copy>(library: Handle, name: &std::ffi::CStr) -> Option<T> {
-    let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
-    if pointer.is_null() || std::mem::size_of::<T>() != std::mem::size_of::<Handle>() {
-        return None;
-    }
-    // All callers specify a function pointer matching the named SDL declaration.
-    Some(unsafe { std::mem::transmute_copy(&pointer) })
-}
-#[derive(Clone, Copy)]
-struct Sample {
-    id: i32,
-    family: Family,
-    input: Input,
-}
-
 #[derive(Default)]
-struct Controllers(BTreeMap<i32, (HomeButton, Mapper)>);
+struct Controllers(BTreeMap<i32, Mapper>);
 impl Controllers {
-    fn sample(&mut self, samples: &[Sample]) -> Option<Family> {
+    /// Keep to the pads there are. What a new one has held counts from its
+    /// next press.
+    fn sample(&mut self, samples: &[Sample]) {
         self.0.retain(|id, _| samples.iter().any(|s| s.id == *id));
-        let mut home = None;
         for sample in samples {
-            let (button, _) = self.0.entry(sample.id).or_insert_with(|| {
+            self.0.entry(sample.id).or_insert_with(|| {
                 let mut mapper = Mapper::default();
                 mapper.suppress(sample.input);
-                (HomeButton::default(), mapper)
+                mapper
             });
-            if button.pressed(true, sample.input) {
-                home = Some(sample.family);
-            }
         }
-        home
     }
     fn suppress(&mut self, samples: &[Sample]) {
         for sample in samples {
-            if let Some((_, mapper)) = self.0.get_mut(&sample.id) {
+            if let Some(mapper) = self.0.get_mut(&sample.id) {
                 mapper.suppress(sample.input);
             }
         }
@@ -940,24 +755,14 @@ impl Controllers {
                 self.0
                     .get_mut(&sample.id)
                     .unwrap()
-                    .1
                     .actions(sample.input, now)
                     .into_iter()
-                    .map(|action| (sample.family, action))
+                    .map(|action| (Family::from_sdl_type(sample.kind), action))
             })
             .collect()
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Input {
-    buttons: u16,
-    x: i16,
-    y: i16,
-    /// The triggers.
-    left: i16,
-    right: i16,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Up,
@@ -974,21 +779,6 @@ enum Action {
     Options,
     PageUp,
     PageDown,
-}
-/// A newly attached or already-held Guide button must be released first.
-#[derive(Default)]
-struct HomeButton {
-    connected: bool,
-    held: bool,
-}
-impl HomeButton {
-    fn pressed(&mut self, connected: bool, input: Input) -> bool {
-        let held = input.buttons & (1 << 5) != 0;
-        let pressed = connected && self.connected && held && !self.held;
-        self.connected = connected;
-        self.held = held;
-        pressed
-    }
 }
 #[derive(Default)]
 struct Mapper {
@@ -1601,9 +1391,14 @@ pub(super) fn install(ui: &Ui) {
         }
     });
     ui.window.add_controller(motion);
-    let Some(mut pad) = Pad::load() else {
+    let Some(mut pads) = Pads::load() else {
         return;
     };
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let mut home = XboxButton::new(
+        runtime_dir.as_deref().filter(|dir| dir.is_absolute()),
+        Owner::Library,
+    );
     let ui = ui.clone();
     let mut controllers = Controllers::default();
     let mut was_active = false;
@@ -1613,15 +1408,20 @@ pub(super) fn install(ui: &Ui) {
             return glib::ControlFlow::Break;
         }
         let was_connected = ui.controller_connected.get();
-        let samples = pad.sample();
+        let samples = pads.sample();
         let connected = !samples.is_empty();
         ui.controller_connected.set(connected);
         if samples.len() == 1 || connected && !was_connected {
-            ui.controller_family.set(samples[0].family);
+            ui.controller_family
+                .set(Family::from_sdl_type(samples[0].kind));
         }
         update_hints(&ui);
-        if let Some(family) = controllers.sample(&samples) {
-            ui.controller_family.set(family);
+        controllers.sample(&samples);
+        // While a game with the in-game bar runs, the button is the bar's.
+        if let Some(id) = home.press(&samples, true, Instant::now()) {
+            if let Some(pad) = samples.iter().find(|s| s.id == id) {
+                ui.controller_family.set(Family::from_sdl_type(pad.kind));
+            }
             window_activation::present(&ui);
             controllers.suppress(&samples);
             was_active = false;
@@ -1665,6 +1465,7 @@ pub(super) fn install(ui: &Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferestre_core::bar::pads;
     #[test]
     fn rebuilding_tabs_restores_the_selected_section_and_preserves_game_controls() {
         assert_eq!(
@@ -1793,57 +1594,35 @@ mod tests {
         }
     }
     #[test]
-    fn home_works_in_background_once_per_press_and_not_on_attachment() {
-        let mut home = HomeButton::default();
-        let held = Input {
-            buttons: 1 << 5,
-            ..Default::default()
-        };
-        assert!(!home.pressed(true, held));
-        assert!(!home.pressed(true, held));
-        assert!(!home.pressed(true, Input::default()));
-        assert!(home.pressed(true, held));
-        assert!(!home.pressed(true, held));
-        assert!(!home.pressed(false, Input::default()));
-        assert!(!home.pressed(true, held));
-        assert!(!home.pressed(true, Input::default()));
-        assert!(home.pressed(true, held));
-        let mut mapper = Mapper::default();
-        assert!(
-            mapper.actions(held, Instant::now()).is_empty(),
-            "Home must not also navigate or activate a game"
-        );
-    }
-    #[test]
-    fn every_controller_has_independent_home_and_navigation_edges() {
+    fn every_controller_has_navigation_edges_of_its_own() {
         let now = Instant::now();
-        let mut pads = Controllers::default();
+        let mut controllers = Controllers::default();
         let xbox = Sample {
             id: 1,
-            family: Family::Xbox,
+            kind: 0,
             input: Input::default(),
         };
         let mut ps = Sample {
             id: 2,
-            family: Family::DualSense,
+            kind: 7,
             input: Input::default(),
         };
-        assert_eq!(pads.sample(&[xbox, ps]), None);
-        ps.input.buttons = 1 << 5;
-        assert_eq!(pads.sample(&[xbox, ps]), Some(Family::DualSense));
-        assert_eq!(pads.sample(&[xbox, ps]), None);
-        ps.input.buttons = 0;
-        pads.sample(&[xbox, ps]);
-        ps.input.buttons = 1;
+        controllers.sample(&[xbox, ps]);
+        ps.input.buttons = pads::GUIDE;
+        assert!(
+            controllers.actions(&[xbox, ps], now).is_empty(),
+            "Home must not also navigate or activate a game"
+        );
+        ps.input.buttons = pads::A;
         assert_eq!(
-            pads.actions(&[xbox, ps], now),
+            controllers.actions(&[xbox, ps], now),
             vec![(Family::DualSense, Action::Accept)]
         );
-        assert!(pads.actions(&[xbox, ps], now).is_empty());
-        pads.sample(&[xbox]);
-        assert_eq!(pads.sample(&[xbox, ps]), None);
+        assert!(controllers.actions(&[xbox, ps], now).is_empty());
+        controllers.sample(&[xbox]);
+        controllers.sample(&[xbox, ps]);
         assert!(
-            pads.actions(&[xbox, ps], now).is_empty(),
+            controllers.actions(&[xbox, ps], now).is_empty(),
             "held input on reconnect is suppressed"
         );
     }
@@ -1958,52 +1737,5 @@ mod tests {
         );
         mapper.suppress(input);
         assert!(!mapper.actions(input, now).contains(&Action::Accept));
-    }
-    #[test]
-    fn mapped_virtual_sdl_controller_reaches_the_same_dispatch_input() {
-        let Some(mut pad) = Pad::load() else {
-            eprintln!("SDL2 unavailable; virtual-device check skipped");
-            return;
-        };
-        unsafe {
-            type Attach = unsafe extern "C" fn(c_int, c_int, c_int, c_int) -> c_int;
-            type JoystickOpen = unsafe extern "C" fn(c_int) -> Handle;
-            type SetButton = unsafe extern "C" fn(Handle, c_int, u8) -> c_int;
-            type Detach = unsafe extern "C" fn(c_int) -> c_int;
-            let attach: Attach =
-                symbol(pad.library, c"SDL_JoystickAttachVirtual").expect("SDL virtual API");
-            let open: JoystickOpen = symbol(pad.library, c"SDL_JoystickOpen").unwrap();
-            let set: SetButton = symbol(pad.library, c"SDL_JoystickSetVirtualButton").unwrap();
-            let close: Close = symbol(pad.library, c"SDL_JoystickClose").unwrap();
-            let detach: Detach = symbol(pad.library, c"SDL_JoystickDetachVirtual").unwrap();
-            let index = attach(1, 6, 15, 0);
-            assert!(index >= 0);
-            let joystick = open(index);
-            assert!(!joystick.is_null());
-            // Select this exact private virtual device, never a physical pad.
-            let id = (pad.instance)(index);
-            assert!(id >= 0);
-            pad.sample();
-            unsafe extern "C" fn ps5_type(_: Handle) -> c_int {
-                7
-            }
-            pad.kind = Some(ps5_type);
-            assert_eq!(
-                pad.sample()
-                    .into_iter()
-                    .find(|s| s.id == id)
-                    .unwrap()
-                    .family,
-                Family::DualSense
-            );
-            assert_eq!(set(joystick, 0, 1), 0);
-            assert_eq!(set(joystick, 12, 1), 0);
-            let input = pad.sample().into_iter().find(|s| s.id == id).unwrap().input;
-            let actions = Mapper::default().actions(input, Instant::now());
-            assert!(actions.contains(&Action::Accept));
-            assert!(actions.contains(&Action::Down));
-            close(joystick);
-            assert_eq!(detach(index), 0);
-        }
     }
 }

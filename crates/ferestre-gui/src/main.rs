@@ -12,6 +12,7 @@
 mod accounts_ui;
 mod app_updates;
 mod artwork;
+mod bar_ui;
 mod cancel;
 mod client_check;
 mod compat;
@@ -1906,6 +1907,7 @@ fn render_runtime(ui: &Ui, page: &gtk::Box) {
     page.append(&group);
     if let Some(paths) = model.paths.clone() {
         drop(model);
+        page.append(&bar_ui::settings_group(ui, &paths));
         page.append(&neural_ui::settings_group(ui, &paths));
     }
 }

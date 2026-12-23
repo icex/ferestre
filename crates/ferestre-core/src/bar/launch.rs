@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 /// The first wait before looking for the overlay again, doubled each time up
 /// to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-const LONGEST_RETRY: Duration = Duration::from_secs(5);
+const LONGEST_RETRY: Duration = Duration::from_secs(1);
 /// The wait after an overlay turned the launch down: another version, which
 /// an update may replace.
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
@@ -131,6 +131,7 @@ impl Folder {
         let session = Session {
             shared: Arc::clone(&shared),
             folder: self,
+            keeper: None,
         };
         let for_views = Arc::clone(&shared);
         spawn("bar-view", move || for_views.accept_views(&views))?;
@@ -146,10 +147,49 @@ impl Drop for Folder {
 }
 
 /// A launch the overlay is told about. Dropping it ends the entry and removes
-/// the folder; it does not wait for anything.
+/// the folder. It waits for nothing but an overlay that is this launch's child
+/// (see [`super::start`]), and for that one only a moment.
 pub struct Session {
     shared: Arc<Shared>,
     folder: Folder,
+    keeper: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Session {
+    /// A view of the session for a thread that must not keep it alive.
+    pub(super) fn watch(&self) -> Watch {
+        Watch(Arc::clone(&self.shared))
+    }
+
+    /// A thread to wait for when the session has ended.
+    pub(super) fn wait_for(&mut self, thread: std::thread::JoinHandle<()>) {
+        self.keeper = Some(thread);
+    }
+}
+
+pub(super) struct Watch(Arc<Shared>);
+
+impl Watch {
+    /// The launch's ID.
+    pub(super) fn id(&self) -> &str {
+        &self.0.launch.id
+    }
+
+    /// Whether an overlay has the launch now.
+    pub(super) fn registered(&self) -> bool {
+        self.0.lock().registered
+    }
+
+    /// Wait this long. Returns early, with `true`, when the launch ends.
+    pub(super) fn ends_within(&self, limit: Duration) -> bool {
+        let state = self.0.lock();
+        let (state, _) = self
+            .0
+            .ending
+            .wait_timeout_while(state, limit, |state| !state.ended)
+            .unwrap_or_else(|e| e.into_inner());
+        state.ended
+    }
 }
 
 impl Drop for Session {
@@ -162,12 +202,17 @@ impl Drop for Session {
         drop(state);
         self.shared.ending.notify_all();
         shut_down(&self.folder.view);
+        if let Some(thread) = self.keeper.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 #[derive(Default)]
 struct State {
     ended: bool,
+    /// An overlay has taken the launch, and is still connected.
+    registered: bool,
     /// The connection to the overlay, to end it from another thread.
     stream: Option<UnixStream>,
 }
@@ -230,7 +275,9 @@ impl Shared {
         let ended = self.speak(&stream);
         // The copy too, or the connection would stay open.
         let _ = stream.shutdown(std::net::Shutdown::Both);
-        self.lock().stream = None;
+        let mut state = self.lock();
+        state.stream = None;
+        state.registered = false;
         ended
     }
 
@@ -247,7 +294,10 @@ impl Shared {
         while let Some(line) = lines.next(None) {
             // A message this version does not know is not for it.
             match serde_json::from_slice(&line) {
-                Ok(FromOverlay::Registered { .. }) => ended = Ended::Registered,
+                Ok(FromOverlay::Registered { .. }) => {
+                    ended = Ended::Registered;
+                    self.lock().registered = true;
+                }
                 Ok(FromOverlay::Refused { .. }) => return Ended::Refused,
                 Ok(FromOverlay::Stop { request, id }) if id == self.launch.id => {
                     let result = self.ask_to_close();

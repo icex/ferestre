@@ -62,7 +62,8 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_real_path_image_view.py`, `test_caller_ids_image_view.py` | the private real-path view of a licensed image (needs unprivileged user namespaces) |
 | `test_proton_wine_shim.py`, `test_launch_gdk.py`, `test_fix_xcurl.py`, `test_install_xodus_proton.py` | the launch scripts in `scripts/` |
 | `test_run_already_running.py` | `ferestre run` refuses, with exit code 4, a title already running in its prefix (a fake `FakeGame.exe` in a throwaway prefix under `/var/tmp`), or one another `run` is still starting (it holds `<prefix>/.ferestre-run.lock`); `--force` does not get past it, `--dry-run` does not check; the refusal is appended to the launch log and, outside the window, sent to a fake `gdbus` as a desktop notification |
-| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam` |
+| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders); Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat |
+| `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
 | `test_keep_awake_watch.py` | `ferestre keep-awake-watch` on a private D-Bus with a fake desktop and a fake Epic game: it asks for the screen while the game runs, lets go after, and runs once per user |
 | `test_game_session.py` | display path, HDR and performance-profile selection |
 | `test_no_nvidia_urls.py` | no address of an NVIDIA file anywhere in the repository (also its own `guards` workflow) |
@@ -115,6 +116,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_local_games.py` | a local game's row, menu, anti-cheat caution, Add to Steam and forget-only removal |
 | `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts |
 | `gui_presence.py` | "Show me online" while a game runs |
+| `gui_in_game_bar.py` | Settings, "In-game bar": off by default, the shortcut on X11 and from a stand-in portal that refuses and then grants it, and the reason where the bar cannot work |
 | `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
 | `gui_notifications.py` | notifications stack: three fired together are all on screen at once in a 1280x900 window, newest at the bottom; Dismiss notification, a failed launch replacing its own "Starting", and F6 then Escape from the keyboard |
@@ -127,6 +129,54 @@ The fixtures they use are `fake_packagekit.py`, `https_fixture.py`,
 `account_roles_fixture.py`, `related_license_fixture.py`,
 `store_catalog_fixture.py`, `license_token_fixture.py` and `ws_server.py`. Each
 one is a local stand-in and documents itself.
+
+### The in-game bar as a service
+
+`Service` in `tests/test_bar_launch.py` checks the overlay started by the
+login's systemd: that it outlives its launch without being its descendant, gets
+only the listed environment, and that a crash is told from "cannot be shown
+here". The test starts a `systemd --user` and a session bus of its own, with
+units of its own. It runs only in a container with systemd, dbus and Python, as
+an ordinary user, in a cgroup tree that user may write:
+
+```sh
+cargo build -p ferestre-cli
+docker run --rm --init --network none --cgroupns private --cap-add SYS_ADMIN \
+    --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
+    -e FERESTRE_TEST_SYSTEMD=1 -v "$PWD:/src:ro" -w /src IMAGE sh -c '
+        mkdir -p /run/systemd/system
+        umount /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup
+        mkdir /sys/fs/cgroup/tests && chown -R 1000:1000 /sys/fs/cgroup/tests
+        echo $$ > /sys/fs/cgroup/tests/cgroup.procs
+        exec setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/tmp \
+            python3 tests/test_bar_launch.py'
+```
+
+CI does not run it.
+
+### The Xbox button, with virtual gamepads
+
+**`tests/bar_pads.py`** checks that one press of the Xbox button is one action.
+The real window, the overlay's own code (`bar_stand_in`) and real SDL all watch
+up to three virtual gamepads, one of them with the ids of Steam Input's. It
+covers the button changing hands when a game starts and ends and when the
+overlay is killed, a press held meanwhile, and the other combination.
+
+It makes the gamepads through `/dev/uinput`, so other programs on the machine
+see them while it runs: use a machine nobody is playing on. It never makes a
+keyboard or a mouse. It runs only as root in a container that has SDL 2,
+Openbox, Xvfb, xdotool and the window's libraries:
+
+```sh
+cargo build -p ferestre-cli -p ferestre-gui
+cargo build -p ferestre-trigger --example bar_stand_in
+docker run --rm --init --network none --device /dev/uinput \
+    --device-cgroup-rule 'c 13:* rmw' -v "$PWD:/src:ro" -w /src IMAGE \
+    xvfb-run -a --server-args='-screen 0 1280x720x24 -noreset' \
+    dbus-run-session -- python3 tests/bar_pads.py
+```
+
+CI does not run it.
 
 ### The in-game bar over a fullscreen game
 
