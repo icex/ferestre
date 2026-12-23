@@ -4,13 +4,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use ferestre_chat::capture::Streams;
 use ferestre_chat::protocol::{send, CallState, Command, Event, Key, Output};
 use ferestre_chat::sites::{Site, SITES};
 use ferestre_chat::storage::Storage;
+use futures_channel::mpsc::unbounded;
+use futures_util::StreamExt;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use webkit2gtk::{MediaCaptureState, PermissionRequest, PermissionRequestExt, WebViewExt};
@@ -21,7 +23,7 @@ use crate::window::Frame;
 use crate::{input, lock};
 
 /// A page that switches to another microphone lets go of the first one for a
-/// moment. The call, and its mute, go on for this long without one.
+/// moment. The call goes on for this long without one.
 const CALL_GAP: Duration = Duration::from_secs(3);
 
 const CSS: &str = "
@@ -44,6 +46,9 @@ struct Tab {
     page: RefCell<Option<Rc<Page>>>,
     /// Whether the page has the microphone, or had it a moment ago.
     calling: Cell<bool>,
+    /// Whether the page's process was given the microphone. It may take it
+    /// again without asking.
+    given: Cell<bool>,
     /// Counts up with each change, for the timer that ends a call.
     change: Cell<u32>,
 }
@@ -65,8 +70,13 @@ pub struct App {
     /// The requests the player is being asked about, all of one address.
     asking: RefCell<Vec<PermissionRequest>>,
     asked_for: RefCell<String>,
+    asked_by: Cell<usize>,
+    /// The tab that got the microphone last.
+    given_last: Cell<usize>,
     pointer: Cell<Option<(f64, f64)>>,
     pointer_layer: gtk::DrawingArea,
+    /// The player's wish. It outlasts a call that the page ended, and goes with
+    /// the page's process.
     muted: Cell<bool>,
     /// Muted by WebKit too, not only in the sound server.
     closed: Cell<bool>,
@@ -77,24 +87,41 @@ pub struct App {
     notice: RefCell<Option<Rc<Notice>>>,
     streams: Arc<Streams>,
     streams_changed: mpsc::Sender<()>,
+    /// Since when a page in a call has no recording stream.
+    quiet: Cell<Option<Instant>>,
     ending: Cell<bool>,
 }
 
-/// Looks at the recording streams again after a change, away from the main
-/// loop, and for as long as they are to be muted.
-fn mind_streams(streams: &Streams, changed: &mpsc::Receiver<()>) {
-    const AGAIN: Duration = Duration::from_millis(500);
+/// Looks at the recording streams, away from the main loop, for as long as a
+/// page could have one: often after a change, and now and then otherwise. Says
+/// how many there are.
+fn mind_streams(streams: &Streams, changed: &mpsc::Receiver<()>, tell: impl Fn(Option<usize>)) {
+    // A new stream takes a moment to appear, and the sound server may have
+    // remembered a mute from an earlier call. One that starts during a mute
+    // must not be open for long.
+    let looks_now = || if streams.muted() { 40 } else { 4 };
     while changed.recv().is_ok() {
-        // A new stream takes a moment to appear, and the sound server may have
-        // remembered a mute from an earlier call.
-        let mut looks = 4;
-        while looks > 0 || streams.muted() {
-            match changed.recv_timeout(AGAIN) {
-                Ok(()) => looks = 4,
+        let mut looks = looks_now();
+        let mut found = 0;
+        while looks > 0 || streams.watched() {
+            let muted = streams.muted();
+            let wait = match looks {
+                1.. if muted => 50,
+                0 if !muted || found == 0 => 2000,
+                _ => 500,
+            };
+            match changed.recv_timeout(Duration::from_millis(wait)) {
+                Ok(()) => looks = looks_now(),
                 Err(mpsc::RecvTimeoutError::Timeout) => looks -= looks.min(1),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            streams.look_again();
+            let now = streams.look_again();
+            if now == Some(0) && found > 0 {
+                // Perhaps the end of the call.
+                looks = looks.max(8);
+            }
+            found = now.unwrap_or(0);
+            tell(now);
         }
     }
 }
@@ -125,6 +152,7 @@ impl App {
                 button: gtk::Button::with_label(site.name),
                 page: RefCell::default(),
                 calling: Cell::new(false),
+                given: Cell::new(false),
                 change: Cell::new(0),
             })
             .collect();
@@ -185,7 +213,12 @@ impl App {
         let streams = Arc::new(Streams::default());
         let (streams_changed, changed) = mpsc::channel();
         let minded = streams.clone();
-        std::thread::spawn(move || mind_streams(&minded, &changed));
+        let (tell, mut told) = unbounded();
+        std::thread::spawn(move || {
+            mind_streams(&minded, &changed, |found| {
+                let _ = tell.unbounded_send(found);
+            });
+        });
         let app = Rc::new(App {
             frame,
             storage,
@@ -201,6 +234,8 @@ impl App {
             hangup,
             asking: RefCell::default(),
             asked_for: RefCell::default(),
+            asked_by: Cell::new(0),
+            given_last: Cell::new(0),
             pointer: Cell::new(None),
             pointer_layer,
             muted: Cell::new(false),
@@ -211,9 +246,17 @@ impl App {
             notice: RefCell::default(),
             streams,
             streams_changed,
+            quiet: Cell::new(None),
             ending: Cell::new(false),
         });
         app.connect();
+        let weak = Rc::downgrade(&app);
+        glib::spawn_future_local(async move {
+            while let Some(found) = told.next().await {
+                let Some(app) = weak.upgrade() else { return };
+                app.found_streams(found);
+            }
+        });
         Ok(app)
     }
 
@@ -305,7 +348,9 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            app.frame.ask_again();
+            if app.frame.lost_focus() {
+                send(&Event::Blurred);
+            }
             app.look_for_text_field();
             glib::ControlFlow::Continue
         });
@@ -392,7 +437,7 @@ impl App {
     fn lock(&self) {
         self.locked.set(true);
         self.hide();
-        if self.tabs.iter().any(|tab| tab.calling.get()) {
+        if self.is_calling() {
             self.set_muted(true);
         }
     }
@@ -461,14 +506,14 @@ impl App {
         let tab = &self.tabs[number];
         match event {
             PageEvent::Capture(state) => self.capture(number, state),
-            PageEvent::AskMicrophone(request, origin) => self.ask(tab, request, origin),
+            PageEvent::AskMicrophone(request, origin) => self.ask(number, request, origin),
             PageEvent::Refused(address) => send(&Event::Error {
                 code: "refused-address",
                 detail: Some(address),
             }),
             PageEvent::Crashed => {
                 self.answer(false);
-                self.end_call(tab);
+                self.processes_ended(&[tab]);
                 // The view is still telling us this, and must outlast it.
                 let (stack, page) = (self.stack.clone(), tab.page.take());
                 glib::idle_add_local_once(move || {
@@ -492,18 +537,14 @@ impl App {
 
     // The microphone.
 
-    fn ask(&self, tab: &Tab, request: PermissionRequest, origin: String) {
+    fn ask(&self, number: usize, request: PermissionRequest, origin: String) {
         let seen = self.frame.is_shown() && !self.locked.get();
         // Hidden, a page only gets back what it is already using.
-        if !seen && !tab.calling.get() {
+        if !seen && !self.tabs[number].calling.get() {
             return request.deny();
         }
         if self.storage.microphone_allowed(&origin) {
-            if self.muted.get() {
-                // A new stream would be open until the sound server is told.
-                self.close_microphone();
-            }
-            return request.allow();
+            return self.give_microphone(number, &request);
         }
         let other = !self.asking.borrow().is_empty() && *self.asked_for.borrow() != origin;
         if !seen || other {
@@ -514,6 +555,7 @@ impl App {
         ));
         self.asking.borrow_mut().push(request);
         self.asked_for.replace(origin);
+        self.asked_by.set(number);
         self.prompt.show();
         self.refuse.grab_focus();
         // GTK marks the focus only after a key, and a controller has none.
@@ -536,7 +578,7 @@ impl App {
         }
         for request in requests {
             if yes {
-                request.allow();
+                self.give_microphone(self.asked_by.get(), &request);
             } else {
                 request.deny();
             }
@@ -545,6 +587,26 @@ impl App {
         if let Some(page) = self.page() {
             page.top().grab_focus();
         }
+    }
+
+    fn give_microphone(&self, number: usize, request: &PermissionRequest) {
+        let tab = &self.tabs[number];
+        tab.given.set(true);
+        self.given_last.set(number);
+        self.streams.watch(true);
+        let _ = self.streams_changed.send(());
+        // WebKit may not have noticed that the page's last call is over, and
+        // then does not say that another one starts.
+        let page = tab.page.borrow().clone();
+        if !tab.calling.get() && page.is_some_and(|page| page.has_microphone()) {
+            self.begin_call(number);
+        }
+        if self.muted.get() && self.is_calling() {
+            // Another stream would be open until the sound server is told, if
+            // that does not remember the mute.
+            self.close_microphone();
+        }
+        request.allow();
     }
 
     fn capture(self: &Rc<Self>, number: usize, state: MediaCaptureState) {
@@ -558,19 +620,42 @@ impl App {
                     let Some(app) = app.upgrade() else { return };
                     let tab = &app.tabs[number];
                     if tab.change.get() == change {
-                        app.end_call(tab);
+                        app.lapse(tab);
                     }
                 });
             }
             return;
         }
-        tab.calling.set(true);
-        if self.locked.get() {
-            self.muted.set(true);
-        }
+        self.begin_call(number);
         if self.muted.get() && state == MediaCaptureState::Active {
             // The page asked for the microphone again. It stays muted.
-            self.close_microphone();
+            self.keep_muted();
+        }
+    }
+
+    /// Mutes a stream that is just starting. The sound server remembers the
+    /// mute of the one before, as a rule, so this is to be sure.
+    fn keep_muted(&self) {
+        for _ in 0..4 {
+            if self.closed.get() {
+                break;
+            }
+            if self.streams.set(true) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.close_microphone();
+    }
+
+    fn begin_call(&self, number: usize) {
+        let tab = &self.tabs[number];
+        tab.calling.set(true);
+        tab.given.set(true);
+        self.quiet.set(None);
+        self.streams.watch(true);
+        if self.locked.get() {
+            self.muted.set(true);
         }
         if self.muted.get() != self.streams.muted() {
             self.streams.set(self.muted.get());
@@ -579,8 +664,38 @@ impl App {
         self.refresh();
     }
 
+    /// What the sound server says about our recording streams. WebKit does not
+    /// always tell when a page lets go of the microphone, or takes it again.
+    fn found_streams(&self, found: Option<usize>) {
+        let calling = self.is_calling();
+        match found {
+            // WebKit's own mute closes the stream.
+            Some(0) if calling && !self.closed.get() => {
+                let since = self.quiet.get().unwrap_or_else(Instant::now);
+                self.quiet.set(Some(since));
+                if since.elapsed() >= CALL_GAP {
+                    for tab in self.tabs.iter().filter(|tab| tab.calling.get()) {
+                        self.lapse(tab);
+                    }
+                }
+            }
+            Some(1..) if !calling && !self.ending.get() => {
+                let number = self.given_last.get();
+                if self.tabs[number].given.get() {
+                    self.begin_call(number);
+                }
+            }
+            None if calling && self.muted.get() && !self.closed.get() => self.close_microphone(),
+            _ => self.quiet.set(None),
+        }
+    }
+
+    fn is_calling(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.calling.get())
+    }
+
     fn set_muted(&self, on: bool) {
-        if !self.tabs.iter().any(|tab| tab.calling.get()) {
+        if !self.is_calling() {
             return;
         }
         if !on {
@@ -611,34 +726,49 @@ impl App {
         }
     }
 
-    fn end_call(&self, tab: &Tab) {
+    /// The page let go of the microphone. A mute stays for its next call: only
+    /// the player ends it.
+    fn lapse(&self, tab: &Tab) {
         tab.calling.set(false);
         tab.change.set(tab.change.get() + 1);
-        if !self.tabs.iter().any(|tab| tab.calling.get()) {
+        self.quiet.set(None);
+        self.refresh();
+    }
+
+    /// The processes of these pages were killed, and their calls and mutes are
+    /// over with them.
+    fn processes_ended(&self, tabs: &[&Tab]) {
+        for tab in tabs {
+            tab.calling.set(false);
+            tab.given.set(false);
+            tab.change.set(tab.change.get() + 1);
+        }
+        let given = self.tabs.iter().any(|tab| tab.given.get());
+        // Without an answer from the sound server the next call starts muted.
+        if !given && self.streams.let_go() {
             self.muted.set(false);
             self.closed.set(false);
-            self.streams.forget();
         }
+        self.streams.watch(given);
+        self.quiet.set(None);
         self.refresh();
     }
 
     fn hang_up(&self, again: bool) {
-        let calling = self.tabs.iter().any(|tab| tab.calling.get());
-        if calling && self.muted.get() {
-            // The sound server would otherwise remember the mute for every
-            // program that uses WebKit. WebKit mutes it meanwhile.
-            self.tell_pages(true);
-            self.streams.set(false);
-        }
-        for tab in &self.tabs {
+        let ended: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.calling.get() || !again)
+            .collect();
+        // First of all: a mute must not end before the page that recorded.
+        for tab in &ended {
+            // Its end can take the page out of the tab, so not borrowed.
             let page = tab.page.borrow().clone();
-            if let Some(page) = page.filter(|_| tab.calling.get() || !again) {
+            if let Some(page) = page {
                 page.hang_up(again);
             }
-            if tab.calling.get() {
-                self.end_call(tab);
-            }
         }
+        self.processes_ended(&ended);
     }
 
     /// Shows what is going on, here, to the bar and in the notification.

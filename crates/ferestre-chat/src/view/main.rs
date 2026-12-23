@@ -114,6 +114,6 @@ fn main() {
         send(&Event::Unavailable {
             reason: ferestre_chat::protocol::sentence(&error),
         });
-        std::process::exit(1);
+        std::process::exit(ferestre_chat::EXPLAINED);
     }
 }

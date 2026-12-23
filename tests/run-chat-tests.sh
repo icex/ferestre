@@ -25,6 +25,8 @@ rules|ubuntu|chat_session.py rules
 rules-devices|ubuntu|chat_session.py rules --pretend-devices
 rules-arch|arch|chat_session.py rules
 call-arch|arch|chat_session.py call
+ends-arch|arch|chat_session.py ends
+ends-forgets-arch|arch|chat_session.py ends --forgets-mutes
 no-webrtc|ubuntu|chat_session.py call
 no-webkit|base|chat_missing.py webkit
 no-window|ubuntu|chat_missing.py window
@@ -110,7 +112,7 @@ one() {
     chat_stack.py*) command="dbus-run-session -- $command --certificates /work/certs --out /work/out/$name \
         --overlay /work/ubuntu/bar/debug/ferestre-overlay --game /work/game.exe" ;;
     esac
-    [ "$script" = 'chat_session.py call' ] && network=$NETWORK
+    [[ $script = 'chat_session.py '@(call|ends)* ]] && network=$NETWORK
     # shellcheck disable=SC2086 # the arguments are words
     docker run "${limits[@]}" "${gpu[@]}" --name "ferestre-bar-chat-$name-$$" --network "$network" --shm-size 1g \
         --tmpfs /tmp/.X11-unix:mode=1777 "${hosts[@]}" -v "$WORK/certs/ca.pem:$ca:ro" \

@@ -181,10 +181,14 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   Without those WebKit refuses them before the chat is asked.
 - `call-arch`: a WebRTC call to itself, with a fake microphone in a private
   PipeWire. It listens at the far end: every mute is checked with a pitch that
-  was never spoken before. `no-webrtc` is the same on a WebKitGTK without calls.
+  was never spoken before. `ends-arch`: calls that the page ends, mutes that
+  have to outlast them, hanging up and a lost display with a busy page.
+  `ends-forgets-arch` is the same with a sound server that does not remember a
+  mute. `no-webrtc` is the same on a WebKitGTK without calls.
 - `no-webkit`, `no-window`, `no-layer-shell`: what it says when that is missing.
 - `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
-  chat over a fullscreen Wine game. `BAR_REPO` names another checkout to take
+  chat over a fullscreen Wine game, and going to another window from the chat.
+  `BAR_REPO` names another checkout to take
   the bar from.
 
 It does not contact Xbox or Discord, and does not show that they work.

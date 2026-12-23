@@ -3,10 +3,12 @@
 
     chat_session.py rules  --chat BIN --certificates DIR --out DIR
     chat_session.py call   --chat BIN --certificates DIR --out DIR
+    chat_session.py ends   --chat BIN --certificates DIR --out DIR
 
 `rules` checks what may open, the permissions, the storage and the protocol.
 `call` makes a call with a fake microphone in a private PipeWire and measures
-what arrives at its other end. Meant for the containers of
+what arrives at its other end. `ends` is about how calls end, and about mutes
+that have to outlast them. Meant for the containers of
 tests/run-chat-tests.sh, which have no network: /etc/hosts sends the sites'
 names to tests/chat/sites.py. Never run it on a desktop in use.
 
@@ -256,6 +258,13 @@ class World:
         tree = subprocess.run(['xwininfo', '-root', '-tree'], env=self.env, capture_output=True, text=True).stdout
         return '\n'.join(line for line in tree.splitlines() if line.startswith(' ' * 8))
 
+    def windows(self):
+        """All windows on the screen, managed or not."""
+        tree = subprocess.run(['xwininfo', '-root', '-children'], env=self.env, capture_output=True, text=True).stdout
+        found = re.findall(r'^ +(0x[0-9a-f]+) ', tree, re.M)
+        info = lambda window: subprocess.run(['xwininfo', '-id', window], env=self.env, capture_output=True, text=True)
+        return [window for window in found if 'IsViewable' in info(window).stdout]
+
     def press(self, x, y):
         """A click with the real mouse."""
         from Xlib import X, display
@@ -265,6 +274,20 @@ class World:
             xtest.fake_input(screen, kind, detail=detail, x=x, y=y)
             screen.sync()
             time.sleep(.05)
+        screen.close()
+
+    def screen(self):
+        from Xlib import display
+        return display.Display(self.env['DISPLAY'])
+
+    def cut_off(self, size):
+        """Ends the connection of the chat's window to the display, as when
+        that crashes."""
+        tree = subprocess.run(['xwininfo', '-root', '-tree'], env=self.env, capture_output=True, text=True).stdout
+        window = re.search(rf'(0x[0-9a-f]+) "Ferestre chat".* {size}', tree).group(1)
+        screen = self.screen()
+        screen.create_resource_object('window', int(window, 16)).kill_client()
+        screen.sync()
         screen.close()
 
     def left(self):
@@ -490,6 +513,43 @@ def rules(world):
     check('bad commands are answered', (chat.child.stdin.write('nonsense\n'), chat.child.stdin.flush(),
                                         chat.wait('error', code='bad-command'))[2])
 
+    # The keyboard. A list the page opens is not another program.
+    world.page("<body><select id=all style='width:100%;height:100%'><option>a<option>b</select><script>say('list',1)</script>")
+    chat.click(110, 25)
+    world.said('list')
+    time.sleep(.5)
+    chat.drain()
+    before = len(world.windows())
+    chat.click()
+    until('the list', lambda: len(world.windows()) > before)
+    time.sleep(2)
+    lost = lambda: [event for event in chat.drain() if event['event'] == 'blurred']
+    check('a list the page opens does not count as leaving', not lost() and len(world.windows()) > before)
+    # Closes the list. The first press after that is for the page.
+    world.press(700, 600)
+    time.sleep(.5)
+    chat.send('focus')
+    chat.wait('focused')
+    time.sleep(1)
+    from Xlib import X
+    screen = world.screen()
+    other = screen.screen().root.create_window(0, 0, 90, 90, 0, X.CopyFromParent)
+    other.map()
+    screen.sync()
+    time.sleep(.5)
+    other.set_input_focus(X.RevertToParent, X.CurrentTime)
+    screen.sync()
+    time.sleep(3)
+    check('another window that takes the keyboard keeps it', screen.get_input_focus().focus == other,
+          screen.get_input_focus().focus)
+    check('the bar is told once', len(lost()) == 1, chat.seen[-3:])
+    chat.send('focus')
+    chat.wait('focused')
+    time.sleep(1.5)
+    check('it comes back when the bar says so', screen.get_input_focus().focus != other and len(lost()) == 1)
+    other.destroy()
+    screen.close()
+
     # Storage.
     state = world.home / '.local/state/ferestre/chat'
     world.page("<body><script>say('cookies-a',document.cookie);localStorage.x='anna'</script>")
@@ -533,6 +593,15 @@ def rules(world):
     shared = ('.cache/openbox', '.cache/mesa_shader_cache', '.cache/gstreamer-1.0', '.cache/fontconfig')
     stray = [name for name in stray if not name.startswith(shared)]
     check('nothing is kept outside the storage', not stray, stray)
+    nobody = world.chat(player=None)
+    world.page('<p>nobody')
+    nobody.open('discord')
+    time.sleep(1.5)
+    nobody.quit()
+    kept = (state / 'no-player' / 'discord').is_dir()
+    forget[-1] = 'none'
+    check('deleting what a game without a Player left', kept and subprocess.run(forget, env=world.env).returncode == 0
+          and not (state / 'no-player').exists() and (state / BEN).is_dir())
     for bad in ({'version': 2, 'player': ANNA}, {'version': 1, 'player': '../x'}):
         chat = world.chat(hello=False)
         chat.send('hello', display='x11', **bad)
@@ -547,6 +616,11 @@ class Sound:
 
     def __init__(self, world):
         self.world, self.voices = world, {}
+        if world.args.forgets_mutes:
+            config = world.home / '.config/wireplumber/wireplumber.conf.d'
+            config.mkdir(parents=True)
+            (config / 'test.conf').write_text('wireplumber.settings = {\n  node.stream.restore-props = false\n}\n')
+        self.pitches = iter(range(700, 5000, 130))
         for name in ('pipewire', 'wireplumber', 'pipewire-pulse'):
             world.spawn([name])
         until('PipeWire', lambda: self.pactl('info', check=False), 15)
@@ -619,6 +693,20 @@ class Sound:
         start = self.mark()
         time.sleep(seconds)
         return self.level(tone, start)
+
+    def silent(self, name, microphone=1, meanwhile=None):
+        """From here on the voice has a pitch it never had before. Any of that
+        at the other end was said after the mute. What was said before it still
+        arrives, on a busy machine a second or more later."""
+        tone, start = next(self.pitches), self.mark()
+        self.speak(microphone, tone)
+        if meanwhile:
+            meanwhile()
+        course = self.course(tone, start, 4)
+        self.world.check(f'{name}: nothing said after it gets through', max(course) < QUIET, course)
+        streams = self.streams()
+        self.world.check(f'{name}: no open stream in the sound server', all(streams), streams)
+        return tone
 
     def loud(self, tone, timeout=6):
         """Waits for a tone. Its level, or 0."""
@@ -712,22 +800,7 @@ def call(world):
     world.shot('call')
 
     # Mute.
-    pitches = iter(range(700, 5000, 130))
-
-    def silent(name, microphone=1, meanwhile=None):
-        """From here on the voice has a pitch it never had before. Any of that
-        at the other end was said after the mute. What was said before it still
-        arrives, on a busy machine a second or more later."""
-        tone, start = next(pitches), sound.mark()
-        sound.speak(microphone, tone)
-        if meanwhile:
-            meanwhile()
-        course = sound.course(tone, start, 4)
-        check(f'{name}: nothing said after it gets through', max(course) < QUIET, course)
-        streams = sound.streams()
-        check(f'{name}: no open stream in the sound server', all(streams), streams)
-        return tone
-
+    silent = sound.silent
     chat.send('mute', on=True)
     chat.wait('call', muted=True)
     (world.args.out / 'streams.json').write_text(sound.pactl('-f', 'json', 'list'))
@@ -948,7 +1021,185 @@ def no_webrtc(world, chat, notifier):
     check('it ends when told to', chat.quit() == 0 and not world.left(), world.left())
 
 
-MODES = {'rules': rules, 'call': call}
+# Does what the test says, without a click. What it said before the page loaded
+# was for the page before this one.
+TOLD = """<script>
+let last = null;
+setInterval(async () => {
+    const now = (await (await fetch('/do')).text()).split('<!--do-->')[1] || '';
+    const old = last;
+    last = now;
+    if (old != null && now != old) { try { await (0, eval)(now) } catch (e) { say('error', String(e)) } }
+}, 100);
+const stop = () => { stream.getTracks().forEach(track => track.stop()); stream = sender = null; };
+</script>"""
+
+
+def ends(world):
+    check, sites = world.check, world.sites
+    world.sound = sound = Sound(world)
+    silent, orders = sound.silent, iter(range(1, 100))
+    notifier = Notifier(world, 'actions', 'body')
+    player = world.home / '.local/state/ferestre/chat' / ANNA
+    player.mkdir(parents=True, mode=0o700)
+    (player / 'microphone.json').write_text('["https://discord.com"]')
+    world.page(CALL + TOLD)
+
+    def tell(act):
+        world.page(f'<!--do-->/*{next(orders)}*/(async()=>{{{act}}})()', path='/do')
+
+    def ready(chat):
+        count = len(sites.heard('ready'))
+        chat.open('discord')
+        until('the page', lambda: len(sites.heard('ready')) > count, 15)
+        time.sleep(.5)
+
+    def begin(chat):
+        chat.click()
+        event = chat.wait('call', state='active')
+        until('the notification', notifier.up)
+        return event
+
+    def over(name, seconds=8):
+        began = time.monotonic()
+        try:
+            event = chat.wait('call', seconds, state='none')
+            check(f'{name}: the call is over for the bar', event['site'] is None, f'after {time.monotonic() - began:.1f} s')
+        except TimeoutError as error:
+            check(f'{name}: the call is over for the bar', False, error)
+        time.sleep(.3)
+        check(f'{name}: no notification', notifier.up() is None, notifier.up() or '')
+
+    chat = world.chat()
+    ready(chat)
+    begin(chat)
+    check('a call', sound.loud(440, 15) > LOUD)
+
+    # The page ends it, as the site's own Disconnect button does.
+    tell('stop()')
+    over('the page stops its tracks')
+    chat.send('game-gone')
+    time.sleep(1)
+    check('no small window for a call that is over', '"Ferestre chat": ("ferestre-chat"' not in world.managed())
+    chat.send('show')
+    chat.send('focus')
+    tell('await listen(); await call()')
+    try:
+        event = chat.wait('call', state='active')
+        check('the page starts another one, and the bar knows', event['muted'] is False)
+    except TimeoutError as error:
+        check('the page starts another one, and the bar knows', False, error)
+    check('that one is heard', sound.loud(440, 15) > LOUD and sound.streams() == [False], sound.streams())
+    time.sleep(8)
+    check('a call that goes on stays', [e for e in chat.drain() if e['event'] == 'call'][-1]['state'] == 'active')
+
+    # The player's mute outlasts a call the page ended.
+    def again(name, how):
+        """The page records again. Every pitch is new, so what is heard at any
+        time from here on was said after the mute."""
+        before = len(chat.drain())
+        tone = silent(name, 1, how)
+        calls = [e for e in chat.drain()[before:] if e['event'] == 'call']
+        check(f'{name}: the bar shows a muted call', bool(calls) and calls[-1] == {
+            'event': 'call', 'site': 'discord', 'state': 'active', 'muted': True}
+            and all(e['muted'] for e in calls if e['state'] == 'active'), calls)
+        return tone
+
+    def unmute(name, tone):
+        chat.send('mute', on=False)
+        chat.wait('call', state='active', muted=False)
+        check(f'{name}: heard after Unmute', sound.loud(tone, 20) > LOUD, sound.streams())
+
+    chat.send('mute', on=True)
+    chat.wait('call', muted=True)
+    tell('stop()')
+    over('muted, and the page stops')
+    unmute('muted, stopped and started', again('muted, stopped and started', lambda: tell('await listen(); await call()')))
+
+    chat.send('mute', on=True)
+    chat.wait('call', muted=True)
+    count = len(sites.heard('ready'))
+    tell("location.href = '/app?2'")
+    over('muted, and the page goes elsewhere in the site')
+    until('the page', lambda: len(sites.heard('ready')) > count)
+    time.sleep(.5)
+    unmute('muted, and another page of the site', again('muted, and another page of the site', chat.click))
+
+    chat.send('mute', on=True)
+    chat.wait('call', muted=True)
+    count = len(sites.heard('again'))
+    tone = silent('muted, and asked again within the call', 1, lambda: tell("await listen(); say('again', 1)"))
+    check('the page got it', len(sites.heard('again')) > count)
+    unmute('muted, and asked again within the call', tone)
+
+    chat.send('lock')
+    chat.wait('call', muted=True)
+    tell('stop()')
+    over('locked, and the page stops')
+    chat.send('show')
+    chat.send('focus')
+    unmute('locked, stopped and started', again('locked, stopped and started', lambda: tell('await listen(); await call()')))
+
+    def busy():
+        """The page hears nothing for some seconds, not even from WebKit."""
+        count = len(sites.heard('busy'))
+        tell("await say('busy', 1); for (const end = Date.now() + 12000; Date.now() < end;);")
+        until('the busy page', lambda: len(sites.heard('busy')) > count)
+        time.sleep(.8)
+
+    # The end of a muted call.
+    def watched(name, act):
+        chat.send('mute', on=True)
+        chat.wait('call', muted=True)
+        time.sleep(1)
+        busy()
+        seen, done = [sound.streams()], threading.Event()
+
+        def look():
+            while not done.is_set():
+                seen.append(sound.streams())
+        looking = threading.Thread(target=look)
+        looking.start()
+        time.sleep(.2)
+        act()
+        time.sleep(1.5)
+        done.set()
+        looking.join()
+        course = [now for number, now in enumerate(seen) if not number or now != seen[number - 1]]
+        check(f'{name}: the stream was never open', course == [[True], []], [course, len(seen)])
+
+    watched('hung up, muted and busy', lambda: (chat.send('hangup'), chat.wait('call', state='none')))
+    check('no notification after it', notifier.up() is None)
+    tell('')
+    time.sleep(2)
+    chat.click(110, 25)
+    time.sleep(1.5)
+    event = begin(chat)
+    tone = next(sound.pitches)
+    sound.speak(1, tone)
+    check('a call after a muted one is not muted', event['muted'] is False and sound.loud(tone, 15) > LOUD, sound.streams())
+    ended = []
+    watched('quit, muted and busy', lambda: ended.append(chat.quit()))
+    check('it ends as it should', ended == [0], ended)
+    check('no process is left', not world.left(), world.left())
+
+    # The display goes away, while the page is busy.
+    tell('')
+    chat = world.chat()
+    ready(chat)
+    begin(chat)
+    check('nor is one in the next chat', sound.loud(tone, 15) > LOUD, sound.streams())
+    busy()
+    world.cut_off('440x600')
+    chat.wait('call', state='none')
+    chat.wait('error', code='crashed')
+    check('without its display it ends', chat.child.wait(10) == 1)
+    time.sleep(1)
+    check('and leaves no notification, stream or process', notifier.up() is None and not sound.streams()
+          and not world.left(), [notifier.up(), sound.streams(), world.left()])
+
+
+MODES = {'rules': rules, 'call': call, 'ends': ends}
 
 
 def main():
@@ -958,6 +1209,8 @@ def main():
     parser.add_argument('--certificates', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--pretend-devices', action='store_true', help='the chat has the feature of that name')
+    parser.add_argument('--forgets-mutes', action='store_true',
+                        help='the sound server does not mute a stream because the one before was muted')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     world = World(args)

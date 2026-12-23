@@ -116,6 +116,9 @@ pub enum Event {
         reason: String,
     },
     Focused,
+    /// Something other than the bar took the keyboard. The chat does not take
+    /// it back.
+    Blurred,
     CloseRequest,
     Call {
         /// Null once no site has the microphone.
@@ -273,6 +276,7 @@ mod tests {
             }),
             r#"{"event":"call","site":"discord","state":"active","muted":true}"#
         );
+        assert_eq!(line(Event::Blurred), r#"{"event":"blurred"}"#);
         assert_eq!(line(Event::CloseRequest), r#"{"event":"close-request"}"#);
         assert_eq!(
             line(Event::WantKeyboard { on: true }),

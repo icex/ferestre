@@ -96,6 +96,11 @@ pub struct Frame {
     /// x, y, width and height on the output.
     place: Cell<(i32, i32, i32, i32)>,
     focus: Cell<bool>,
+    /// When it was asked for, and whether it came since.
+    asked: Cell<Instant>,
+    came: Rc<Cell<bool>>,
+    /// It was gone at the last look.
+    away: Cell<bool>,
     /// When it last let go of the keyboard.
     released: Cell<Option<Instant>>,
     /// Whether it should be there, for a hiding that waits.
@@ -104,6 +109,8 @@ pub struct Frame {
 
 /// How long the window stays after it let go of the keyboard.
 const HAND_BACK: Duration = Duration::from_millis(150);
+/// How long the desktop may take to hand the keyboard over.
+const HAND_OVER: Duration = Duration::from_secs(5);
 
 impl Frame {
     /// Needs GTK to be running.
@@ -134,12 +141,22 @@ impl Frame {
                 own.set_override_redirect(true);
             }
         }
+        let came = Rc::new(Cell::new(false));
+        let coming = came.clone();
+        window.connect_has_toplevel_focus_notify(move |window| {
+            if window.has_toplevel_focus() {
+                coming.set(true);
+            }
+        });
         Ok(Frame {
             window,
             method,
             monitor: RefCell::default(),
             place: Cell::new((0, 0, 440, 600)),
             focus: Cell::new(false),
+            asked: Cell::new(Instant::now()),
+            came,
+            away: Cell::new(false),
             released: Cell::new(None),
             wanted: Rc::default(),
         })
@@ -231,6 +248,10 @@ impl Frame {
         if self.focus.replace(on) && !on {
             self.released.set(Some(Instant::now()));
         }
+        if on {
+            self.asked.set(Instant::now());
+            self.came.set(self.window.has_toplevel_focus());
+        }
         match &self.method {
             Method::Layer(library) => unsafe {
                 let mode = if on {
@@ -279,14 +300,29 @@ impl Frame {
         display.flush();
     }
 
-    /// Asks again for a focus that did not come, as before the window was on
-    /// screen.
-    pub fn ask_again(&self) {
-        if let Method::X11(xlib) = &self.method {
-            if self.focus.get() && !self.window.has_toplevel_focus() {
+    /// To be called now and then. True once, when something else took the
+    /// keyboard, which it then keeps. Until the window had it for the first
+    /// time it is asked for again, as before the window was on screen.
+    pub fn lost_focus(&self) -> bool {
+        // A list the page opened has it for as long as it is there.
+        let here = self.window.has_toplevel_focus() || gtk::grab_get_current().is_some();
+        if !self.focus.get() || here {
+            self.away.set(false);
+            return false;
+        }
+        if !self.came.get() && self.asked.get().elapsed() < HAND_OVER {
+            if let Method::X11(xlib) = &self.method {
                 self.take_x11_focus(xlib);
             }
+            return false;
         }
+        // It can be away for a moment, so that takes two looks.
+        let lost = self.away.replace(true);
+        if lost {
+            self.away.set(false);
+            self.set_focus(false);
+        }
+        lost
     }
 }
 

@@ -17,6 +17,9 @@ Nothing here has been tried with a real account or against the real sites.
 `ferestre-chat --forget-player ID` deletes everything the chat stored for a
 Player: exit code 0 if it is gone or was never there, 3 if a chat of that Player is
 open, 1 for an error. Whoever removes a Player has to call it.
+`ferestre-chat --forget-player none` does the same for games that run without a
+Player. Those share one folder, so whoever plays such a game on this account
+gets the same signed-in chat, until this is called.
 
 The crate is a Cargo workspace of its own. GTK 3's and GTK 4's bindings cannot
 be in the same one, as both link GLib:
@@ -56,8 +59,9 @@ One JSON object per line, version 1. Unknown fields are ignored.
 | `ready` `version` `voice` `voice_reason` | `voice` is false where calls cannot work. |
 | `unavailable` `reason` | A sentence for the player. The process ends. |
 | `focused` | The player is in the chat. The bar lets go of the keyboard and is not "switched away from". |
+| `blurred` | Something other than the bar took the keyboard, or it did not come within 5 seconds. Said once, and the chat does not take it back. The bar has to count this as "switched away from", unless it takes the keyboard itself. |
 | `close-request` | Escape or B: the player wants back to the bar. |
-| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. |
+| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. |
 | `want-keyboard` `on` | |
 | `error` `code` | `bad-command`, `refused-address`, `page-crashed`, `crashed`, `storage`. |
 
@@ -72,6 +76,8 @@ count as one.
   150 ms after it lets go of the keyboard, or KWin may give that to the game.
   Sway needs the bar on
   `overlay`, because `top` is under a fullscreen game.
+- **`blurred`**: on Wayland the bar cannot see a Wayland window that took the
+  keyboard from the chat, and stays open if it ignores this.
 - **X11 and GNOME**: the bar must not raise its window while the chat shows, and
   lets go of its pointer grab over the chat and of the keyboard on `focused`.
 
@@ -98,15 +104,29 @@ count as one.
 
 Muting is done in the sound server (`pactl`), on every recording stream of the
 chat's processes, and read back. WebKit's own mute is the second choice: it
-closes the stream, and after it speech came seconds late in the tests. A page
-that asks for the microphone again while muted stays muted. What was said just
-before the mute can still arrive for a second.
+closes the stream, and after it speech came seconds late in the tests. What was
+said just before the mute can still arrive for a second.
 
-Hanging up takes the microphone away, ends the page's process and opens the
-site again. A notification with Mute and Hang up stays during a call; without a
+A mute ends with Unmute, with hanging up, or with the page's process. It does
+not end when the page lets go of the microphone, goes elsewhere in the site or
+asks again: then the next call starts muted.
+
+WebKit does not always tell that a page let go of the microphone, as with the
+site's own Disconnect button. So the chat also asks the sound server for its
+recording streams, every two seconds during a call. After three seconds
+without one the call is over. While WebKit's own mute is in use this cannot be
+seen, and the call shows as muted until Unmute or Hang up.
+
+Hanging up takes the microphone away, kills the page's process and opens the
+site again. Only then does the mute end, so the microphone never opens on the
+way. The sound server remembers the mute for the next stream of that name. The
+chat's next call lifts it, but another program that uses WebKitGTK and records
+before that starts muted. A notification with Mute and Hang up stays during a call; without a
 notification service, or one without buttons, a small ordinary window takes its
 place, as it does once the last game has closed. Locking the screen or going to
-sleep mutes. Quit, a crash or the bar's end ends the call.
+sleep mutes. Quit, a crash, a display that goes away or the bar's end ends the
+call. After a crash `ferestre-chat` kills the pages' processes, which could be
+too busy to notice.
 
 ## Addresses
 

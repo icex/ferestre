@@ -175,6 +175,11 @@ impl Page {
         while self.close_popup() {}
     }
 
+    /// WebKit's word for it, which can be out of date.
+    pub fn has_microphone(&self) -> bool {
+        self.view.microphone_capture_state() != MediaCaptureState::None
+    }
+
     pub fn set_muted(&self, on: bool) {
         self.view.set_microphone_capture_state(if on {
             MediaCaptureState::Muted

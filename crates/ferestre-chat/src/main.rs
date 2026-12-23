@@ -6,12 +6,13 @@
 //! clean up if that crashes.
 //!
 //! `ferestre-chat --forget-player ID` deletes what the chat keeps for a
-//! Player. It exits with 0 when nothing is left, and with 3 if that Player's
+//! Player, and with `none` in place of the ID what it keeps for games without
+//! one. It exits with 0 when nothing is left, and with 3 if that Player's
 //! chat is open.
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
@@ -59,6 +60,8 @@ fn pipe() -> Result<(OwnedFd, OwnedFd)> {
 /// Runs the window to its end. Returns this program's exit code.
 fn run() -> Result<i32> {
     check_libraries()?;
+    // The page's processes become this one's when the window crashes.
+    unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
     let view = std::env::current_exe()?.with_file_name("ferestre-chat-view");
     let (notices, theirs) = pipe()?;
     let fd = theirs.as_raw_fd();
@@ -83,12 +86,12 @@ fn run() -> Result<i32> {
     if status.success() {
         return Ok(0);
     }
-    if let Some(code) = status.code().filter(|code| *code != 101) {
-        // It has said why itself.
-        return Ok(code);
+    if status.code() == Some(ferestre_chat::EXPLAINED) {
+        return Ok(1);
     }
-    // A crash, or a panic. The page's own processes end with their window, and
-    // with them the call. Only the notification is left.
+    // A crash, a panic, or the display went away. The call has to end, and its
+    // notification to go.
+    ferestre_chat::capture::kill_children();
     if let Some(id) = last_notice(notices) {
         let _ = Command::new("gdbus")
             .args([
@@ -115,7 +118,7 @@ fn run() -> Result<i32> {
     });
     send(&Event::Error {
         code: "crashed",
-        detail: status.signal().map(|signal| format!("signal {signal}")),
+        detail: Some(status.to_string()),
     });
     Ok(1)
 }
@@ -136,7 +139,8 @@ fn notice_in(said: &str) -> Option<u32> {
 }
 
 fn forget(player: &str) -> i32 {
-    match storage::root().and_then(|root| storage::forget(&root, Some(player))) {
+    let player = (player != "none").then_some(player);
+    match storage::root().and_then(|root| storage::forget(&root, player)) {
         Ok(Forgotten::Deleted | Forgotten::NothingThere) => 0,
         Ok(Forgotten::InUse) => {
             eprintln!("The chat of this Player is open");
@@ -165,7 +169,7 @@ fn main() {
         }
         ["--forget-player", player] => forget(player),
         _ => {
-            eprintln!("usage: ferestre-chat [--forget-player ID]");
+            eprintln!("usage: ferestre-chat [--forget-player ID|none]");
             2
         }
     };

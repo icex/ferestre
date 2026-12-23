@@ -4,7 +4,7 @@
 //! goes on sending silence, so that its call stays in step. WebKit has a mute
 //! of its own, but it closes the stream, and in tests speech then arrived late
 //! by as long as the mute had lasted. It is kept for when this one cannot be
-//! confirmed, and for a page that asks for a microphone while muted.
+//! confirmed.
 //!
 //! It goes through `pactl`, which works with PipeWire and PulseAudio.
 
@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -78,6 +78,21 @@ fn family(parents: &HashMap<u32, u32>, first: u32) -> HashSet<u32> {
     }
 }
 
+/// Kills all that came from this process. A page that is busy would otherwise
+/// go on without its window, and with the microphone.
+pub fn kill_children() {
+    // One can start another before it is hit.
+    for _ in 0..3 {
+        let own = std::process::id();
+        for process in family(&parents(), own) {
+            if process != own {
+                unsafe { libc::kill(process as libc::pid_t, libc::SIGKILL) };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn parents() -> HashMap<u32, u32> {
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return HashMap::new();
@@ -122,6 +137,10 @@ fn pactl(arguments: &[&str]) -> Option<Vec<u8>> {
 
 fn own_streams() -> Option<Vec<Stream>> {
     let streams = pactl(&["-f", "json", "list", "source-outputs"])?;
+    if streams.trim_ascii() == b"[]" {
+        // Most looks end here: the rest takes longer.
+        return Some(Vec::new());
+    }
     let clients = pactl(&["-f", "json", "list", "clients"])?;
     let family = family(&parents(), std::process::id());
     Some(streams_of(&streams, &clients, &family))
@@ -131,7 +150,10 @@ fn own_streams() -> Option<Vec<Stream>> {
 #[derive(Default)]
 pub struct Streams {
     muted: AtomicBool,
-    busy: Mutex<()>,
+    watched: AtomicBool,
+    /// The streams of a page whose process was ended. They can be there for a
+    /// moment longer, and stay as they are until they are gone.
+    ending: Mutex<HashSet<u64>>,
 }
 
 impl Streams {
@@ -139,25 +161,54 @@ impl Streams {
     pub fn set(&self, muted: bool) -> bool {
         self.muted.store(muted, Ordering::SeqCst);
         // The other thread may be in the middle of it, with the old wish.
+        self.soon()
+            .is_some_and(|mut ending| mute(muted, &mut ending).is_some_and(|look| look.right()))
+    }
+
+    fn soon(&self) -> Option<MutexGuard<'_, HashSet<u64>>> {
         for _ in 0..20 {
-            if let Ok(_busy) = self.busy.try_lock() {
-                return mute(muted);
+            if let Ok(ending) = self.ending.try_lock() {
+                return Some(ending);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        false
+        None
     }
 
-    /// Sees to a stream that started since.
-    pub fn look_again(&self) {
-        if let Ok(_busy) = self.busy.lock() {
-            mute(self.muted.load(Ordering::SeqCst));
+    /// Sees to a stream that started since. Returns how many there are, or
+    /// nothing if the sound server does not say, or not that all are as wanted.
+    pub fn look_again(&self) -> Option<usize> {
+        let mut ending = self.ending.lock().ok()?;
+        mute(self.muted(), &mut ending)
+            .filter(|look| look.as_wanted)
+            .map(|look| look.streams)
+    }
+
+    /// Ends the mute with the process that recorded, which must have been
+    /// killed before this. What is left of its streams stays muted. False if
+    /// the sound server does not answer: then the mute stays.
+    pub fn let_go(&self) -> bool {
+        if !self.muted() {
+            return true;
         }
+        let Some(mut ending) = self.soon() else {
+            return false;
+        };
+        let Some(streams) = own_streams() else {
+            return false;
+        };
+        ending.extend(streams.iter().map(|stream| stream.index));
+        self.muted.store(false, Ordering::SeqCst);
+        true
     }
 
-    /// The call is over, and its mute with it.
-    pub fn forget(&self) {
-        self.muted.store(false, Ordering::SeqCst);
+    /// Whether a page could be recording, so that somebody has to look.
+    pub fn watch(&self, on: bool) {
+        self.watched.store(on, Ordering::SeqCst);
+    }
+
+    pub fn watched(&self) -> bool {
+        self.watched.load(Ordering::SeqCst)
     }
 
     pub fn muted(&self) -> bool {
@@ -165,22 +216,50 @@ impl Streams {
     }
 }
 
-/// Mutes or unmutes this program's recording streams. True only if there are
-/// any and the sound server then says that all of them are as wanted.
-fn mute(on: bool) -> bool {
-    let set = || {
-        let streams = own_streams()?;
-        let wrong: Vec<_> = streams.iter().filter(|stream| stream.muted != on).collect();
-        if wrong.is_empty() {
-            return Some(!streams.is_empty());
-        }
-        for stream in wrong {
-            let index = stream.index.to_string();
-            pactl(&["set-source-output-mute", &index, if on { "1" } else { "0" }])?;
-        }
-        Some(own_streams()?.iter().all(|stream| stream.muted == on))
-    };
-    set().unwrap_or(false)
+/// What a look at this program's recording streams found.
+struct Look {
+    streams: usize,
+    as_wanted: bool,
+}
+
+impl Look {
+    /// True only if there are any, and all of them are as wanted.
+    fn right(&self) -> bool {
+        self.streams > 0 && self.as_wanted
+    }
+}
+
+/// Drops the streams of a process that was ended, and forgets those of them
+/// that are gone.
+fn without(streams: Vec<Stream>, ending: &mut HashSet<u64>) -> Vec<Stream> {
+    ending.retain(|index| streams.iter().any(|stream| stream.index == *index));
+    streams
+        .into_iter()
+        .filter(|stream| !ending.contains(&stream.index))
+        .collect()
+}
+
+/// Mutes or unmutes this program's recording streams, and asks the sound
+/// server whether they are. Nothing if it does not answer.
+fn mute(on: bool, ending: &mut HashSet<u64>) -> Option<Look> {
+    let streams = without(own_streams()?, ending);
+    let wrong: Vec<_> = streams.iter().filter(|stream| stream.muted != on).collect();
+    if wrong.is_empty() {
+        return Some(Look {
+            streams: streams.len(),
+            as_wanted: true,
+        });
+    }
+    for stream in wrong {
+        let index = stream.index.to_string();
+        // One can end in between, and the others still have to be muted.
+        pactl(&["set-source-output-mute", &index, if on { "1" } else { "0" }]);
+    }
+    let streams = without(own_streams()?, ending);
+    Some(Look {
+        streams: streams.len(),
+        as_wanted: streams.iter().all(|stream| stream.muted == on),
+    })
 }
 
 #[cfg(test)]
@@ -219,6 +298,16 @@ mod tests {
         );
         assert_eq!(streams_of(b"", b"", &ours), []);
         assert_eq!(streams_of(b"{}", b"[]", &ours), []);
+    }
+
+    #[test]
+    fn leaves_the_streams_of_an_ended_process_alone() {
+        let stream = |index| Stream { index, muted: true };
+        let mut ending = HashSet::from([7, 8]);
+        let left = without(vec![stream(8), stream(9)], &mut ending);
+        assert_eq!(left, [stream(9)]);
+        // 7 is gone, and its number means nothing any more.
+        assert_eq!(ending, HashSet::from([8]));
     }
 
     #[test]

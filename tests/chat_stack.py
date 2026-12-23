@@ -69,6 +69,11 @@ class Stack(overlay_session.Test):
         self.game = Game(self.session, self.args, self.runtime, self.bar_dir, options=[self.args.monitor])
         output = self.session.outputs[self.args.monitor]
         time.sleep(1)
+        if self.args.session == 'sway':
+            # Sway sometimes tiles the game instead of giving it the screen.
+            subprocess.run(['swaymsg', '[title="Ferestre test game"]', 'fullscreen', 'enable'],
+                           env=self.session.env, check=True, stdout=self.session.log, timeout=20)
+            time.sleep(.5)
         self.session.move(output[0] + output[2] / 2, output[1] + output[3] / 2)
         self.click()
         self.tap('a')
@@ -147,6 +152,41 @@ class Stack(overlay_session.Test):
         time.sleep(.5)
         self.check('and the game has the keyboard', self.got(start, 'key', '43 down')
                    and len(sites.heard('key')) == count, sites.heard('key'))
+        if self.args.session != 'sway':  # There the chat keeps the keyboard over any window.
+            self.leave_chat(opened, at)
+
+    def leave_chat(self, opened, at):
+        """The player goes to another window straight from the chat."""
+        game = self.windows('_NET_ACTIVE_WINDOW')[0]
+        if self.args.session == 'x11':
+            other, window = self.start_other()
+            switch = lambda: self.session.switch(window)
+            stays = lambda: self.windows('_NET_ACTIVE_WINDOW') == [window] and other.state('foreground') == '1'
+        else:
+            state = self.runtime / 'wayland-window'
+            state.touch()
+            self.session.spawn([sys.executable, str(overlay_session.HERE / 'wayland_window.py'), str(state)],
+                               GDK_BACKEND='wayland')
+            time.sleep(2)
+            switch = self.session.switch_native
+            stays = lambda: state.read_text().split()[-1:] == ['True']
+        self.session.switch(game)
+        until('the game in front', lambda: self.windows('_NET_ACTIVE_WINDOW') == [game]
+              and self.game.state('foreground') == '1')
+        self.overlay.seen.clear()
+        self.overlay.send('open')
+        self.overlay.wait('opened')
+        time.sleep(1.5)
+        if self.green('before leaving the chat') is None:
+            self.click(*self.middle(opened['buttons']['Chat']))
+            time.sleep(1)
+        self.session.move(at[0] - 5, at[1])
+        time.sleep(.4)
+        self.click(*at)
+        time.sleep(1.5)
+        switch()
+        self.left_for('another window, from the chat', stays)
+        self.check('the chat is gone too', self.green('left the chat') is None)
 
     def middle(self, box):
         x, y = self.to_pointer(box)
