@@ -19,7 +19,14 @@ SESSION = os.environ.get('FERESTRE_TEST_CHAT_WINDOW')
 LAYER_SHELL = 'libgtk4-layer-shell.so.0'
 
 
+def note(line):
+    """For whoever looks into a failure."""
+    with (HERE / 'journal').open('a') as journal:
+        journal.write(f'{time.monotonic():.3f} chat: {line}\n')
+
+
 def say(line):
+    note(f'says {json.dumps(line)}')
     print(json.dumps(line), flush=True)
 
 
@@ -151,6 +158,7 @@ def main():
     log = (HERE / 'heard').open('a', buffering=1)
 
     def heard(line):
+        note(json.dumps(line))
         log.write(json.dumps(line) + '\n')
 
     window = kind(heard) if kind else None
@@ -159,6 +167,7 @@ def main():
         while True:
             with (HERE / 'say').open() as fifo:
                 for line in fifo:
+                    note(f'is told to say {line.strip()}')
                     if line.strip() == 'die':
                         os._exit(3)
                     print(line.strip(), flush=True)

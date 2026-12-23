@@ -31,34 +31,40 @@ import threading
 import time
 
 import overlay_session as base
-from overlay_session import until
+from overlay_session import rest, until
 
 HERE = Path(__file__).resolve().parent / 'overlay'
 KEYS = {'left': 105, 'right': 106, 'up': 103, 'down': 108, 'ctrl': 29, 'm': 50, 'pagedown': 109, 'pageup': 104,
-        'super': 125}
+        'super': 125, 'shift': 42, 'g': 34}
 base.KEYS.update(KEYS)
 PADS = 'input.bar-suppress'
 BUTTONS = {'a': 0, 'b': 1, 'x': 2, 'y': 3, 'view': 4, 'guide': 5, 'menu': 6, 'lb': 9, 'rb': 10,
            'up': 11, 'down': 12, 'left': 13, 'right': 14}
 FAMILIES = {'xbox': 1, 'playstation': 7, 'nintendo': 5}
 
+# Drawn by this test, in place of what the host has.
+HERON, OWL, LAMP, BOATS, MILES = ART = [
+    f'https://pictures.example/{name}.png' for name in ('heron', 'owl', 'lamp', 'boats', 'miles')]
+COLOURS = dict(zip(ART, ((196, 32, 160), (236, 140, 24), (240, 208, 40), (24, 150, 190), (120, 80, 220))))
+
 FRIENDS = [
-    {'gamertag': 'Cobalt Heron', 'favorite': True, 'state': 'Online',
+    {'gamertag': 'Cobalt Heron', 'favorite': True, 'state': 'Online', 'picture': HERON,
      'playing': [{'name': 'Harbour Lights', 'device': 'Scarlett', 'rich_presence': 'Night shift, day 12'}]},
-    {'gamertag': 'MarmaladeOwl', 'state': 'Online', 'playing': [{'name': 'Tin Rockets', 'device': 'WindowsOneCore'}]},
+    {'gamertag': 'MarmaladeOwl', 'state': 'Online', 'picture': OWL,
+     'playing': [{'name': 'Tin Rockets', 'device': 'WindowsOneCore'}]},
     {'gamertag': 'a very long gamertag that will not fit', 'state': 'Online',
      'playing': [{'name': 'The Extraordinarily Long Voyage of the Good Ship Persistence: Definitive Edition'}]},
-    {'gamertag': 'Quiet Fern', 'state': 'Away'},
+    {'gamertag': 'Quiet Fern', 'state': 'Away', 'picture': 'https://pictures.example/gone.png'},
     {'gamertag': 'Ștefan 猫', 'state': 'Offline'},
-    {'gamertag': 'Old Lantern', 'state': 'Offline'},
+    {'gamertag': 'Old Lantern \U0001f3ee', 'state': 'Offline'},
     {'gamertag': 'Hidden Person'},
 ]
 ACHIEVEMENTS = [
-    {'id': '1', 'name': 'First Light', 'description': 'Light the harbour lamp.', 'gamerscore': 10,
+    {'id': '1', 'name': 'First Light', 'description': 'Light the harbour lamp.', 'gamerscore': 10, 'icon': LAMP,
      'unlocked': True, 'unlocked_at': '2026-12-20T18:03:00Z'},
     {'id': '2', 'name': 'Full House', 'description': 'Moor every boat before the storm comes in from the west.',
-     'gamerscore': 25, 'unlocked': True, 'unlocked_at': '2026-12-21T21:44:00Z'},
-    {'id': '3', 'name': 'Long Haul', 'description': 'Sail 500 miles.', 'gamerscore': 50,
+     'gamerscore': 25, 'icon': BOATS, 'unlocked': True, 'unlocked_at': '2026-12-21T21:44:00Z'},
+    {'id': '3', 'name': 'Long Haul', 'description': 'Sail 500 miles.', 'gamerscore': 50, 'icon': MILES,
      'progress': {'percent': 64, 'current': '320', 'target': '500'}},
     {'id': '4', 'name': 'Steady Hands', 'description': 'Finish a delivery without a scratch.', 'gamerscore': 20,
      'progress': {'percent': 0, 'current': '0', 'target': '1'}},
@@ -79,6 +85,15 @@ READY = {
     'friends': listing(items=FRIENDS), 'achievements': listing(items=ACHIEVEMENTS),
     'battery': [82, True], 'played-s': 4980, 'player-name': 'Cobalt Heron',
 }
+
+
+def draw(url, path):
+    """A picture that is easy to find again: one colour, with a darker disc."""
+    from PIL import Image, ImageDraw
+    colour = COLOURS[url]
+    image = Image.new('RGB', (96, 96), colour)
+    ImageDraw.Draw(image).ellipse((36, 36, 60, 60), tuple(value // 3 for value in colour))
+    image.save(path, 'PNG')
 
 
 class Frames:
@@ -121,13 +136,20 @@ class Pad:
 
     def press(self, *names):
         for name in names:
-            self.map[BUTTONS[name]] = 1
-            time.sleep(.1)
-            self.map[BUTTONS[name]] = 0
-            time.sleep(.1)
+            for down in 1, 0:
+                self.map[BUTTONS[name]] = down
+                self.settle()
 
     def stick(self, x, y):
         struct.pack_into('<hh', self.map, 32, int(x * 32767), int(y * 32767))
+        self.settle()
+
+    def settle(self):
+        """Until somebody has read it: on a busy machine that can be late."""
+        before, end = self.polls(), time.monotonic() + 2 * base.SLOW
+        time.sleep(.1)
+        while self.polls() < before + 2 and time.monotonic() < end:
+            time.sleep(.01)
 
     def polls(self):
         return struct.unpack_from('<I', self.map, 56)[0]
@@ -150,11 +172,15 @@ class Rig:
         self.chat.mkdir()
         os.mkfifo(self.chat / 'say')
         self.layout = runtime / 'layout.json'
+        self.art = {}
+        for url in ART:
+            self.art[url] = runtime / url.rsplit('/', 1)[1]
+            draw(url, self.art[url])
         self.game = self.scene('game', self.bar_dir)
         self.overlay = None
         # GNOME makes its virtual keyboard with the first key, and drops that.
         self.key('a')
-        time.sleep(.3)
+        rest(.3)
 
     def scene(self, name, bar_dir, **more):
         from Xlib import display
@@ -168,8 +194,23 @@ class Rig:
              f'0,0,{size.width_in_pixels},{size.height_in_pixels}', str(log), name], **env, **more)
         child.log = log
         until('the picture', lambda: log.exists() and 'ready' in log.read_text(), 20)
-        time.sleep(.7)
+        end = time.monotonic() + 10
+        while self.front() != name and time.monotonic() < end:
+            time.sleep(.05)
+        rest(.7)
         return child
+
+    def front(self):
+        """The title of the X11 window in front."""
+        from Xlib import X, display, error
+        d = display.Display(self.session.env['DISPLAY'])
+        try:
+            active = d.screen().root.get_full_property(d.intern_atom('_NET_ACTIVE_WINDOW'), X.AnyPropertyType)
+            return active and active.value[0] and d.create_resource_object('window', active.value[0]).get_wm_name()
+        except error.XError:
+            return None  # It has gone.
+        finally:
+            d.close()
 
     def to_front(self, title):
         """As the player would with a taskbar."""
@@ -177,7 +218,9 @@ class Rig:
         d = display.Display(self.session.env['DISPLAY'])
         windows = d.screen().root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), X.AnyPropertyType).value
         self.session.switch(next(w for w in windows if d.create_resource_object('window', w).get_wm_name() == title))
-        time.sleep(1)
+        d.close()
+        until('the window to be in front', lambda: self.front() == title, 15)
+        rest(1)
 
     def start(self, family='xbox', capabilities=(PADS,), env=(), **more):
         """Starts the bar, with the layout of the last time."""
@@ -192,13 +235,16 @@ class Rig:
                     FERESTRE_TEST_CHAT_WINDOW=self.args.session, **dict(env))
         full['LD_LIBRARY_PATH'] = str(self.args.sdl)
         full.update(more)
-        self.overlay = Bar(command, full, self.session)
+        self.overlay = Bar(command, full, self.session, self.art)
         self.launch()
         self.state(**READY)
 
     def stop(self):
         if self.overlay:
-            self.overlay.send('quit')
+            if self.overlay.child.stdin:
+                self.overlay.send('quit')
+            else:
+                self.overlay.child.terminate()
             self.overlay.child.wait(5)
             self.overlay = None
 
@@ -214,7 +260,7 @@ class Rig:
         self.overlay.said().clear()
         self.overlay.send('open')
         self.opened = self.overlay.wait('opened')
-        time.sleep(.35)
+        rest(.35)
         return self.opened
 
     def close(self):
@@ -228,36 +274,41 @@ class Rig:
 
     def click(self, box):
         self.session.move(*self.pixels(box))
-        time.sleep(.05)
+        rest(.05)
         self.press_button()
 
     def press_button(self):
         self.session.button(True)
-        time.sleep(.03)
+        rest(.03)
         self.session.button(False)
-        time.sleep(.12)
+        rest(.12)
 
     def key(self, *names):
         for name in names:
             self.session.key(name, True)
         for name in reversed(names):
             self.session.key(name, False)
-        time.sleep(.08)
+        rest(.08)
 
     def tab(self, name):
+        """Presses one of the bar's buttons. It says so for those of widgets."""
+        heard = lambda: sum('"pressed"' in line for line in self.overlay.journal)
+        before, end = heard(), time.monotonic() + 5 * base.SLOW
         self.click(self.opened['buttons'][name])
+        while name not in ('Menu', 'Resume') and heard() == before and time.monotonic() < end:
+            time.sleep(.02)
 
     def say(self, **event):
         with (self.chat / 'say').open('w') as fifo:
             fifo.write(json.dumps(event) + '\n')
-        time.sleep(.15)
+        rest(.15)
 
     def heard(self):
         path = self.chat / 'heard'
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def shot(self, name):
-        time.sleep(.25)
+        rest(.25)
         self.shots += 1
         # On its own, so that the pointer's highlight is not in every picture.
         return self.session.shot(self.args.out / f'{self.args.prefix}{name}.png')
@@ -272,18 +323,36 @@ class Rig:
 
 
 class Bar(base.Overlay):
-    def __init__(self, command, env, session):
+    def __init__(self, command, env, session, art=None, stdin=subprocess.PIPE):
         import queue
-        self.child = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, text=True,
+        self.child = subprocess.Popen(command, env=env, stdin=stdin, text=True,
                                       stdout=subprocess.PIPE, stderr=session.log, start_new_session=True)
         session.children.append(self.child)
-        self.events, self.seen = queue.Queue(), []
+        # {address: file} of the pictures there are; None without a worker to
+        # ask for them.
+        self.art, self.writing = art, threading.Lock()
+        self.events, self.seen, self.journal = queue.Queue(), [], []
         threading.Thread(target=self.read, daemon=True).start()
         self.ready = self.wait('ready', 20)
 
+    def read(self):
+        for line in self.child.stdout:
+            self.journal.append(f'{time.monotonic():.3f} bar: {line.strip()}')
+            event = json.loads(line)
+            self.events.put(event)
+            request = event.get('request')
+            if self.art is not None and isinstance(request, dict) and 'picture' in request:
+                url = request['picture']['url']
+                path = self.art.get(url)
+                self.send('state ' + json.dumps({'picture': {'url': url, 'path': path and str(path)}}))
+
+    def send(self, command):
+        with self.writing:
+            super().send(command)
+
     def said(self):
         """Everything it said so far, or since `seen` was cleared."""
-        time.sleep(.1)
+        rest(.1)
         while not self.events.empty():
             self.seen.append(self.events.get())
         return self.seen
@@ -302,7 +371,7 @@ class Bar(base.Overlay):
 ALL = ('Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Chat')
 TROUBLE = {
     'loading': 'loading', 'empty': 'ready', 'offline': 'offline', 'sign-in': 'sign-in-needed',
-    'refused': 'refused', 'too-old': 'too-old', 'wait': {'throttled': {'retry_after_s': 95}},
+    'refused': 'refused', 'failed': 'failed', 'wait': {'throttled': {'retry_after_s': 95}},
 }
 AUDIO = {
     'loading': None, 'empty': 'no-match', 'offline': 'ambiguous',
@@ -327,7 +396,7 @@ def shots(rig):
             for _ in range(2):
                 if widget not in rig.visible():
                     rig.tab(widget)
-                    time.sleep(.4)
+                    rest(.4)
             if widget not in rig.visible():
                 raise RuntimeError(f'{widget} did not come up')
             rig.session.move(*rig.away)
@@ -342,9 +411,14 @@ def shots(rig):
         for widget in ALL[3:]:
             rig.tab(widget)
         rig.session.move(*rig.away)
-        time.sleep(.6)
+        rest(.6)
         rig.shot('all')
     each('ready', ALL)
+    # Other scripts and emoji, which take fonts of their own.
+    rig.state(friends=listing(items=[dict(friend, state='Online') for friend in FRIENDS[4:6]]))
+    rest(1)
+    each('names', ['Friends'])
+    rig.state(**READY)
     if rig.args.few:
         few(rig, compact)
         return
@@ -357,7 +431,9 @@ def shots(rig):
             aside.rename(rig.frames.path)
         # Without the launch the earlier data stays, so start from nothing.
         rig.launch(id=f'{len(name):016}')
-        update = {'played-s': 4980, 'player-name': 'Cobalt Heron', 'friends': listing(status), 'achievements': listing(status), 'battery': [9, False]}
+        why = {'message': 'Its answer made no sense.'} if name == 'failed' else {}
+        update = {'played-s': 4980, 'player-name': 'Cobalt Heron', 'friends': listing(status, **why),
+                  'achievements': listing(status, **why), 'battery': [9, False]}
         if AUDIO.get(name):
             update['audio'] = {'status': AUDIO[name]}
         rig.state(**update)
@@ -366,16 +442,28 @@ def shots(rig):
             rig.state(stop='nothing')
         if name == 'offline':
             rig.state(stop='unavailable')
-        time.sleep(.3)
+        rest(1)
         each(f'state-{name}', ('Session', 'Audio', 'Performance', 'Friends', 'Achievements')
              if name in AUDIO else ('Friends', 'Achievements'))
+    # An older client: both lists have no place on the bar, which gets shorter.
+    rig.launch(id='00000000000000ab')
+    rig.state(friends=listing('too-old'), achievements=listing('too-old'))
+    rig.close()
+    rig.open()
+    rig.tab('Settings')
+    rig.session.move(*rig.away)
+    rest(.4)
+    rig.shot('state-too-old')
+    rig.tab('Settings')
     rig.launch(id='00000000000000aa')
+    rig.close()
+    rig.open()
     rig.state(**dict(READY, friends=listing('offline', FRIENDS, stale=True, as_of=now() - 4000),
                      achievements=listing({'throttled': {'retry_after_s': 30}}, ACHIEVEMENTS, stale=True,
                                           as_of=now() - 300),
                      audio={'status': 'ready', 'volume': 1.3, 'muted': True}))
     rig.frames.fps = 47
-    time.sleep(2)
+    rest(2)
     each('state-stale', ('Audio', 'Performance', 'Friends', 'Achievements'))
     few(rig, compact)
 
@@ -389,10 +477,10 @@ def few(rig, compact):
     def show(widget):
         if widget not in rig.now_open():
             rig.tab(widget)
-            time.sleep(.3)
+            rest(.3)
 
     show('Chat')
-    time.sleep(.3)
+    rest(.3)
     rig.say(event='call', site='discord', state='ringing', muted=False)
     rig.session.move(*rig.away)
     rig.shot('call-ringing')
@@ -418,7 +506,7 @@ def few(rig, compact):
         rig.open()
         if 'Session' in rig.now_open():
             rig.pad.press('rb')
-        time.sleep(.2)
+        rest(.2)
         rig.shot(f'pad-{family}')
         if family == 'xbox':
             rig.pad.press('menu')
@@ -426,18 +514,20 @@ def few(rig, compact):
             rig.pad.press('b')
             rig.tab('Session') if 'Session' not in rig.now_open() else None
             rig.tab('Menu')
+            rest(.5)
             rig.pad.press('down', 'a')
+            rest(.3)
             rig.session.move(*rig.away)
             rig.shot('stop-question')
             rig.pad.press('b')
             show('Chat')
-            time.sleep(.4)
+            rest(.4)
             for _ in range(12):
                 if any(line['cmd'] == 'focus' for line in rig.heard()[-3:]):
                     break
                 rig.pad.press('rb')
             rig.say(event='want-keyboard', on=True)
-            time.sleep(.2)
+            rest(.2)
             rig.shot('keyboard')
             rig.pad.press('b')
         rig.close()
@@ -448,11 +538,11 @@ def few(rig, compact):
     rig.layout.write_text(json.dumps(saved))
     rig.start()
     rig.open()
-    time.sleep(1)
+    rest(1)
     rig.close()
-    time.sleep(1.2)
+    rest(1.2)
     rig.state(unlocked=ACHIEVEMENTS[1])
-    time.sleep(.4)
+    rest(.4)
     rig.shot('closed-pinned')
     rig.stop()
 
@@ -483,6 +573,19 @@ def idle(rig):
         return (int(times[11]) + int(times[12])) / ticks, switches
 
     results = {}
+
+    def measure(name):
+        time.sleep(3)
+        polls, before = rig.pad.polls(), spent()
+        time.sleep(30)
+        after = spent()
+        # A thread that ended in between takes its count with it.
+        woken = sum(count - before[1].get(thread, 0) for thread, count in after[1].items())
+        results[name] = {'cpu_percent': round((after[0] - before[0]) / 30 * 100, 3),
+                         'wakeups_per_s': round(woken / 30, 2),
+                         'controller_reads': rig.pad.polls() - polls}
+        print(name, results[name], flush=True)
+
     rig.frames.fps = 118
     for name, pinned, times in (('nothing pinned', [], 1), ('performance pinned', ['performance'], 1),
                                 ('performance pinned, opened often', ['performance'], 12)):
@@ -498,22 +601,31 @@ def idle(rig):
             rig.overlay.wait('opened')
             rig.overlay.send('close')
             rig.overlay.wait('closed')
-        time.sleep(3)
-        polls = rig.pad.polls()
-        before = spent()
-        time.sleep(30)
-        after = spent()
-        # A thread that ended in between takes its count with it.
-        woken = sum(count - before[1].get(thread, 0) for thread, count in after[1].items())
-        results[name] = {'cpu_percent': round((after[0] - before[0]) / 30 * 100, 3),
-                         'wakeups_per_s': round(woken / 30, 2),
-                         'controller_reads': rig.pad.polls() - polls}
-        print(name, results[name], flush=True)
-    rig.check('the closed bar sleeps with nothing pinned', results['nothing pinned']['wakeups_per_s'] < 1
-              and results['nothing pinned']['cpu_percent'] < .1, results['nothing pinned'])
-    once, often = (results[name]['wakeups_per_s'] for name in list(results)[1:])
+        measure(name)
+
+    # The one a game has, which also waits for the controller's button.
+    import overlay_checks
+    rig.stop()
+    os.killpg(rig.game.pid, signal.SIGTERM)
+    env = dict(rig.session.env, FERESTRE_TEST_PAD=str(rig.runtime / 'pad'), LD_LIBRARY_PATH=str(rig.args.sdl),
+               XDG_STATE_HOME=str(rig.runtime / 'state'))
+    rig.overlay = Bar([str(rig.args.overlay)], env, rig.session)
+    launch = overlay_checks.FakeLaunch(rig, 1, player=None)
+    until('the launch', lambda: launch.said)
+    rig.game = rig.scene('game', launch.dir)
+    rig.open()
+    rig.close()
+    measure('login')
+    launch.end()
+
+    login, nothing = results['login'], results['nothing pinned']
+    rig.check('the closed bar sleeps with nothing pinned', nothing['wakeups_per_s'] < 1
+              and nothing['cpu_percent'] < .1, nothing)
+    once, often = (results[name]['wakeups_per_s'] for name in list(results)[1:3])
     rig.check('opening it often leaves nothing more running', often < once * 1.5 + 2, (once, often))
-    rig.check('it does not read the controller', all(r['controller_reads'] == 0 for r in results.values()), results)
+    rig.check('it does not read the controller', not any(r['controller_reads'] for r in results.values() if r != login),
+              results)
+    rig.check('and in a game only that', login['wakeups_per_s'] < 130 and login['cpu_percent'] < 1, login)
     return results
 
 
@@ -527,6 +639,8 @@ def main():
     parser.add_argument('--few', action='store_true', help='without a picture of every state')
     parser.add_argument('--overlay', type=Path, required=True)
     parser.add_argument('--sdl', type=Path, required=True, help='the folder with the fake SDL')
+    parser.add_argument('--ferestre', type=Path, help='the command line program, for checks')
+    parser.add_argument('--tone', type=Path, help='tests/bar_audio/tone.c, for checks')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--window-manager', default='openbox')
     parser.add_argument('--wlr-renderer', default='pixman')

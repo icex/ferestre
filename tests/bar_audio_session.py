@@ -171,6 +171,17 @@ class Control:
         return self.child.wait(timeout=5)
 
 
+def write_config(home):
+    """A sink that goes nowhere, and Wine's sound through PipeWire."""
+    os.makedirs(home + "/.config/pipewire/pipewire.conf.d")
+    with open(home + "/.config/pipewire/pipewire.conf.d/sink.conf", "w") as f:
+        f.write("context.objects = [ { factory = adapter args = {"
+                " factory.name = support.null-audio-sink node.name = nowhere"
+                " media.class = Audio/Sink audio.position = [ FL FR ] } } ]\n")
+    with open(home + "/.asoundrc", "w") as f:
+        f.write("pcm.!default { type pipewire }\nctl.!default { type pipewire }\n")
+
+
 def start_servers():
     for name in SERVERS:
         servers[name] = spawn([name], stdout=quiet(name), stderr=quiet(name))
@@ -203,13 +214,7 @@ def main():
 
     os.makedirs(RUN, 0o700)
     home = WORK + "/home"
-    os.makedirs(home + "/.config/pipewire/pipewire.conf.d")
-    with open(home + "/.config/pipewire/pipewire.conf.d/sink.conf", "w") as f:
-        f.write("context.objects = [ { factory = adapter args = {"
-                " factory.name = support.null-audio-sink node.name = nowhere"
-                " media.class = Audio/Sink audio.position = [ FL FR ] } } ]\n")
-    with open(home + "/.asoundrc", "w") as f:
-        f.write("pcm.!default { type pipewire }\nctl.!default { type pipewire }\n")
+    write_config(home)
     for name in [n for n in os.environ if n.startswith(("PULSE_", "PIPEWIRE_", "FERESTRE_"))]:
         del os.environ[name]
     os.environ.update(HOME=home, XDG_RUNTIME_DIR=RUN, WINEDEBUG="-all",

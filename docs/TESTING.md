@@ -223,6 +223,7 @@ gives `ferestre-overlay` made-up data on its standard input.
 tests/run-overlay-widgets.sh          # the checks, and what the closed bar costs
 tests/run-overlay-widgets.sh shots    # a picture of every widget in every state
 CHECKS="chat pinned" tests/run-overlay-widgets.sh checks   # only some
+SLOW=3 GSK_RENDERER=cairo tests/run-overlay-widgets.sh checks   # on a busy machine
 ```
 
 `tests/overlay_checks.py` does what a player would: goes everywhere with a
@@ -231,19 +232,38 @@ device), keyboard and mouse, moves, pins and closes widgets, stops the game,
 and uses the chat's window, on-screen keyboard and call buttons with
 `tests/overlay/fake_chat.py` in place of the chat. It reads the focus and the
 names from the screen reader's interface, and looks at what the picture under
-the bar received. It also runs the login's own bar, without arguments, with two
-made-up launches, and a game that minimizes itself without the focus
-(`SESSION=kwin` runs the checks on KWin, where that takes a restart of the bar,
-and `SESSION=gnome` on GNOME Shell).
-The same checks lock the screen (`tests/overlay/fake_logind.py` on a private
-system bus, the X11 screen saver, and i3lock), go to another desktop or program
-with the bar or the chat open, change the Player during a call, show one
-controller twice as Steam Input does, and use the bar for more than half a
-minute with a controller alone.
+the bar received. `SESSION=kwin` runs the checks on KWin and `SESSION=gnome` on
+GNOME Shell. What the bar and the chat said during a check that failed is in
+`failed-NAME.txt` beside its picture.
+
+Some checks run the login's own bar, as `ferestre run` starts it:
+
+- `service`, `minimizing`, `desktops`, `two_players`: made-up launches, one or
+  two at once, and a game that minimizes itself without the focus. On KWin and
+  GNOME that takes a restart of the bar.
+- `workers`: two games of two Players. A stand-in for the Xodus client
+  (`crates/ferestre-core/tests/fixtures/fake-social-client.sh`) gives the
+  friends, the achievements and the unlocks, and the pictures are on the disk
+  already. The bar is opened by the Xbox button, by `ferestre bar toggle` and,
+  on X11, by the shortcut. It has to end by itself after the last game.
+- `sound` (X11): the volume of a program under Wine
+  (`tests/bar_audio/tone.c`) on a private PipeWire that plays into nothing.
+- `launched`: `ferestre run` itself, from its start to Stop in the bar's menu,
+  with the stand-ins of `tests/test_bar_launch.py` for the game, Proton and
+  Wine.
+
+The checks also lock the screen: `locking` with `tests/overlay/fake_logind.py` on
+a private system bus and with the X11 screen saver, `lockers` with i3lock and
+`tests/overlay/locker.py`, which nobody announces, over the open bar and over
+what is pinned. They go to another desktop or program with the bar or the chat
+open, change the Player during a call, show one controller twice as Steam Input
+does, and use the bar for more than half a minute with a controller alone, also
+with its stick stuck.
 `idle` measures processor time and wake-ups of the closed bar for half a
-minute, with nothing pinned, with the counter, and after opening the bar many
-times. `shots` judges nothing; look
-at the pictures in `/var/tmp/ferestre-overlay-test/out/shots`.
+minute each: with nothing pinned, with the counter, after opening the bar many
+times, and of the login's bar in a game, which waits for the controller's
+button. `shots` judges nothing; look at the pictures in
+`/var/tmp/ferestre-overlay-test/out/shots`.
 
 ### The in-game bar's chat
 

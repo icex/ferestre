@@ -29,6 +29,7 @@ void SDL_QuitSubSystem(uint32_t flags) { (void)flags; }
 int SDL_SetHint(const char *name, const char *value) { (void)name; (void)value; return 1; }
 void SDL_PumpEvents(void) { pad->polls++; }
 int SDL_PollEvent(void *event) { (void)event; return 0; }
+void SDL_GameControllerUpdate(void) { }
 int SDL_NumJoysticks(void) { return pad->present; }
 int SDL_JoystickGetDeviceInstanceID(int index) { return index + 1; }
 int SDL_IsGameController(int index) { return index < 2; }

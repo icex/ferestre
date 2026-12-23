@@ -30,3 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         at-spi2-core gir1.2-atspi-2.0 fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
+# Gamertags can hold emoji and any script. Without these the pictures show a
+# box where a desktop shows the character.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        fonts-noto-color-emoji fonts-droid-fallback \
+    && rm -rf /var/lib/apt/lists/*

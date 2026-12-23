@@ -34,6 +34,28 @@ Sway's configuration, for example:
 bindsym Mod4+Shift+g exec /home/me/Ferestre.AppImage bar toggle
 ```
 
+## What is in it
+
+- **Session**: the game, the Player, the time played, and Stop, which asks the
+  game to close and never ends it by force.
+- **Audio**: the volume of the game alone.
+- **Performance**: the frame rate. It can stay on screen when the bar is closed.
+- **Achievements** (Xbox games): the game's list. While you play, a notice says
+  what you just unlocked.
+- **Friends**: who is online and what they play. They are the friends of the
+  Player that the game was started with.
+- **Chat**: Discord or Xbox chat, in a window of its own ([CHAT.md](CHAT.md)).
+
+The two lists are read when you look at them, not before. If one cannot be
+read, the widget says why. Both need an Xodus client that knows them. With an
+older one the bar leaves them out and its Settings says so; after an update of
+the client they are there from the next game on.
+
+Friends' pictures and achievement icons come from Xbox's picture servers,
+without your account, and are kept in `~/.cache/ferestre/bar-pictures`.
+
+While the screen is locked nothing of the bar is shown, and it does not open.
+
 ## Where it works
 
 - Settings says why when it cannot be used: a Gamescope session, a desktop with

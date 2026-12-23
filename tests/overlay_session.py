@@ -42,12 +42,18 @@ from PIL import Image
 KEYS = {'esc': 1, 'tab': 15, 'enter': 28, 'a': 30, 'space': 57, 'b': 48, 'c': 46, 'w': 17,
         'left': 105}
 WIDTH, HEIGHT = 1280, 720
+# How much longer to wait for everything, for a busy machine.
+SLOW = float(os.environ.get('SLOW', 1))
 # What must never reach the game while the panel is open.
 INPUT = ('key', 'char', 'button', 'raw-key', 'raw-button', 'async')
 
 
+def rest(seconds):
+    time.sleep(seconds * SLOW)
+
+
 def until(what, check, timeout=5.0):
-    end = time.monotonic() + timeout
+    end = time.monotonic() + timeout * SLOW
     while True:
         found = check()
         if found:
@@ -136,7 +142,10 @@ class Session:
             try:
                 child.wait(5)
             except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 class KWin(Session):
@@ -426,7 +435,7 @@ class Overlay:
         self.child.stdin.flush()
 
     def wait(self, kind, timeout=7.0):
-        end = time.monotonic() + timeout
+        end = time.monotonic() + timeout * SLOW
         while True:
             try:
                 event = self.events.get(timeout=max(end - time.monotonic(), .001))
