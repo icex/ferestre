@@ -1,6 +1,6 @@
 # Ferestre 0.1.37
 
-Pairs with runtime 11.0.20261222.1. **Settings → Choose default runtime** selects it once it is installed. A game with its own runtime choice keeps it: set it back to the default in **Edit launch settings → Proton** to get this runtime's fixes.
+Pairs with runtime 11.0.20261223.1. **Settings → Choose default runtime** selects it once it is installed. A game with its own runtime choice keeps it: set it back to the default in **Edit launch settings → Proton** to get this runtime's fixes.
 
 ## Store add-ons and Unity games
 
@@ -9,6 +9,10 @@ Pairs with runtime 11.0.20261222.1. **Settings → Choose default runtime** sele
 - **New recipes:** Crossout Remastered (Playable, through its BattlEye launcher) and Trailmakers (Playable, with issues: blueprints made on Windows or Xbox do not appear, since Xbox cloud saves are not synced). Both were checked by the player who sent them.
 
 Thanks to HeavyLvy for the fixes, the test and both recipes.
+
+## Saves
+
+- **A save made just before quitting is no longer lost.** Many games save in the background. If the game closed while that save was still being written, it was dropped, along with any save waiting behind it; the previous save stayed intact. The runtime now finishes both before the game closes. This applies to a normal exit, not to a game that crashes or is killed.
 
 ## Launcher
 
@@ -20,9 +24,6 @@ Thanks to HeavyLvy for the fixes, the test and both recipes.
 ## Tested
 
 - The runtime test suite on a build of these pins: the DLC ownership check fails on runtime 11.0.20261202.1 and passes on this one.
+- Quitting at ten different moments during a 4 MB save: every save was lost before the fix, and all of them were kept in three runs with it.
 - Stardew Valley to its main menu and a normal quit, on both runtimes, and Minecraft Dungeons II for two minutes on the new one.
 - Not tested by us: Trailmakers and Crossout Remastered in the game itself. Those results are HeavyLvy's.
-
-## Known issue
-
-- A save submitted at the very moment a game exits can be lost if it is only half written. This is not new: runtime 11.0.20261202.1 does the same.

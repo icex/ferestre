@@ -91,7 +91,7 @@
     },
     "xgameruntime": {
       "repository": "https://github.com/icex/xgameruntime.git",
-      "commit": "0aa665772d37ee90cc580b7135f1767b56a798af",
+      "commit": "448829d9d2acd727f2dec99bd374f0cd2533014c",
       "upstream": "https://github.com/xodus-gaming/xgameruntime.git",
       "upstream_commit": "64aebcabb8c66121eae25d3bf0ace4b582ebb0da",
       "modified_paths": [
@@ -143,7 +143,7 @@
     },
     "wine": {
       "repository": "https://github.com/icex/wine.git",
-      "commit": "4c2fa251be88ac3932d96d833e2fbf96565d1bd6",
+      "commit": "e8481e1e8ea90d35a43d8f845b2c54924bcbb407",
       "upstream": "https://github.com/xodus-gaming/wine.git",
       "upstream_commit": "b1dd32734a34472a28eb5be9922df06e07ac0834",
       "modified_paths": [
@@ -257,7 +257,7 @@
     },
     "proton": {
       "repository": "https://github.com/icex/Proton-UWP.git",
-      "commit": "567f63128a69bfee67b90b4b055e2dabc0621d33",
+      "commit": "3dd7424f64493f9ca50aeefde6e6772d8f2c19d0",
       "upstream": "https://github.com/xodus-gaming/Proton.git",
       "upstream_commit": "7c0b435495814349735c913fde78da906aecea52",
       "modified_paths": [
