@@ -523,31 +523,62 @@ with open({str(out)!r}, "a") as f:
         run.wait(25)
         self.assertEqual(run.returncode, 0, self.errors())
 
+    def image_files(self, name, overlay):
+        """What an AppImage with this overlay has in it, in a folder."""
+        files = self.home / name
+        (files / "usr/lib/ferestre/client").mkdir(parents=True)
+        (files / "usr/lib/ferestre/scripts").symlink_to(REPO / "scripts")
+        (files / "usr/bin").mkdir()
+        shutil.copy2(BINARY, files / "usr/bin/ferestre")
+        shutil.copy2(overlay, files / "usr/bin/ferestre-overlay")
+        shutil.copy2(REPO / "packaging/appimage/AppRun", files / "AppRun")
+        (files / "AppRun").chmod(0o755)
+        self.script(files / "usr/lib/ferestre/client/xodus-cli", "#!/bin/sh\nexit 1\n")
+        (files / "usr/lib/ferestre/VERSION").write_text(f"v-{name}\n")
+        return files
+
+    def test_an_appimage_without_fuse_shares_its_files_with_the_overlay(self):
+        starts = self.overlay_program("sys.exit(1)")
+        overlay = Path(self.env.pop("FERESTRE_OVERLAY"))
+        # As --appimage-extract-and-run calls it. Mounting would fail again.
+        files = self.image_files("appimage_extracted_0123", overlay)
+        image = self.home / "Ferestre.AppImage"
+        self.script(image, f"#!/bin/sh\ntouch {self.home}/image-ran\nexit 127\n")
+        run = self.launch(program=files / "AppRun", APPDIR=str(files), APPIMAGE=str(image))
+        self.seen(run)
+        self.until(starts)
+        [args, env, *_] = starts()[0]
+        self.assertEqual(args, [])
+        self.assertEqual(env["XODUS_CLI_DIR"], f"{files}/usr/lib/ferestre/client")
+        self.assertFalse((self.home / "image-ran").exists())
+
     def test_an_appimage_gives_the_overlay_a_mount_of_its_own(self):
         starts = self.overlay_program("sys.exit(1)")
         overlay = Path(self.env.pop("FERESTRE_OVERLAY"))
+        # A system that has neither layer-shell library, so the image's count.
+        (self.home / "bin").mkdir()
+        self.script(self.home / "bin/ldconfig", "#!/bin/sh\necho '0 libs found'\n")
+        self.env["PATH"] = f"{self.home}/bin:{self.env['PATH']}"
+        libraries = {"FERESTRE_LAYER_SHELL_LIBRARY": "libgtk4-layer-shell.so.0",
+                     "FERESTRE_GTK3_LAYER_SHELL_LIBRARY": "libgtk-layer-shell.so.0"}
         # Two mounts of one image, with the shipped AppRun: the launch's, and
         # the one the image makes when it is run again.
-        for name in ("first", "second"):
-            mount = self.home / name
-            (mount / "usr/lib/ferestre/client").mkdir(parents=True)
-            (mount / "usr/lib/ferestre/scripts").symlink_to(REPO / "scripts")
-            (mount / "usr/bin").mkdir()
-            shutil.copy2(BINARY, mount / "usr/bin/ferestre")
-            shutil.copy2(overlay, mount / "usr/bin/ferestre-overlay")
-            shutil.copy2(REPO / "packaging/appimage/AppRun", mount / "AppRun")
-            (mount / "AppRun").chmod(0o755)
-            self.script(mount / "usr/lib/ferestre/client/xodus-cli", "#!/bin/sh\nexit 1\n")
-            (mount / "usr/lib/ferestre/VERSION").write_text(f"v-{name}\n")
-        first, second = self.home / "first", self.home / "second"
+        first, second = (self.image_files(name, overlay) for name in ("first", "second"))
+        for mount in (first, second):
+            (mount / "usr/lib/ferestre/layer-shell").mkdir()
+            for library in libraries.values():
+                (mount / "usr/lib/ferestre/layer-shell" / library).touch()
         image = self.home / "Ferestre.AppImage"
         self.script(image, f'''#!/bin/sh
 echo "$*" > {self.home}/image-args
 export APPDIR={second} APPIMAGE={image}
 exec {second}/AppRun "$@"
 ''')
+        # Without these it may not be able to mount itself again.
+        mounting = {"TMPDIR": str(self.home / "tmp"), "FUSERMOUNT_PROG": "/my/fusermount"}
+        (self.home / "tmp").mkdir()
         run = self.launch(program=first / "AppRun", APPDIR=str(first), APPIMAGE=str(image),
-                          XDG_DATA_DIRS=f"{first}/usr/share:/usr/share")
+                          XDG_DATA_DIRS=f"{first}/usr/share:/usr/share", **mounting)
         self.seen(run)
         self.until(starts)
         self.assertEqual((self.home / "image-args").read_text(), "bar overlay\n")
@@ -559,6 +590,9 @@ exec {second}/AppRun "$@"
         self.assertEqual(env["XDG_DATA_DIRS"], "/usr/share")
         self.assertEqual(env["FERESTRE_PACKAGE_VERSION"], "v-second")
         self.assertEqual(env["APPDIR"], str(second))
+        for name, library in libraries.items():
+            self.assertEqual(env[name], f"{second}/usr/lib/ferestre/layer-shell/{library}")
+        self.assertEqual({name: env.get(name) for name in mounting}, mounting)
 
     def as_steams_reaper(self):
         """Take in what a launch leaves behind, as Steam does. The shortcut

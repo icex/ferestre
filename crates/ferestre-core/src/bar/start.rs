@@ -75,6 +75,9 @@ const ENVIRONMENT: &[&str] = &[
     "FERESTRE_LAYER_SHELL_LIBRARY",
     "FERESTRE_GTK3_LAYER_SHELL_LIBRARY",
     "FERESTRE_PACKAGE_VERSION",
+    // Where an AppImage mounts itself, and with which helper.
+    "TMPDIR",
+    "FUSERMOUNT_PROG",
 ];
 
 /// Starts of the overlay for one launch, the first included.
