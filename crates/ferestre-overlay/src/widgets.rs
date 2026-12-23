@@ -48,8 +48,10 @@ const MAX_ROWS: usize = 200;
 
 // Pieces.
 
-pub fn name(widget: &impl IsA<gtk::Accessible>, text: &str) {
+pub fn name(widget: &(impl IsA<gtk::Accessible> + IsA<gtk::Widget>), text: &str) {
     widget.update_property(&[accessible::Property::Label(text)]);
+    // For the page's own tips: nothing gives the label back.
+    widget.set_widget_name(text);
 }
 
 pub fn label(text: &str, class: &str) -> gtk::Label {
@@ -275,7 +277,6 @@ impl Session {
     pub fn render(&self, state: &State) {
         let Some(launch) = &state.launch else { return };
         self.game.set_label(&launch.name);
-        self.game.set_tooltip_text(Some(&launch.name));
         let player = match (&state.player_name, &launch.player) {
             (Some(name), _) => name,
             (None, Some(_)) => "Signed in",
@@ -405,7 +406,6 @@ impl Audio {
             "Mute the game"
         };
         name(&self.mute, text);
-        self.mute.set_tooltip_text(Some(text));
         if muted {
             self.scale.add_css_class("off");
         } else {
@@ -573,7 +573,6 @@ impl Performance {
                 let button = gtk::Button::builder()
                     .child(&line)
                     .css_classes(["stat"])
-                    .tooltip_text(*about)
                     .build();
                 list.append(&button);
                 (button, value)
@@ -1222,7 +1221,6 @@ pub fn call_buttons(call: &Call, acts: &Acts, class: &str) -> [gtk::Button; 2] {
         (&end, hang_up, Act::HangUp),
     ] {
         button.add_css_class(class);
-        button.set_tooltip_text(Some(text));
         let acts = acts.clone();
         button.connect_clicked(move |_| acts(act.clone()));
     }

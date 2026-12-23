@@ -163,6 +163,31 @@ fullscreen Direct3D 9 minimizes itself when the panel takes the focus; the
 It uses Ubuntu's Wine, not Ferestre's runtime, and no real monitor, mouse or
 graphics-heavy game, so it does not replace a try on a desktop.
 
+### The in-game bar's widgets
+
+**`tests/run-overlay-widgets.sh`** starts private Sway and X11 sessions in the
+same container, with a picture in place of the game and the network off, and
+gives `ferestre-overlay` made-up data on its standard input.
+
+```sh
+tests/run-overlay-widgets.sh          # the checks, and what the closed bar costs
+tests/run-overlay-widgets.sh shots    # a picture of every widget in every state
+CHECKS="chat pinned" tests/run-overlay-widgets.sh checks   # only some
+```
+
+`tests/overlay_checks.py` does what a player would: goes everywhere with a
+controller (`tests/overlay/fake_sdl.c` in place of SDL, no real or virtual
+device), keyboard and mouse, moves, pins and closes widgets, stops the game,
+and uses the chat's window, on-screen keyboard and call buttons with
+`tests/overlay/fake_chat.py` in place of the chat. It reads the focus and the
+names from the screen reader's interface, and looks at what the picture under
+the bar received. It also runs the login's own bar, without arguments, with two
+made-up launches, and a game that minimizes itself without the focus
+(`SESSION=kwin` runs the checks on KWin, where that takes a restart of the bar).
+`idle` measures processor time and wake-ups of the closed bar for half a
+minute, with nothing pinned and with the counter. `shots` cannot fail; look at
+the pictures in `/var/tmp/ferestre-overlay-test/out/shots`.
+
 ### README screenshots
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from

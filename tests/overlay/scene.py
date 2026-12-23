@@ -2,13 +2,16 @@
 tests/overlay_widgets.py. It writes down every key, button and motion it gets.
 
     scene.py light|busy X,Y,WIDTH,HEIGHT LOG [TITLE]
+
+With FERESTRE_TEST_MINIMIZES set it minimizes itself when it loses the focus,
+as games in exclusive fullscreen do.
 """
 import os
 import random
 import sys
 
 from PIL import Image, ImageDraw
-from Xlib import X, Xatom, display
+from Xlib import X, Xatom, Xutil, display, protocol
 
 
 def picture(kind, width, height):
@@ -68,6 +71,14 @@ def main():
         if event.type in names:
             detail = event.detail if event.type not in (X.MotionNotify,) else f'{event.root_x},{event.root_y}'
             log.write(f'{names[event.type]} {detail}\n')
+        # A grab moves the focus too, but only for its own time.
+        if (event.type == X.FocusOut and event.mode in (X.NotifyNormal, X.NotifyWhileGrabbed)
+                and event.detail != X.NotifyPointer and os.environ.get('FERESTRE_TEST_MINIMIZES')):
+            state = protocol.event.ClientMessage(
+                window=window, client_type=atom('WM_CHANGE_STATE'), data=(32, [Xutil.IconicState, 0, 0, 0, 0]))
+            screen.root.send_event(state, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+            d.flush()
+            log.write('minimized\n')
 
 
 main()

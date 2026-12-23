@@ -589,6 +589,15 @@ class Test:
             return False
 
     def picture(self, name, opened):
+        """It fades in, which takes longer the first time."""
+        end = time.monotonic() + 1.5
+        while True:
+            good, detail = self.look(name, opened)
+            if good or time.monotonic() > end:
+                return self.check(f'{name}: the panel is over the game', good, detail)
+            time.sleep(.1)
+
+    def look(self, name, opened):
         image = self.session.shot(self.args.out / f'{name}.png')
         # Between the first button and the edge, where the bar is plain.
         left, top, width, height = opened['panel']
@@ -596,11 +605,10 @@ class Test:
         output = next(o for o in self.session.outputs if o[0] <= x < o[0] + o[2])
         scale = image.width / self.session.size[0]
         at = lambda px, py: image.getpixel((round(px * scale), round(py * scale)))
-        panel, beside = at(x, y), at(output[0] + output[2] * .3, output[1] + output[3] * .5)
+        panel, beside = at(x, y), at(output[0] + output[2] * .04, output[1] + output[3] * .5)
         near = lambda a, b: all(abs(p - q) < 40 for p, q in zip(a, b))
-        return self.check(f'{name}: the panel is over the game', near(panel, (28, 28, 30))
-                          and beside[0] > 120 and beside[1] < 40 and near(beside, (beside[0], 0, beside[0])),
-                          f'panel {panel}, game {beside}')
+        return (near(panel, (28, 28, 30)) and beside[0] > 120 and beside[1] < 40
+                and near(beside, (beside[0], 0, beside[0])), f'panel {panel}, game {beside}')
 
     def cycle(self, number, how):
         name = f'cycle {number + 1} ({how})'
@@ -633,7 +641,7 @@ class Test:
         elif how == 'outside':
             x, y = self.to_pointer(opened['panel'])
             output = next(o for o in self.session.outputs if o[0] <= x < o[0] + o[2])
-            self.point(output[0] + output[2] * .3, output[1] + output[3] * .5)
+            self.point(output[0] + output[2] * .04, output[1] + output[3] * .5)
         time.sleep(.1)
         closing = self.game.mark()
         if how == 'escape':
@@ -735,7 +743,8 @@ class Test:
         self.overlay.wait('opened')
         self.overlay.send('close')
         self.overlay.wait('focus')
-        said = [event['event'] for event in self.overlay.seen[first:]]
+        said = [event['event'] for event in self.overlay.seen[first:]
+                if event['event'] != 'request']  # What the widgets ask of their workers.
         self.check('a quick close and open reports both',
                    said == ['opened', 'closed', 'opened', 'closed', 'focus'], said)
 

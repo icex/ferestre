@@ -76,7 +76,6 @@ impl Frame {
             (button, icon)
         });
         let (close, _) = icon_button(&format!("Close {}", kind.title()), "close", 18);
-        close.set_tooltip_text(Some("Close"));
         let send = acts.clone();
         close.connect_clicked(move |_| send(Act::Toggle(kind)));
         buttons.append(&close);
@@ -115,7 +114,6 @@ impl Frame {
             format!("Pin {}, to keep it on screen", kind.title())
         };
         name(button, &text);
-        button.set_tooltip_text(Some(if pinned { "Unpin" } else { "Keep on screen" }));
         set_class(button, "on", pinned);
     }
 }
@@ -164,6 +162,9 @@ pub struct Ui {
     menu: gtk::Box,
     hints: gtk::Box,
     keyboard: Rc<Keyboard>,
+    /// Says what the icon under the pointer or with the focus is. A tooltip
+    /// would be a window of its own, and could take a click's release.
+    tip: gtk::Label,
     session: Rc<widgets::Session>,
     audio: Rc<widgets::Audio>,
     pub performance: Rc<widgets::Performance>,
@@ -226,12 +227,10 @@ impl Ui {
         let menu_button = gtk::Button::builder()
             .child(&face)
             .css_classes(["menu"])
-            .tooltip_text("Menu")
             .build();
         name(&menu_button, "Menu");
         send(&menu_button, Act::Menu);
         let (resume, _) = icon_button("Resume", "play", 22);
-        resume.set_tooltip_text(Some("Resume"));
         send(&resume, Act::Close("resume"));
         home.append(&menu_button);
         home.append(&resume);
@@ -247,10 +246,7 @@ impl Ui {
                     .valign(gtk::Align::End)
                     .build();
                 face.add_overlay(&line);
-                let button = gtk::Button::builder()
-                    .child(&face)
-                    .tooltip_text(kind.title())
-                    .build();
+                let button = gtk::Button::builder().child(&face).build();
                 name(&button, kind.title());
                 send(&button, Act::Toggle(*kind));
                 if *kind != Kind::Settings {
@@ -301,6 +297,10 @@ impl Ui {
         root.put(&hints, 0.0, 0.0);
         root.put(&menu, 0.0, 0.0);
         root.put(&keyboard.root, 0.0, 0.0);
+        let tip = whole("", "tip");
+        tip.set_can_target(false);
+        tip.set_visible(false);
+        root.put(&tip, 0.0, 0.0);
 
         let ui = Rc::new(Ui {
             root,
@@ -321,6 +321,7 @@ impl Ui {
             menu,
             hints,
             keyboard,
+            tip,
             session,
             audio,
             performance,
@@ -386,6 +387,14 @@ impl Ui {
             });
             frame.title_bar.add_controller(drag);
         }
+        let motion = gtk::EventControllerMotion::new();
+        let ui = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(ui) = ui.upgrade() {
+                ui.show_tip(ui.root.pick(x, y, gtk::PickFlags::DEFAULT));
+            }
+        });
+        self.root.add_controller(motion);
         let ui = Rc::downgrade(self);
         self.keyboard.on_hide(move || {
             if let Some(ui) = ui.upgrade() {
@@ -401,8 +410,42 @@ impl Ui {
             if let Some(ui) = ui.upgrade().filter(|ui| ui.shown.get()) {
                 ui.mark_current();
                 ui.render_hints();
+                let by_pad = matches!(ui.hand.get(), Hand::Pad(_));
+                ui.show_tip(ui.focus().filter(|_| by_pad));
             }
         });
+    }
+
+    /// The tip for an icon's button. Anything else has none.
+    fn show_tip(&self, on: Option<gtk::Widget>) {
+        let text = on.and_then(|on| {
+            let button = match on.downcast::<gtk::Button>() {
+                Ok(button) => button,
+                Err(on) => on.ancestor(gtk::Button::static_type())?.downcast().ok()?,
+            };
+            let words = button.label().is_some() || button.has_css_class("stat");
+            // A widget that is open says its name itself.
+            let open = button.has_css_class("shown-tab") || !button.is_sensitive();
+            (!words && !open).then(|| (button.widget_name(), button))
+        });
+        let place = text.and_then(|(text, button)| {
+            let at = button.compute_bounds(&self.root)?;
+            self.tip.set_label(&text);
+            let width = self.tip.measure(gtk::Orientation::Horizontal, -1).0;
+            let area = self.area.get();
+            let x = at.x() as i32 + at.width() as i32 / 2 - width / 2;
+            let most = (area.x + area.width - width - 4).max(area.x + 4);
+            let x = x.clamp(area.x + 4, most);
+            Some((x, (at.y() + at.height()) as i32 + 6))
+        });
+        let before = self.tip.is_visible();
+        if let Some((x, y)) = place {
+            self.root.move_(&self.tip, f64::from(x), f64::from(y));
+        }
+        self.tip.set_visible(place.is_some());
+        if before || place.is_some() {
+            self.tell_change();
+        }
     }
 
     fn window(&self) -> Option<gtk::Window> {
@@ -482,6 +525,7 @@ impl Ui {
         self.moving.set(None);
         self.in_chat.set(false);
         self.menu.set_visible(false);
+        self.tip.set_visible(false);
         self.session.stop_asking();
         self.state.borrow_mut().stop = None;
         // With a pad connected, it most likely is what opened the bar.
@@ -603,6 +647,7 @@ impl Ui {
             self.hints.upcast_ref(),
             self.menu.upcast_ref(),
             self.keyboard.root.upcast_ref(),
+            self.tip.upcast_ref(),
         ];
         for frame in self.frames.values() {
             parts.push(frame.root.upcast_ref());
@@ -915,7 +960,6 @@ impl Ui {
             for button in call_buttons(&call, &self.acts, "call") {
                 self.calls.append(&button);
             }
-            self.calls.set_tooltip_text(Some(&call_text(&call)));
             name(&self.calls, &call_text(&call));
         }
         if self.is_watched(Kind::Chat) {
@@ -940,6 +984,7 @@ impl Ui {
     // What the player does.
 
     pub fn toggle(&self, kind: Kind) {
+        self.tip.set_visible(false);
         if self.visible().contains(&kind) {
             self.hide(kind);
         } else {
@@ -1100,6 +1145,13 @@ impl Ui {
     /// Puts the focus where a player starts.
     pub fn focus_first(&self) {
         self.resume.grab_focus();
+    }
+
+    /// The window can drop the focus while it is being shown.
+    pub fn keep_focus(&self) {
+        if self.focus().is_none_or(|focus| !focus.is_mapped()) {
+            self.focus_first();
+        }
     }
 
     pub fn home_width(&self) -> i32 {

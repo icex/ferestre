@@ -111,6 +111,8 @@ progressbar.thin > trough > progress { background: @bar_accent; }
 .panel button.item { padding: 0 12px; min-height: 38px; }
 .hints { background: rgba(18, 18, 20, 0.88); border-radius: 18px; padding: 5px 16px; color: #f3f3f4; font-size: 13px; }
 .square .hints { border-radius: 0; background: #1c1c1e; }
+.tip { background: #111113; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 4px; padding: 4px 9px;
+       color: #f3f3f4; font-size: 13px; }
 .key { background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 12px;
        min-width: 22px; min-height: 22px; padding: 0 1px; font-size: 12px; font-weight: 700; }
 .key.wide { padding: 0 7px; }

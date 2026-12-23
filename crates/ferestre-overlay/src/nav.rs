@@ -94,6 +94,16 @@ pub fn step(root: &gtk::Widget, focus: &gtk::Widget, way: Way) -> bool {
     let Some(from) = bounds(focus) else {
         return false;
     };
+    if from.width() < 1.0 {
+        // Not laid out yet: a menu that opened just now. The order will do.
+        let all = focusable(root);
+        let at = all.iter().position(|widget| widget == focus);
+        let next = match way {
+            Way::Down | Way::Right => at.map(|at| at + 1),
+            Way::Up | Way::Left => at.and_then(|at| at.checked_sub(1)),
+        };
+        return next.and_then(|at| all.get(at)).is_some_and(|w| w.grab_focus());
+    }
     let others: Vec<_> = focusable(root)
         .into_iter()
         .filter(|widget| widget != focus)

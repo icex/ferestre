@@ -17,7 +17,7 @@
  "gnome-d3d9": {
   "why": "an exclusive fullscreen game minimizes itself without the focus",
   "checks": {
-   "open-1: the panel is over the game": "panel (29, 32, 39)"
+   "open-1: the panel is over the game": "panel (27, 28, 32)"
   }
  },
  "x11-d3d9": {

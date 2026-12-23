@@ -260,6 +260,7 @@ def moving(rig):
     rig.key('down')
     rig.key('enter')
     time.sleep(.5)
+    rig.shot('put-back')
     rig.check('the menu puts everything back', not places(rig), places(rig))
     rig.close()
 
@@ -267,7 +268,15 @@ def moving(rig):
 def outside(rig):
     layout(rig)
     rig.start()
+    plain = rig.shot('before-dim')
     opened = rig.open()
+    if rig.args.session != 'x11':
+        # Without a compositor there is no dimming.
+        dim = rig.shot('dim')
+        width, height = dim.size
+        spots = [(x, y) for x in (2, width // 2, width - 3) for y in (2, height // 2, height - 3)]
+        bright = [spot for spot in spots if sum(dim.getpixel(spot)) > sum(plain.getpixel(spot)) * .7 + 6]
+        rig.check('the whole game is dimmed', not bright, bright)
     start = len(log(rig))
     x, y, _, _ = opened['widgets']['Performance']
     rig.session.move(x + 60, y + 16)
@@ -408,7 +417,7 @@ def chat(rig):
     until('the chat window', lambda: heard('show'), 5)
     hello, place = heard('hello')[0], heard('place')[-1]
     rig.check('it is told who plays and where', hello['version'] == 1 and hello['player'] == 'p1'
-              and hello['display'] == ('x11' if x11 else 'layer'), hello)
+              and hello['display'] == ('x11' if rig.args.session in ('x11', 'gnome') else 'layer'), hello)
     rig.close()
     opened = rig.open()
     x, y, width, height = opened['widgets']['Chat']
@@ -545,27 +554,42 @@ class FakeLaunch:
         import fcntl
         self.lock = os.open(self.dir, os.O_RDONLY)
         fcntl.flock(self.lock, fcntl.LOCK_EX)
-        self.said = []
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.connect(str(root / 'overlay.sock'))
+        self.said, self.ended = [], False
+        self.overlay = root / 'overlay.sock'
         start = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
-        self.send({'type': 'register', 'version': 1, 'launch': {
+        self.entry = {
             'id': self.id, 'pid': os.getpid(), 'start_time': int(start), 'name': f'Game {number}',
             'product_id': f'PRODUCT{number}', 'title_id': '5', 'player': 'ab' * 16,
-            'capabilities': list(capabilities), 'can_stop': True}})
+            'capabilities': list(capabilities), 'can_stop': True}
+        self.connect()
         threading.Thread(target=self.read, daemon=True).start()
+
+    def connect(self):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(str(self.overlay))
+        self.send({'type': 'register', 'version': 1, 'launch': self.entry})
 
     def send(self, line):
         self.socket.sendall((json.dumps(line) + '\n').encode())
 
     def read(self):
-        for text in self.socket.makefile():
-            line = json.loads(text)
-            self.said.append(line)
-            if line['type'] == 'stop':
-                self.send({'type': 'stop-result', 'request': line['request'], 'result': 'nothing'})
+        while not self.ended:
+            for text in self.socket.makefile():
+                line = json.loads(text)
+                self.said.append(line)
+                if line['type'] == 'stop':
+                    self.send({'type': 'stop-result', 'request': line['request'], 'result': 'nothing'})
+            # As a launch does when the bar is started again.
+            while not self.ended:
+                time.sleep(.2)
+                try:
+                    self.connect()
+                    break
+                except OSError:
+                    continue
 
     def end(self):
+        self.ended = True
         self.socket.shutdown(socket.SHUT_RDWR)
         self.socket.close()
         os.close(self.lock)
@@ -621,7 +645,66 @@ def service(rig):
     rig.overlay = None
 
 
-CHECKS = (controller, names, keyboard, moving, outside, stop, pinned, notice, chat, service)
+def minimizing(rig):
+    """A game that minimizes itself without the focus: the login's bar notices,
+    and leaves the focus alone the next time."""
+    if rig.args.session == 'sway':
+        return  # Sway knows no minimized windows. See the overlay's --input.
+    rig.stop()
+    try:
+        os.killpg(rig.game.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    state = rig.runtime / 'state-minimizing'
+    env = dict(rig.session.env, FERESTRE_TEST_PAD=str(rig.runtime / 'pad'), LD_LIBRARY_PATH=str(rig.args.sdl),
+               XDG_STATE_HOME=str(state))
+    bar = Bar([str(rig.args.overlay)], env, rig.session)
+    launch = FakeLaunch(rig, 9)
+    until('the launch', lambda: launch.said, 5)
+    rig.game = rig.scene('minimizing', launch.dir, FERESTRE_TEST_MINIMIZES='1')
+    shown = lambda: 'minimized' not in rig.game.log.read_text()
+    rig.check('the game is there', shown())
+    bar.send('open')
+    closed = bar.wait('closed')
+    rig.check('it closes when the game minimizes itself', closed['reason'] == 'minimized', closed)
+    time.sleep(1)
+    rig.check('and remembers the game', json.loads((state / 'ferestre/bar.json').read_text())['keep_focus']
+              == ['PRODUCT9'])
+    if bar.ready['backend'] == 'layer-shell':
+        again = bar.wait('ready', 15)
+        rig.check('it starts again with the other method', again['backend'] == 'x11', again)
+        until('the launch again', lambda: len(launch.said) > 1, 5)
+    time.sleep(1.5)
+    # Not every window manager brings it back when it is asked to.
+    rig.to_front('minimizing')
+    before = rig.game.log.read_text().count('minimized')
+    bar.send('open')
+    opened = bar.wait('opened')
+    time.sleep(1.5)
+    bar.said()
+    rig.check('now it stays open, and the game too', not bar.is_closed()
+              or bar.seen[-1]['event'] == 'opened', bar.seen[-3:])
+    rig.check('the game did not minimize itself', rig.game.log.read_text().count('minimized') == before)
+    start = len(log(rig))
+    rig.opened = opened
+    rig.tab('Audio')
+    rig.key('a')
+    time.sleep(.2)
+    leaks = [line for line in log(rig)[start:] if line.startswith(('key', 'button'))]
+    rig.check('and gets no key or click', not leaks, leaks)
+    rig.check('while the bar does', any(e['event'] == 'pressed' for e in bar.said()))
+    bar.send('close')
+    time.sleep(.5)
+    rig.session.shot(rig.args.out / 'minimizing.png')
+    launch.end()
+    if bar.ready['backend'] == 'layer-shell':
+        back = bar.wait('ready', 15)
+        rig.check('and goes back to the first method without that game', back['backend'] == 'layer-shell', back)
+    bar.child.send_signal(signal.SIGTERM)
+    bar.child.wait(5)
+
+
+CHECKS = (controller, names, keyboard, moving, outside, stop, pinned, notice, chat, service, minimizing)
 
 
 def run(rig):
@@ -630,6 +713,7 @@ def run(rig):
     for check in CHECKS:
         if wanted and check.__name__ not in wanted:
             continue
+        rig.pad.connect('xbox')
         rig.pad.stick(0, 0)
         for button in range(32):
             rig.pad.map[button] = 0

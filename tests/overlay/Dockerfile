@@ -26,3 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         i3lock gir1.2-gtk-4.0 \
     && rm -rf /var/lib/apt/lists/* && chmod 666 /etc/passwd
+# For tests/overlay_widgets.py: a screen reader's view, and an everyday font.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        at-spi2-core gir1.2-atspi-2.0 fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/*

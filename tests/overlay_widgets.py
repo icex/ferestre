@@ -121,9 +121,9 @@ class Pad:
     def press(self, *names):
         for name in names:
             self.map[BUTTONS[name]] = 1
-            time.sleep(.06)
+            time.sleep(.1)
             self.map[BUTTONS[name]] = 0
-            time.sleep(.06)
+            time.sleep(.1)
 
     def stick(self, x, y):
         struct.pack_into('<hh', self.map, 32, int(x * 32767), int(y * 32767))
@@ -137,6 +137,8 @@ class Rig:
         self.args, self.session, self.runtime = args, session, runtime
         self.checks, self.shots = [], 0
         session.start()
+        # For Xlib in this process.
+        os.environ['XAUTHORITY'] = session.env.get('XAUTHORITY', '')
         self.bar_dir = runtime / 'ferestre' / 'bar' / 'test-launch'
         for folder in reversed((self.bar_dir, *self.bar_dir.parents[:2])):
             folder.mkdir(mode=0o700)
@@ -149,8 +151,11 @@ class Rig:
         self.layout = runtime / 'layout.json'
         self.game = self.scene('game', self.bar_dir)
         self.overlay = None
+        # GNOME makes its virtual keyboard with the first key, and drops that.
+        self.key('a')
+        time.sleep(.3)
 
-    def scene(self, name, bar_dir):
+    def scene(self, name, bar_dir, **more):
         from Xlib import display
         # What X11 calls the output's size: on Sway with a scale that is less
         # than its pixels.
@@ -159,11 +164,19 @@ class Rig:
         env = {'FERESTRE_BAR_DIR': str(bar_dir)} if bar_dir else {}
         child = self.session.spawn(
             [sys.executable, str(HERE / 'scene.py'), self.args.scene,
-             f'0,0,{size.width_in_pixels},{size.height_in_pixels}', str(log), name], **env)
+             f'0,0,{size.width_in_pixels},{size.height_in_pixels}', str(log), name], **env, **more)
         child.log = log
         until('the picture', lambda: log.exists() and 'ready' in log.read_text(), 20)
         time.sleep(.7)
         return child
+
+    def to_front(self, title):
+        """As the player would with a taskbar."""
+        from Xlib import X, display
+        d = display.Display(self.session.env['DISPLAY'])
+        windows = d.screen().root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), X.AnyPropertyType).value
+        self.session.switch(next(w for w in windows if d.create_resource_object('window', w).get_wm_name() == title))
+        time.sleep(1)
 
     def start(self, family='xbox', capabilities=(PADS,), env=(), **more):
         """Starts the bar, with the layout of the last time."""

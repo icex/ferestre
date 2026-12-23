@@ -235,6 +235,10 @@ impl Bar {
             bar.enter(dir, launch);
         }
         bar.connect();
+        // Sets up the graphics driver, which can take seconds, before anybody
+        // waits for it. The window is not shown.
+        let window = bar.window.clone();
+        glib::idle_add_local_once(move || WidgetExt::realize(&window));
         Ok(bar)
     }
 
@@ -466,6 +470,9 @@ impl Bar {
                 layer.hold_keyboard(&self.window, true);
             }
             Shell::X11(grabber) => {
+                // GTK gives a window that was realized before it was shown
+                // only the room its widgets need.
+                self.ui.root.set_size_request(whole.width, whole.height);
                 self.window.set_default_size(whole.width, whole.height);
                 if !grabber.prepare(&self.window, screen.corner.0, screen.corner.1) {
                     bail!("this is not an X11 window");
@@ -623,6 +630,7 @@ impl Bar {
         if let Shell::X11(grabber) = &self.shell {
             self.pointer.set(grabber.pointer(&self.window));
         }
+        self.ui.keep_focus();
         self.report_opened();
         self.start_chat_if_shown();
         self.follow_page();
@@ -1237,6 +1245,9 @@ impl Bar {
             self.ui.set_keep_focus(&product);
         }
         self.finish_close("minimized");
+        // Once the game is back, and before the player tries again.
+        let bar = self.clone();
+        glib::timeout_add_local_once(RETURN_DEADLINE + TICK, move || bar.restart_for_focus());
     }
 
     /// Watches everything that reaches the window, before its buttons do.
