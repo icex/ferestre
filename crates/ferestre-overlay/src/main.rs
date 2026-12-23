@@ -1,79 +1,154 @@
-//! Ferestre's in-game bar: one process outside the game that shows a panel
-//! over it.
+//! Ferestre's in-game bar: one process outside the game that shows a bar and
+//! its widgets over it.
 //!
-//! `ferestre-overlay --bar-dir DIR [--title NAME] [--backend auto|layer-shell|x11]
-//! [--input take-focus|keep-focus]`
+//! `ferestre-overlay` without arguments is the login's one bar. It listens for
+//! the launches `ferestre run` registers (see ferestre_core::bar), and opens
+//! over the one whose window is in front. A second one ends at once.
 //!
-//! DIR is the launch's directory, the one its game has in FERESTRE_BAR_DIR.
+//! `ferestre-overlay --bar-dir DIR [--title NAME] [--input take-focus|keep-focus]
+//! [--capability NAME]... [--layout FILE]` is for tests: one game, whose
+//! FERESTRE_BAR_DIR is DIR, and no registration. `--backend auto|layer-shell|x11`
+//! works with both.
 //! `keep-focus` is for a game that minimizes itself when it loses the focus, as
 //! exclusive fullscreen Direct3D 9 does. It needs the x11 backend, where the
 //! panel then only grabs the input. The game still thinks it is in front, so
-//! one that reads the pointer's place sees it move.
+//! one that reads the pointer's place sees it move. The login's bar notices such
+//! a game by itself, and remembers it.
 //!
 //! Commands come in on standard input, one per line: `open`, `close`,
-//! `toggle`, `quit`. Closing standard input quits too. What happened goes out
-//! on standard output as one JSON object per line. Launch registration will
-//! drive this over its socket; until then these lines are the interface, and
-//! what tests/overlay_session.py uses. Every `opened` is followed by one
-//! `closed` with its reason, as soon as the panel is gone. `focus` then says
-//! whether the game is in front again. It is left out if the player went to
+//! `toggle`, `quit`, and `state JSON`, which is a [`state::Update`]. With
+//! `--bar-dir`, closing standard input quits too. What happened goes out
+//! on standard output as one JSON object per line. Every `opened` is followed
+//! by one `closed` with its reason, as soon as the panel is gone. `focus` then
+//! says whether the game is in front again. It is left out if the player went to
 //! another window (`switched`), the screen is being locked (`locked`), or the
-//! panel was opened again first.
+//! panel was opened again first. `request` is what a widget asks of the audio
+//! and social workers, in a test.
 
 mod backend;
 mod bar;
+mod chat;
+mod draw;
 mod game;
+mod keyboard;
 mod layer;
+mod layout;
 mod lock;
+mod nav;
+mod pads;
+mod passive;
 mod pause;
+mod service;
+mod state;
 mod sway;
+mod theme;
+mod ui;
+mod widgets;
 mod x11;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use anyhow::{bail, Context, Result};
 use backend::{Backend, Offer};
+use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_util::StreamExt;
 use gtk::{gdk, glib};
 use serde_json::json;
 
 pub struct Options {
-    bar_dir: PathBuf,
+    /// One game, for a test. Without it this is the login's bar.
+    bar_dir: Option<PathBuf>,
     title: String,
-    /// Set by `--backend`: tests and bug reports only.
+    /// Set by `--backend`.
     forced: Option<Backend>,
     keep_focus: bool,
+    capabilities: Vec<String>,
+    /// Where the widgets' places are remembered.
+    layout: Option<PathBuf>,
 }
 
 fn options(args: impl Iterator<Item = String>) -> Result<Options> {
-    let (mut bar_dir, mut title, mut forced, mut keep_focus) = (None, None, None, false);
+    let mut options = Options {
+        bar_dir: None,
+        title: "Game".into(),
+        forced: None,
+        keep_focus: false,
+        capabilities: Vec::new(),
+        layout: None,
+    };
     let mut args = args;
     while let Some(name) = args.next() {
         let value = args
             .next()
             .with_context(|| format!("{name} needs a value"))?;
         match (name.as_str(), value.as_str()) {
-            ("--bar-dir", _) => bar_dir = Some(PathBuf::from(value)),
-            ("--title", _) => title = Some(value),
-            ("--backend", "auto") => forced = None,
-            ("--backend", "layer-shell") => forced = Some(Backend::Layer),
-            ("--backend", "x11") => forced = Some(Backend::X11),
-            ("--input", "take-focus") => keep_focus = false,
-            ("--input", "keep-focus") => keep_focus = true,
+            ("--bar-dir", _) => options.bar_dir = Some(PathBuf::from(value)),
+            ("--title", _) => options.title = value,
+            ("--backend", "auto") => options.forced = None,
+            ("--backend", "layer-shell") => options.forced = Some(Backend::Layer),
+            ("--backend", "x11") => options.forced = Some(Backend::X11),
+            ("--input", "take-focus") => options.keep_focus = false,
+            ("--input", "keep-focus") => options.keep_focus = true,
+            ("--capability", _) => options.capabilities.push(value),
+            ("--layout", _) => options.layout = Some(PathBuf::from(value)),
             _ => bail!("unknown option {name} {value}"),
         }
     }
-    Ok(Options {
-        bar_dir: bar_dir.context("--bar-dir is required")?,
-        title: title.unwrap_or_else(|| "Game".into()),
+    if options.keep_focus {
         // Layer-shell always takes the focus.
-        forced: if keep_focus {
-            Some(Backend::X11)
-        } else {
-            forced
-        },
-        keep_focus,
-    })
+        options.forced = Some(Backend::X11);
+    }
+    Ok(options)
+}
+
+/// What the bar is told from outside.
+pub enum Control {
+    Open,
+    Close,
+    /// The Xbox button, the shortcut or a command: `source` says which.
+    Toggle {
+        source: String,
+    },
+    State(Box<state::Update>),
+    /// A launch was registered, or ended.
+    Launches,
+    Quit,
+    Unknown(String),
+}
+
+impl Control {
+    fn of_line(line: &str) -> Self {
+        let line = line.trim();
+        match line {
+            "open" => Control::Open,
+            "close" => Control::Close,
+            "toggle" => Control::Toggle {
+                source: "command".into(),
+            },
+            "quit" => Control::Quit,
+            _ => match line.strip_prefix("state ").map(serde_json::from_str) {
+                Some(Ok(update)) => Control::State(Box::new(update)),
+                Some(Err(error)) => Control::Unknown(format!("bad state: {error}")),
+                None => Control::Unknown(format!("unknown command {line:?}")),
+            },
+        }
+    }
+}
+
+/// Reads commands until standard input closes.
+fn read_commands(send: UnboundedSender<Control>, quit_at_the_end: bool) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if send.unbounded_send(Control::of_line(&line)).is_err() {
+                return;
+            }
+        }
+        if quit_at_the_end {
+            let _ = send.unbounded_send(Control::Quit);
+        }
+    });
 }
 
 pub fn emit(event: serde_json::Value) {
@@ -96,7 +171,10 @@ fn pick_backend(forced: Option<Backend>) -> Result<Backend> {
 }
 
 fn run() -> Result<()> {
-    let options = options(std::env::args().skip(1))?;
+    let mut options = options(std::env::args().skip(1))?;
+    if options.bar_dir.is_none() && options.layout.is_none() {
+        options.layout = service::layout_file();
+    }
     // After the restart the choice is already made: only layer-shell needs it.
     let restarted = layer::take_restarted();
     let backend = if restarted {
@@ -124,29 +202,54 @@ fn run() -> Result<()> {
             bar::Shell::X11(Box::new(grabber))
         }
     };
-    let bar = bar::Bar::new(&options, shell)?;
     let main_loop = glib::MainLoop::new(None, false);
-
-    let (send, mut commands) = futures_channel::mpsc::unbounded();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            let Ok(line) = line else { break };
-            if send.unbounded_send(line).is_err() {
-                break;
-            }
+    let (send, mut controls) = unbounded();
+    let one = options.bar_dir.clone();
+    let quit_at_the_end = one.is_some();
+    let (games, sources): (_, Rc<dyn state::Sources>) = match one {
+        Some(dir) => (bar::Games::One(dir), Rc::new(service::Told)),
+        None => {
+            let Some((overlay, workers)) = service::start(&send)? else {
+                emit(json!({"event": "already-running"}));
+                return Ok(());
+            };
+            (bar::Games::Registered(overlay), Rc::new(workers))
         }
-    });
+    };
+    let bar = bar::Bar::new(&options, shell, games, sources)?;
+    if !quit_at_the_end && options.forced.is_none() {
+        let weak = Rc::downgrade(&bar);
+        let _ = bar.restart.set(Box::new(move || {
+            if let Some(bar) = weak.upgrade() {
+                service::restart(&bar, Some("x11"));
+            }
+        }));
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let send = send.clone();
+        glib::unix_signal_add_local(signal, move || {
+            let _ = send.unbounded_send(Control::Quit);
+            glib::ControlFlow::Continue
+        });
+    }
+    read_commands(send, quit_at_the_end);
     let quit = main_loop.clone();
     glib::spawn_future_local(async move {
-        while let Some(command) = commands.next().await {
-            match command.trim() {
-                "open" => bar.open(),
-                "close" => bar.request_close("command"),
-                "toggle" => bar.toggle(),
-                "quit" => break,
-                other => {
-                    emit(json!({"event": "error", "reason": format!("unknown command {other:?}")}))
+        while let Some(control) = controls.next().await {
+            match control {
+                Control::Open => bar.open(),
+                Control::Close => bar.request_close("command"),
+                Control::Toggle { source } => {
+                    emit(json!({"event": "toggle", "source": source}));
+                    bar.toggle();
                 }
+                Control::State(update) => bar.update(*update),
+                Control::Launches => {
+                    bar.launches_changed();
+                    service::restart_when_idle(&bar);
+                }
+                Control::Quit => break,
+                Control::Unknown(reason) => emit(json!({"event": "error", "reason": reason})),
             }
         }
         bar.shut_down();
@@ -183,15 +286,30 @@ mod tests {
             "x11",
         ])
         .unwrap();
-        assert_eq!(parsed.bar_dir, PathBuf::from("/run/a"));
+        assert_eq!(parsed.bar_dir, Some(PathBuf::from("/run/a")));
         assert_eq!(parsed.title, "Hades");
         assert_eq!(parsed.forced, Some(Backend::X11));
         assert!(!parsed.keep_focus);
         let keeping = parse(&["--bar-dir", "/a", "--input", "keep-focus"]).unwrap();
         assert!(keeping.keep_focus);
         assert_eq!(keeping.forced, Some(Backend::X11));
-        assert!(parse(&[]).is_err());
+        let login = parse(&[]).unwrap();
+        assert!(login.bar_dir.is_none() && login.forced.is_none());
         assert!(parse(&["--bar-dir"]).is_err());
         assert!(parse(&["--bar-dir", "/a", "--backend", "gnome"]).is_err());
+    }
+
+    #[test]
+    fn reads_the_commands() {
+        assert!(matches!(Control::of_line(" open "), Control::Open));
+        assert!(matches!(
+            Control::of_line(r#"state {"stop":"asked"}"#),
+            Control::State(update) if update.stop == Some(state::Stop::Asked)
+        ));
+        assert!(matches!(
+            Control::of_line(r#"state {"stop":"now"}"#),
+            Control::Unknown(_)
+        ));
+        assert!(matches!(Control::of_line("jump"), Control::Unknown(_)));
     }
 }

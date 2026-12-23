@@ -13,6 +13,7 @@ import tempfile
 import time
 
 LEFT = 0x110
+LEFT_CTRL = 29
 
 
 def fixed(value):
@@ -147,4 +148,7 @@ class WlrootsInput:
 
     def key(self, code, down):
         self.wl.send(self.keyboard, 1, self.now() + word(code) + word(down))
+        if code == LEFT_CTRL:
+            # Sway leaves it to the program to say what a virtual key holds.
+            self.wl.send(self.keyboard, 2, word(4 * down) + word(0) * 3)
         self.wl.sync()

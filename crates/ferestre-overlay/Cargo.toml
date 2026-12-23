@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+ferestre-core = { path = "../ferestre-core" }
+serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 # The same GTK as ferestre-gui.
@@ -24,4 +26,4 @@ futures-util = { version = "0.3", default-features = false }
 x11-dl = "2.21.0"
 # Looking up the game's window uses a connection of its own, where a window
 # that closes mid-query is an ordinary error.
-x11rb = { version = "0.13", features = ["randr", "res", "screensaver"] }
+x11rb = { version = "0.13", features = ["randr", "res", "screensaver", "shape"] }

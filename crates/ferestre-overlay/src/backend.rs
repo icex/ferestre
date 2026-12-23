@@ -54,6 +54,15 @@ pub fn choose(offer: Offer) -> Result<Backend, &'static str> {
 
 /// Whether the running Wayland compositor announces layer-shell.
 pub fn compositor_has_layer_shell() -> Result<bool> {
+    compositor_has("zwlr_layer_shell_v1")
+}
+
+/// Whether it is KWin: Plasma's own shell protocol is only there.
+pub fn compositor_is_kwin() -> bool {
+    compositor_has("org_kde_plasma_shell").unwrap_or(false)
+}
+
+fn compositor_has(wanted: &str) -> Result<bool> {
     let display = std::env::var_os("WAYLAND_DISPLAY").context("WAYLAND_DISPLAY is not set")?;
     let mut path = PathBuf::from(display);
     if path.is_relative() {
@@ -63,9 +72,7 @@ pub fn compositor_has_layer_shell() -> Result<bool> {
     let stream = UnixStream::connect(&path).with_context(|| path.display().to_string())?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-    Ok(globals(stream)?
-        .iter()
-        .any(|name| name == "zwlr_layer_shell_v1"))
+    Ok(globals(stream)?.iter().any(|name| name == wanted))
 }
 
 /// Asks a compositor for its registry and returns the interface names.

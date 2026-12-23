@@ -76,9 +76,14 @@ pub struct LayerShell {
     set_exclusive_zone: unsafe extern "C" fn(Window, c_int),
     set_keyboard_mode: unsafe extern "C" fn(Window, c_int),
     set_monitor: unsafe extern "C" fn(Window, *mut gdk::ffi::GdkMonitor),
+    set_margin: unsafe extern "C" fn(Window, c_int, c_int),
 }
 
+const LAYER_TOP: c_int = 2;
 const LAYER_OVERLAY: c_int = 3;
+const EDGE_LEFT: c_int = 0;
+const EDGE_TOP: c_int = 2;
+const KEYBOARD_NONE: c_int = 0;
 const KEYBOARD_EXCLUSIVE: c_int = 1;
 
 impl LayerShell {
@@ -98,6 +103,7 @@ impl LayerShell {
                 set_exclusive_zone: symbol(c"gtk_layer_set_exclusive_zone")?,
                 set_keyboard_mode: symbol(c"gtk_layer_set_keyboard_mode")?,
                 set_monitor: symbol(c"gtk_layer_set_monitor")?,
+                set_margin: symbol(c"gtk_layer_set_margin")?,
             })
         }
     }
@@ -107,20 +113,53 @@ impl LayerShell {
         unsafe { (self.is_supported)() != 0 }
     }
 
-    /// Makes the window cover a whole output on the overlay layer. The part
-    /// around the panel is what catches a click outside it.
-    pub fn prepare(&self, window: &gtk::Window) {
+    /// Makes the window cover a whole output. The part around the panel is what
+    /// catches a click outside it.
+    ///
+    /// The chat's window is on the overlay layer, and has to be over this one.
+    /// KWin would put whichever has the keyboard in front, so there this one is
+    /// a layer below. Elsewhere that one is under a fullscreen game.
+    pub fn prepare(&self, window: &gtk::Window, on_kwin: bool) {
         let window: Window = window.to_glib_none().0;
         unsafe {
             (self.init_for_window)(window);
             (self.set_namespace)(window, c"ferestre-bar".as_ptr());
-            (self.set_layer)(window, LAYER_OVERLAY);
+            let layer = if on_kwin { LAYER_TOP } else { LAYER_OVERLAY };
+            (self.set_layer)(window, layer);
             for edge in 0..4 {
                 (self.set_anchor)(window, edge, 1);
             }
             (self.set_exclusive_zone)(window, -1);
             (self.set_keyboard_mode)(window, KEYBOARD_EXCLUSIVE);
         }
+    }
+
+    /// Makes the window a small one at a place on its output, that never gets
+    /// the keyboard.
+    pub fn prepare_passive(&self, window: &gtk::Window, (x, y): (i32, i32)) {
+        let window: Window = window.to_glib_none().0;
+        unsafe {
+            (self.init_for_window)(window);
+            (self.set_namespace)(window, c"ferestre-bar-pin".as_ptr());
+            (self.set_layer)(window, LAYER_OVERLAY);
+            for (edge, margin) in [(EDGE_LEFT, x), (EDGE_TOP, y)] {
+                (self.set_anchor)(window, edge, 1);
+                (self.set_margin)(window, edge, margin);
+            }
+            (self.set_exclusive_zone)(window, -1);
+            (self.set_keyboard_mode)(window, KEYBOARD_NONE);
+        }
+    }
+
+    /// Whether the open bar has the keyboard for itself, or leaves it to the
+    /// chat's window.
+    pub fn hold_keyboard(&self, window: &gtk::Window, on: bool) {
+        let mode = if on {
+            KEYBOARD_EXCLUSIVE
+        } else {
+            KEYBOARD_NONE
+        };
+        unsafe { (self.set_keyboard_mode)(window.to_glib_none().0, mode) }
     }
 
     pub fn set_monitor(&self, window: &gtk::Window, monitor: &gdk::Monitor) {
