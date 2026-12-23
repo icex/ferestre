@@ -35,7 +35,7 @@ real contribution even — especially — when the answer is that it does not ru
 **Before you paste anything: a session log contains your gamertag, your XUID and
 your save-folder ids.** See [Reporting a title](#reporting-a-title) below.
 
-Current launcher: [0.1.36](RELEASE-0.1.36.md), using runtime **11.0.20261202.1**. The launcher shows these states on its tiles and in Game details. The [0.1.27 notes](RELEASE-0.1.27.md) say what was and was not tested on runtime 11.0.20261124.1; the [0.1.26 notes](RELEASE-0.1.26.md) describe the runtime fixes behind Hogwarts Legacy, Batman: Arkham Knight, Dead by Daylight and Death Stranding Director's Cut; the detailed [0.1.16 qualification](RELEASE-0.1.16.md) describes earlier launcher and controller fixture coverage. The title-specific results and dates below come from the recipes; they are not refreshed merely because the launcher changes.
+Current launcher: [0.1.37](RELEASE-0.1.37.md), using runtime **11.0.20261222.1**. The launcher shows these states on its tiles and in Game details. The [0.1.27 notes](RELEASE-0.1.27.md) say what was and was not tested on runtime 11.0.20261124.1; the [0.1.26 notes](RELEASE-0.1.26.md) describe the runtime fixes behind Hogwarts Legacy, Batman: Arkham Knight, Dead by Daylight and Death Stranding Director's Cut; the detailed [0.1.16 qualification](RELEASE-0.1.16.md) describes earlier launcher and controller fixture coverage. The title-specific results and dates below come from the recipes; they are not refreshed merely because the launcher changes.
 
 ## The matrix
 
@@ -49,6 +49,7 @@ Current launcher: [0.1.36](RELEASE-0.1.36.md), using runtime **11.0.20261202.1**
 | Clair Obscur: Expedition 33 | `9PPT8K6GQHRZ` | Playable | Playable start to finish, with working saves and video. | 2026-09-06 |
 | Control Standard Edition | `9PL1J8PJKH29` | Playable | Starts and plays; checked by a person. | 2026-11-22 |
 | Crash Bandicoot N. Sane Trilogy | `9NJ2FD5HJ7SB` | Playable | Starts and plays; checked by a person. | 2026-11-22 |
+| Crossout Remastered | `C0FZNGPNQQRQ` | Playable | Matches, garage and BattlEye work through the BattlEye launcher with the game files at their real paths. | 2026-12-21 |
 | DOOM 64 | `9MXND4PQLK3W` | Playable | Plays. | 2026-09-06 |
 | DREDGE | `9MSVVM5NS9L6` | Playable | Plays. | 2026-09-06 |
 | Dead by Daylight Windows | `9NMS4SFNBGBH` | Playable | Signs in, loads its Store content and plays; checked by a person. Real-money purchases are not supported. | 2026-11-22 |
@@ -70,6 +71,7 @@ Current launcher: [0.1.36](RELEASE-0.1.36.md), using runtime **11.0.20261202.1**
 | Stardew Valley | `9MWR1NC6VQ6L` | Playable | Plays. From a Steam shortcut, the shortcut's Steam Input controller layout applies, and Steam sees the game exit. | 2026-10-18 |
 | DEATH STRANDING DIRECTOR'S CUT | `9NQGN8TGNT8P` | Playable, with issues | Reaches the title menu, starts a New Game and plays the opening into the world; online features fall back to Offline Mode. | 2026-11-24 |
 | Hogwarts Legacy | `9MT5NJ5W7B8Z` | Playable, with issues | Xbox sign-in and two hours of play confirmed by the player with callback waits enabled. A first launch can close while it prepares shaders; see the issues below. | 2026-11-22 |
+| Trailmakers | `9NSFGM8J6MBJ` | Playable, with issues | Single player and online multiplayer work; blueprints made on Windows or Xbox do not appear. | 2026-12-20 |
 
 Generated from `titles/*.toml`. Each row's recipe is the file named after its Store id, and `titles/SCHEMA.md` says what is in one.
 
