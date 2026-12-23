@@ -228,7 +228,44 @@ binary out, which covers every suite's compile step. It refuses `REBUILD=1`'s
 `tests/stage-runtime.sh SRC DEST` makes an independent copy of a runtime to
 patch for a test, so a test never writes into an installed one.
 
-## 5. Real titles, end to end
+## 5. The in-game bar's frame counter
+
+`native/bar-layer` is a Vulkan layer that times a game's frames, and
+`crates/ferestre-core/src/frames.rs` reads what it writes. The reader's
+arithmetic, stale detection, hand-over between processes, damaged files and
+the launch variables are unit tests: `cargo test -p ferestre-core frames`.
+
+**`tests/run-frames-layer-tests.py`** builds the layer and checks it from the
+other end, against real Vulkan drivers and a program that presents a known
+number of frames at a known rate:
+
+```sh
+cargo build -p ferestre-core --example frames
+python3 tests/run-frames-layer-tests.py --reader target/debug/examples/frames \
+    --device llvmpipe --device Intel        # parts of Vulkan device names
+```
+
+| Part | What it checks |
+|---|---|
+| `frames_layer_mock.c` | the layer against a stand-in driver, 64-bit and, where gcc can, 32-bit: files it must refuse, failed presents returned and not counted, several windows, devices, threads and forked processes |
+| `frames_present.c` | on each `--device`: every present counted at 30, 60, 144 and 500 Hz and unlimited, the rate within 2%, nothing new from the Khronos validation layer, and that the loader finds the layer only when asked and leaves the player's own layers alone |
+| `--wine DXVK` | the same count from a Direct3D 11 program (`frames_d3d11.c`) under Wine with an unpacked DXVK release |
+| `--cost` | unlimited presents with and without the layer, 40 runs of each in turn; wants a quiet machine |
+
+Run it in a container. It needs a Vulkan driver, the Vulkan and xcb headers,
+the Khronos validation layer and Xvfb, and for `--wine` also Wine and mingw-w64.
+It presents to a headless surface, or to an Xvfb of its own where the driver
+has none, and never to the desktop. Give the container `/dev/dri/renderD128`
+and its group to test a real GPU. Run it in an Ubuntu 20.04 container as well,
+without `--reader`: its Vulkan loader (1.2.131) is from before several of the
+variables newer ones know. On a busy machine a failed "the test program kept
+it up" means that the rate was not reached, not that it was measured wrongly.
+CI does not run this script yet.
+
+`cargo run -p ferestre-core --example frames -- read DIR 10` shows the
+readings of a running launch, given its `FERESTRE_BAR_DIR`.
+
+## 6. Real titles, end to end
 
 These use the installed launcher, the signed-in account and real game files.
 They prove that a title launches and runs, which nothing above can.
@@ -272,7 +309,7 @@ the person has said so:
 
 They keep their output private through `tools/private_out.py`.
 
-## 6. Diagnostic tools
+## 7. Diagnostic tools
 
 Use these when a title fails and the log does not say why.
 
