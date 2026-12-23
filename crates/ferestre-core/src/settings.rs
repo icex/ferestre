@@ -3,7 +3,8 @@
 //! Today `[dlssnr] dll-url`, the one place a download URL for
 //! `nvngx_dlssnr.dll` may come from besides [`DLL_URL_ENV`] (this repository
 //! never holds such a URL), and `[dlssnr] menu-key`, the key that opens
-//! DLSSNR-AMD's NR Control menu in every game.
+//! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled` turns
+//! the in-game bar on; it is off until then.
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
@@ -19,6 +20,8 @@ pub const DLL_URL_ENV: &str = "FERESTRE_DLSSNR_DLL_URL";
 const TABLE: &str = "dlssnr";
 const DLL_URL: &str = "dll-url";
 const MENU_KEY: &str = "menu-key";
+const BAR: &str = "in-game-bar";
+const ENABLED: &str = "enabled";
 /// NR Control's key when none is set. Upstream's End is missing from many
 /// compact keyboards (a Mac's, an iPad's); `menu-key = "End"` keeps it.
 pub const DEFAULT_MENU_KEY: &str = "Ctrl+Y";
@@ -104,13 +107,34 @@ pub fn dlssnr_menu_key(config_dir: &Path) -> Result<String> {
     Ok(key.to_string())
 }
 
+/// `[in-game-bar] enabled`: whether games are started with the in-game bar.
+/// Off unless the file says `true`.
+pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
+    let table = read(config_dir)?;
+    match table.get(BAR).and_then(|t| t.get(ENABLED)) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            anyhow!(
+                "{}: [{BAR}] {ENABLED} is not true or false",
+                file(config_dir).display()
+            )
+        }),
+    }
+}
+
+/// Turn the in-game bar on or off for the games started from now on. Off is
+/// the default, so it removes the key.
+pub fn set_in_game_bar(config_dir: &Path, on: bool) -> Result<()> {
+    set(config_dir, BAR, ENABLED, on.then_some(true))
+}
+
 /// Set or, with `None`, remove `[dlssnr] menu-key` (back to
 /// [`DEFAULT_MENU_KEY`]).
 pub fn set_dlssnr_menu_key(config_dir: &Path, key: Option<&str>) -> Result<()> {
     if let Some(key) = key {
         check_menu_key(key)?;
     }
-    set(config_dir, MENU_KEY, key)
+    set(config_dir, TABLE, MENU_KEY, key)
 }
 
 /// Set or, with `None`, remove `[dlssnr] dll-url`. Only `https://` URLs.
@@ -118,24 +142,29 @@ pub fn set_dlssnr_dll_url(config_dir: &Path, url: Option<&str>) -> Result<()> {
     if let Some(url) = url {
         check_https(url)?;
     }
-    set(config_dir, DLL_URL, url)
+    set(config_dir, TABLE, DLL_URL, url)
 }
 
-/// Set or, with `None`, remove one key of `[dlssnr]`, keeping the rest.
-fn set(config_dir: &Path, name: &str, value: Option<&str>) -> Result<()> {
+/// Set or, with `None`, remove one key of `[in_table]`, keeping the rest.
+fn set(
+    config_dir: &Path,
+    in_table: &str,
+    name: &str,
+    value: Option<impl Into<toml::Value>>,
+) -> Result<()> {
     let mut table = read(config_dir)?;
     match value {
         Some(value) => {
             let section = table
-                .entry(TABLE)
+                .entry(in_table)
                 .or_insert_with(|| toml::Value::Table(toml::Table::new()));
             let Some(section) = section.as_table_mut() else {
-                bail!("{}: {TABLE} is not a table", file(config_dir).display());
+                bail!("{}: {in_table} is not a table", file(config_dir).display());
             };
-            section.insert(name.into(), toml::Value::String(value.into()));
+            section.insert(name.into(), value.into());
         }
         None => {
-            let now_empty = match table.get_mut(TABLE).and_then(toml::Value::as_table_mut) {
+            let now_empty = match table.get_mut(in_table).and_then(toml::Value::as_table_mut) {
                 Some(section) => {
                     section.remove(name);
                     section.is_empty()
@@ -143,7 +172,7 @@ fn set(config_dir: &Path, name: &str, value: Option<&str>) -> Result<()> {
                 None => false,
             };
             if now_empty {
-                table.remove(TABLE);
+                table.remove(in_table);
             }
         }
     }
@@ -238,6 +267,24 @@ mod tests {
         set_dlssnr_menu_key(c, None).unwrap();
         assert_eq!(dlssnr_menu_key(c).unwrap(), "Ctrl+Y");
         assert!(file_dlssnr_dll_url(c).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_in_game_bar_is_off_until_turned_on() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert!(!in_game_bar(c).unwrap(), "off by default");
+        set_dlssnr_menu_key(c, Some("End")).unwrap();
+        assert!(!in_game_bar(c).unwrap());
+        set_in_game_bar(c, true).unwrap();
+        assert!(in_game_bar(c).unwrap());
+        assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
+        set_in_game_bar(c, false).unwrap();
+        assert!(!in_game_bar(c).unwrap());
+        assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
+        std::fs::write(c.join(FILE), "[in-game-bar]\nenabled = \"yes\"\n").unwrap();
+        let err = in_game_bar(c).unwrap_err().to_string();
+        assert!(err.contains("enabled"), "{err}");
     }
 
     #[test]

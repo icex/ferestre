@@ -387,6 +387,20 @@ class StopChannelTests(unittest.TestCase):
         self.assertEqual(asked, ["/opt/wine", "/opt/other wine"])
         theirs.close()
 
+    def test_the_in_game_bars_channel_is_the_socket_in_its_folder(self):
+        with tempfile.TemporaryDirectory(prefix="ferestre-view-bar-") as folder:
+            for missing in (None, "", "relative", folder):
+                self.assertIsNone(view.bar_channel(missing), missing)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(os.path.join(folder, "view.sock"))
+                listener.listen()
+                channel = view.bar_channel(folder)
+                self.addCleanup(channel.close)
+                self.assertFalse(channel.get_inheritable(), "the title would inherit it")
+                self.assertIsNone(channel.gettimeout(), "it would stop listening after a while")
+                launch, _ = listener.accept()
+                launch.close()
+
     def test_only_a_unix_stream_socket_is_taken_as_the_channel(self):
         for value in (None, "", "x", "1", "-4"):
             self.assertIsNone(view.stop_channel(value), value)

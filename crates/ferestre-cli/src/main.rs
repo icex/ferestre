@@ -21,6 +21,7 @@
 //!     output here must be safe to paste into a bug report unedited, which is
 //!     the rule `tools/xsts_probe.py` already follows.
 
+mod bar;
 mod cancel;
 mod desktop;
 mod presence;
@@ -2191,6 +2192,23 @@ fn launch_prepared_with(
             );
         }
     }
+    // Dropped when this returns: the overlay's entry for the game ends, and
+    // the folder goes. After everything else has read the plan, so that only
+    // the game is told where the folder is.
+    let _bar = bar::start(
+        &mut plan,
+        paths,
+        &bar::Launching {
+            recipe: &recipe,
+            runtime: &runtime,
+            options: &options,
+            prefix: &prefix,
+            game_dir: &game_dir,
+            player: (!local)
+                .then(|| bar::player(roles.as_ref(), profiles.as_ref()))
+                .flatten(),
+        },
+    );
     let session = dirs.scripts_dir.join("game-session.py");
     let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
     if let Some(cpus) = cpus {
@@ -9110,6 +9128,89 @@ summary = "Runs."
             .and_then(|prepared| launch_prepared(&paths, prepared, false));
         assert!(launched.is_err());
         assert!(!home.root().join("escaped-launch.log").exists());
+    }
+
+    // -- the in-game bar -----------------------------------------------------
+
+    /// What an Xbox title's launch tells the overlay: the title and Player
+    /// IDs, and never the Store account's. Its game is named the folder
+    /// whatever a recipe says, and is named none with the bar off.
+    #[test]
+    fn an_xbox_launch_registers_its_title_and_player() {
+        use ferestre_core::bar::{overlay::Overlay, DIR_ENV};
+        let mut home = Home::new("bar-xbox");
+        let run = home.root().join("run");
+        std::fs::create_dir(&run).unwrap();
+        home.extra
+            .push(("XDG_RUNTIME_DIR".into(), run.display().to_string()));
+        home.recipe(
+            "titles",
+            "game.toml",
+            &game_recipe(&format!("[launch.env]\n{DIR_ENV} = \"/elsewhere\"\n")),
+        );
+        home.runtime("ferestre-11.0.2", Some(&["loader.memfd-main-image"]));
+        let paths = home.paths();
+        let game = home.games().join("testgame");
+        installed_package(&game, GAME);
+        std::fs::write(
+            game.join("MicrosoftGame.config"),
+            format!("<Game><StoreId>{GAME}</StoreId><TitleId>6B9DE498</TitleId></Game>"),
+        )
+        .unwrap();
+        let (store, player) = ("a".repeat(32), "b".repeat(32));
+        let roles = accounts::Selection {
+            store: store.clone(),
+            player: player.clone(),
+            generation: 1,
+        };
+        assert_eq!(bar::player(Some(&roles), None), Some(player.clone()));
+        let profiles = accounts::Profiles {
+            schema: 1,
+            capabilities: Vec::new(),
+            default_profile: Some(store.clone()),
+            profiles: Vec::new(),
+        };
+        assert_eq!(bar::player(None, Some(&profiles)), Some(store));
+        assert_eq!(bar::player(None, None), None);
+
+        let prepared =
+            prepare_launch(&cli(), &paths, "testgame", LaunchRequest::default()).unwrap();
+        let mut plan = prepared.plan;
+        let prefix = home.games().join("testgame-proton");
+        let launching = bar::Launching {
+            recipe: &prepared.recipe,
+            runtime: &prepared.runtime,
+            options: &prepared.options,
+            prefix: &prefix,
+            game_dir: &game,
+            player: bar::player(Some(&roles), Some(&profiles)),
+        };
+        assert!(bar::start(&mut plan, &paths, &launching).is_none());
+        assert!(plan.get(DIR_ENV).is_none() && plan.is_unset(DIR_ENV));
+        assert!(!run.join("ferestre").exists(), "off, it leaves nothing");
+
+        ferestre_core::settings::set_in_game_bar(paths.config_dir(), true).unwrap();
+        let mut plan = launch::plan(&prepared.recipe, &prepared.dirs, &prepared.options);
+        let overlay = Overlay::start(&run, || {}).unwrap().unwrap();
+        let session = bar::start(&mut plan, &paths, &launching).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let listed = loop {
+            if let Some(listed) = overlay.launches().pop() {
+                break listed;
+            }
+            assert!(std::time::Instant::now() < deadline, "never registered");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(listed.product_id, GAME);
+        assert_eq!(listed.title_id.as_deref(), Some("1805509784"));
+        assert_eq!(listed.player.as_deref(), Some(player.as_str()));
+        assert_eq!(listed.capabilities, ["loader.memfd-main-image"]);
+        assert!(!listed.can_stop, "this runtime has no wine to ask with");
+        let folder = overlay.folder(&listed.id).unwrap();
+        assert_eq!(plan.get(DIR_ENV).map(Path::new), Some(folder.as_path()));
+        assert!(!plan.is_unset(DIR_ENV));
+        drop(session);
+        assert!(!folder.exists());
     }
 
     // -- local games ---------------------------------------------------------

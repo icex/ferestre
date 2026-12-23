@@ -109,6 +109,7 @@ on:
       - 'tests/test_fix_xcurl.py'
       - 'tests/test_launch_gdk.py'
       - 'tests/test_run_already_running.py'
+      - 'tests/test_bar_launch.py'
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
       - 'tests/test_build_appimage.py'
@@ -187,6 +188,7 @@ on:
       - 'tests/test_fix_xcurl.py'
       - 'tests/test_launch_gdk.py'
       - 'tests/test_run_already_running.py'
+      - 'tests/test_bar_launch.py'
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
       - 'tests/test_build_appimage.py'
@@ -346,6 +348,7 @@ jobs:
           python3 tests/test_fix_xcurl.py
           python3 tests/test_launch_gdk.py
           python3 tests/test_run_already_running.py
+          python3 tests/test_bar_launch.py
           python3 tests/test_keep_awake_watch.py
           python3 tests/test_install_xodus_proton.py
 
