@@ -196,6 +196,60 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(any(f'cargo +{declared} check --locked --workspace --all-targets' in t
                             for t in runs(job)))
 
+    def test_the_chat_is_checked_with_the_rust_version_it_declares(self):
+        # Its own workspace, so none of the --workspace calls see it.
+        declared = re.search(r'^rust-version = "([0-9.]+)"$',
+                             (REPO / 'crates/ferestre-chat/Cargo.toml').read_text(), re.M).group(1)
+        self.assertIn(f'rust-version = "{declared}"', (REPO / 'Cargo.toml').read_text())
+        workflow = load(REPO / '.github/workflows/rust.yml')
+        job = workflow['jobs']['bar']
+        toolchains = [s['with']['toolchain'] for s in job['steps']
+                      if str(s.get('uses', '')).startswith('dtolnay/rust-toolchain@')]
+        self.assertEqual(toolchains, [declared, 'stable'])
+        text = '\n'.join(runs(job))
+        for call in ('cargo clippy --locked --all-targets -- -D warnings', 'cargo test --locked',
+                     f'cargo +{declared} check --locked --all-targets'):
+            self.assertIn(call, text)
+        self.assertIn('cargo fmt --manifest-path crates/ferestre-chat/Cargo.toml --check',
+                      '\n'.join(runs(workflow['jobs']['preflight'])))
+
+    def test_a_release_carries_all_of_the_in_game_bar(self):
+        jobs = load(REPO / '.github/workflows/release.yml')['jobs']
+        parts = ['target/release/ferestre-overlay',
+                 'crates/ferestre-chat/target/release/ferestre-chat',
+                 'crates/ferestre-chat/target/release/ferestre-chat-view',
+                 'build/bar-layer', 'build/layer-shell']
+        uploaded = []
+        for name in ('launcher', 'bar'):
+            upload = next(s for s in jobs[name]['steps']
+                          if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
+            self.assertEqual(upload['with']['if-no-files-found'], 'error', name)
+            uploaded += upload['with']['path'].split()
+        for part in parts:
+            self.assertIn(part, uploaded)
+        bar = '\n'.join(runs(jobs['bar']))
+        self.assertIn('cargo test --locked --manifest-path crates/ferestre-chat/Cargo.toml', bar)
+        self.assertIn('native/bar-layer/build.sh build/bar-layer', bar)
+        self.assertIn('packaging/layer-shell/build.sh build/layer-shell', bar)
+        # 32-bit games too, and never the chat with pretend devices.
+        layer = next(s for s in jobs['bar']['steps'] if 'bar-layer' in s.get('run', ''))
+        self.assertEqual(layer['env']['BAR_LAYER_32'], '1')
+        for path in [*WORKFLOWS, REPO / 'packaging/preview/build-preview.sh',
+                     REPO / 'packaging/aur/ferestre-git/PKGBUILD']:
+            self.assertNotRegex(path.read_text(), r'--all-features|--features[ =]\S*pretend',
+                                path.name)
+
+        stage = next(s['run'] for s in jobs['build']['steps']
+                     if s.get('name') == 'Stage the tree')
+        for text in ('"$root/usr/bin/ferestre-overlay"', 'for program in ferestre-chat ferestre-chat-view',
+                     'cp -r build/bar-layer build/layer-shell "$root/usr/lib/ferestre/"'):
+            self.assertIn(text, stage)
+        # Named, so that a missing part fails the release and is not left out.
+        image = next(s for s in jobs['build']['steps'] if s.get('name') == 'AppImage')
+        self.assertEqual({k: v for k, v in image['env'].items() if k.startswith('FERESTRE_')}, {
+            'FERESTRE_OVERLAY_BIN': parts[0], 'FERESTRE_CHAT_BIN': parts[1],
+            'FERESTRE_BAR_LAYER_DIR': parts[3], 'FERESTRE_LAYER_SHELL_DIR': parts[4]})
+
     def test_releases_never_build_in_the_persistent_ci_directory(self):
         # Self-hosted CI jobs build in a directory that outlives the job and
         # that pull requests write to. A signed release must keep building in
@@ -317,8 +371,9 @@ class WorkflowTests(unittest.TestCase):
         names = [s.get('name') for s in jobs['gate']['steps']]
         self.assertIn('The tag must be on main', names)
         self.assertIn('Release notes', names)
-        for name in ('test', 'launcher', 'client'):
+        for name in ('test', 'launcher', 'bar', 'client'):
             self.assertEqual(jobs[name]['needs'], 'gate', name)
+            self.assertIn(name, jobs['build']['needs'])
         self.assertIn('gate', jobs['build']['needs'])
         self.assertEqual(jobs['build']['outputs']['version'], '${{ needs.gate.outputs.version }}')
 
@@ -453,7 +508,8 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_runs_for_every_script_and_packaging_change(self):
         triggers = load(REPO / '.github/workflows/rust.yml')[True]
         for event in ('push', 'pull_request'):
-            for pattern in ('scripts/**', 'packaging/**', 'Cargo.lock', '.github/workflows/**',
+            for pattern in ('scripts/**', 'packaging/**', 'native/**', 'Cargo.lock',
+                            '.github/workflows/**', 'tests/run-frames-layer-tests.py',
                             'tests/*.sh', 'tests/license_token_fixture.py',
                             'tests/test_no_nvidia_urls.py', 'tests/test_build_dlssnr.py'):
                 self.assertIn(pattern, triggers[event]['paths'], event)
@@ -516,6 +572,26 @@ class PackagingTests(unittest.TestCase):
         desktop = (REPO / 'packaging/appimage/io.github.icex.ferestre.desktop').read_text()
         self.assertIn('TryExec=ferestre-gui', desktop)
         self.assertIn('cargo fetch --locked', pkgbuild)
+
+    def test_the_aur_package_has_every_part_of_the_in_game_bar(self):
+        pkg = REPO / 'packaging/aur/ferestre-git'
+        pkgbuild = (pkg / 'PKGBUILD').read_text()
+        srcinfo = (pkg / '.SRCINFO').read_text()
+        for program in ('ferestre-overlay', 'ferestre-chat', 'ferestre-chat-view'):
+            self.assertRegex(pkgbuild, rf'install -Dm755 target/release/{program} +'
+                                       rf'"\$pkgdir/usr/bin/{program}"')
+        self.assertIn('BAR_LAYER_32=1 native/bar-layer/build.sh build/bar-layer', pkgbuild)
+        self.assertIn('cp -r build/bar-layer "$pkgdir/usr/lib/ferestre/bar-layer"', pkgbuild)
+        for kind, names in (('depends', ('webkit2gtk-4.1', 'gtk3')),
+                            ('makedepends', ('vulkan-headers', 'lib32-glibc', 'lib32-gcc-libs'))):
+            for name in names:
+                self.assertIn(f"'{name}'", pkgbuild)
+                self.assertIn(f'\t{kind} = {name}\n', srcinfo)
+        # Arch has both layer-shell libraries: packages, not copies.
+        self.assertNotIn('layer-shell/build.sh', pkgbuild)
+        for name in ('gtk4-layer-shell', 'gtk-layer-shell'):
+            described = re.search(rf"^  '({name}: .*)'$", pkgbuild, re.M).group(1)
+            self.assertIn(f'\toptdepends = {described}\n', srcinfo)
 
 
 if __name__ == '__main__':

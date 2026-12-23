@@ -68,7 +68,8 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_game_session.py` | display path, HDR and performance-profile selection |
 | `test_no_nvidia_urls.py` | no address of an NVIDIA file anywhere in the repository (also its own `guards` workflow) |
 | `test_build_dlssnr.py` | `scripts/build-dlssnr.sh`: the pinned DLSSNR-AMD commit, the packaged layout, and no NVIDIA model in it |
-| `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build |
+| `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices is refused |
+| `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in the controller driver, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
 | `tools/test_tool_hygiene.py`, `tools/test_xsts_probe.py` | the developer tools below (`python3 -m unittest discover -s tools -p 'test_*.py'`) |
@@ -330,6 +331,7 @@ checks formatting:
 | `test` | self-hosted, one build slot (`FERESTRE_RUNNER_LABELS`) | always: clippy, the workspace tests and every offline script test, in a build directory that outlives the job |
 | `msrv` | hosted | when `crates/`, `Cargo.toml` or `Cargo.lock` change; `cargo +1.88 check --all-targets` instead of the full test run |
 | `gui-build`, then `gui` ×4 | hosted | when the crates, `titles/`, `tests/fixtures/`, the GUI tests, their drivers, `run_gui_ci.py` or `gui_ci.json` change; built once, tested in four shards at once |
+| `bar` | hosted | when the chat's crate, `native/`, `packaging/layer-shell/` or the frame counter's tests change: the chat's clippy and tests and its check with Rust 1.88, the frame counter for 64 and 32 bits against its stand-in driver, and the layer-shell libraries |
 | `sources` | hosted | when `sources.lock.json`, `.gitmodules`, `third_party/`, `scripts/check-sources.sh`, `scripts/source-pins.py` or the license fixtures change |
 | `ci-ok` | hosted | always, last: fails unless `preflight` and `test` passed and every other job passed or was skipped; the one check to require |
 
@@ -418,7 +420,8 @@ and its group to test a real GPU. Run it in an Ubuntu 20.04 container as well,
 without `--reader`: its Vulkan loader (1.2.131) is from before several of the
 variables newer ones know. On a busy machine a failed "the test program kept
 it up" means that the rate was not reached, not that it was measured wrongly.
-CI does not run this script yet.
+CI runs only the first part, with `--only mock`, which needs a C compiler and
+the Vulkan headers and no Vulkan driver.
 
 That the Gamescope a launch starts does not load the layer is checked in
 `tests/test_game_session.py`.

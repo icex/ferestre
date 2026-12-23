@@ -16,8 +16,8 @@ runtime that is unsigned or signed by any other key.
 ## How signing is wired
 
 - Every job that compiles or packages runs with a read-only token and never
-  sees the key: `build` in the DLSSNR workflow; `test`, `launcher`, `client`
-  and `build` in the launcher's; `plan`, `build` and `package` in the
+  sees the key: `build` in the DLSSNR workflow; `test`, `launcher`, `bar`,
+  `client` and `build` in the launcher's; `plan`, `build` and `package` in the
   runtime's. `publish` runs only for a tag push
   (`github.event_name == 'push' && github.ref_type == 'tag'`), after the job
   that made the artefacts succeeded (`build`, or the runtime's `package`). It

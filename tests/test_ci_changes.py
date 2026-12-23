@@ -56,20 +56,22 @@ def job_paths(job):
 class CiChangesTests(unittest.TestCase):
     def test_pushes_and_manual_runs_run_everything(self):
         for event in ('push', 'workflow_dispatch'):
-            self.assertEqual(decide(event), {'rust': 'true', 'gui': 'true', 'sources': 'true'})
+            self.assertEqual(decide(event), {'rust': 'true', 'gui': 'true', 'bar': 'true',
+                                             'sources': 'true'})
 
     def test_a_docs_only_pull_request_runs_none_of_them(self):
         self.assertEqual(decide('pull_request', ['docs/TESTING.md']),
-                         {'rust': 'false', 'gui': 'false', 'sources': 'false'})
+                         {'rust': 'false', 'gui': 'false', 'bar': 'false', 'sources': 'false'})
 
     def test_a_crate_change_runs_msrv_and_gui_but_not_sources(self):
         self.assertEqual(decide('pull_request', ['crates/ferestre-core/src/lib.rs']),
-                         {'rust': 'true', 'gui': 'true', 'sources': 'false'})
+                         {'rust': 'true', 'gui': 'true', 'bar': 'false', 'sources': 'false'})
 
     def test_the_workflow_and_its_helpers_run_everything(self):
         for path in ('.github/workflows/rust.yml', '.github/scripts/ci-target-dir.sh'):
             self.assertEqual(decide('pull_request', [path]),
-                             {'rust': 'true', 'gui': 'true', 'sources': 'true'}, path)
+                             {'rust': 'true', 'gui': 'true', 'bar': 'true', 'sources': 'true'},
+                             path)
 
     def test_every_file_the_sources_job_names_switches_it_on(self):
         job = yaml.safe_load(RUST.read_text())['jobs']['sources']
@@ -78,6 +80,20 @@ class CiChangesTests(unittest.TestCase):
         for path in paths + ['sources.lock.json', '.gitmodules', 'third_party/xodus-cli/x',
                              'scripts/check-sources.sh']:
             self.assertEqual(decide('pull_request', [path])['sources'], 'true', path)
+
+    def test_every_file_the_bar_job_builds_or_runs_switches_it_on(self):
+        job = yaml.safe_load(RUST.read_text())['jobs']['bar']
+        text = '\n'.join(s.get('run', '') for s in job['steps'])
+        scripts = re.findall(r'\b(?:native|packaging|tests)/[\w./-]+\.(?:sh|py)\b', text)
+        self.assertEqual(scripts, ['native/bar-layer/build.sh', 'tests/run-frames-layer-tests.py',
+                                   'packaging/layer-shell/build.sh'])
+        sources = [str(p.relative_to(REPO)) for p in
+                   [*(REPO / 'native').rglob('*'), *(REPO / 'tests').glob('frames_*'),
+                    *(REPO / 'crates/ferestre-chat/src').rglob('*')] if p.is_file()]
+        self.assertIn('native/bar-layer/frames_layer.c', sources)
+        self.assertIn('tests/frames_layer_mock.c', sources)
+        for path in scripts + sources + ['crates/ferestre-chat/Cargo.lock']:
+            self.assertEqual(decide('pull_request', [path])['bar'], 'true', path)
 
     def test_every_file_the_gui_jobs_name_switches_them_on(self):
         jobs = yaml.safe_load(RUST.read_text())['jobs']

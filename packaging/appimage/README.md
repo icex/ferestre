@@ -35,17 +35,46 @@ Useful options:
 `${XDG_CACHE_HOME:-~/.cache}/ferestre-appimage`, so every build after the first is
 offline-capable.
 
+## The in-game bar's parts
+
+The bar, its chat, its frame counter and its two libraries are built one by one
+and found by themselves in the places below. The `bar` job in
+`.github/workflows/release.yml` does the same.
+
+```sh
+cargo build --locked --release --workspace
+cargo build --locked --release --manifest-path crates/ferestre-chat/Cargo.toml
+BAR_LAYER_32=1 native/bar-layer/build.sh build/bar-layer    # the Vulkan headers; gcc-multilib for BAR_LAYER_32
+packaging/layer-shell/build.sh build/layer-shell            # git, meson, GTK 3 and 4 to build against
+```
+
+Every one is optional. The build says which it did not find, and the bar says
+what it cannot do. Without the bar itself the others are left out. What is
+found has to be whole, and a chat that was built with pretend devices, as its
+tests use, stops the build. To put a whole preview together from a checkout,
+with the client and a runtime for testing, see [`../preview`](../preview).
+
 ## What is in it, and what is not
 
 ```
 AppRun                        four lines, and deliberately so (below)
 usr/bin/ferestre                  the launcher, or the placeholder shell command
+usr/bin/ferestre-gui              the window
+usr/bin/ferestre-overlay          the in-game bar
+usr/bin/ferestre-chat{,-view}     the bar's chat, and its window
+usr/lib/ferestre/bar-layer/       the frame counter: a Vulkan layer and its manifests, 64- and 32-bit
+usr/lib/ferestre/layer-shell/     gtk4-layer-shell and gtk-layer-shell, for systems that have none
 usr/lib/ferestre/client/          xodus-cli and xodus-service
 usr/lib/ferestre/runtime/         patched Proton, including xgameruntime.dll
 usr/lib/ferestre/scripts/         the launch path: launch-gdk.sh, proton-wine-shim.sh, …
 usr/lib/ferestre/sources.lock.json  exact source commits for the bundled components
 usr/share/{applications,icons,metainfo,doc}
 ```
+
+GTK, libadwaita and WebKitGTK are the host's, for the window, the bar and the
+chat alike ([docs/DEPENDENCIES.md](../../docs/DEPENDENCIES.md)). The frame
+counter's manifests are in a folder of Ferestre's own, where no Vulkan loader
+looks by itself: only a game started with the bar is told of it.
 
 Release images include the GPL-3.0 client and the independently-built runtime.
 `AppRun` selects their bundled paths automatically, so a fresh machine can sign

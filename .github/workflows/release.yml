@@ -37,11 +37,12 @@
 #
 #   gate      the tag is on main and has release notes; the version
 #   test      the workspace's tests, against the exact tree being shipped
-#   launcher  ferestre and ferestre-gui, release profile
+#   launcher  ferestre, its window and the in-game bar, release profile
+#   bar       the bar's chat, frame counter and layer-shell libraries
 #   client    the pinned Xodus client and service, release profile
 #   build     needs all of them: stages the tree, builds the AppImage, sums
 #
-# After `gate`, the next three run at once. `publish` runs only on a tag push, after
+# After `gate`, the next four run at once. `publish` runs only on a tag push, after
 # `build` has succeeded, and does nothing but check, sign and upload the
 # artefacts it is handed -- it is the one job that holds a token able to write
 # releases, and the only one that sees the signing key.
@@ -196,6 +197,58 @@ jobs:
           path: |
             target/release/ferestre
             target/release/ferestre-gui
+            target/release/ferestre-overlay
+          if-no-files-found: error
+          retention-days: 1
+
+  # What the in-game bar has outside the workspace. The chat is GTK 3 and
+  # WebKitGTK, in a workspace of its own; its tests run here for that reason.
+  # The frame counter is a Vulkan layer in C, 64-bit and 32-bit like the games.
+  # The layer-shell libraries are built from pinned commits, unmodified, for
+  # systems that have none.
+  bar:
+    needs: gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev \
+            gcc-multilib libvulkan-dev \
+            libgtk-4-dev meson ninja-build wayland-protocols libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+
+      - name: Test the chat
+        run: cargo test --locked --manifest-path crates/ferestre-chat/Cargo.toml
+
+      # Never with a feature: pretend-devices is for tests only.
+      - name: Build the chat
+        run: cargo build --locked --release --manifest-path crates/ferestre-chat/Cargo.toml
+
+      - name: Build the frame counter
+        env:
+          BAR_LAYER_32: '1'
+        run: native/bar-layer/build.sh build/bar-layer
+
+      - name: Build the layer-shell libraries
+        run: packaging/layer-shell/build.sh build/layer-shell
+
+      # Kept with their paths, which is where the packaging looks for them.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bar-binaries
+          path: |
+            crates/ferestre-chat/target/release/ferestre-chat
+            crates/ferestre-chat/target/release/ferestre-chat-view
+            build/bar-layer
+            build/layer-shell
           if-no-files-found: error
           retention-days: 1
 
@@ -240,7 +293,7 @@ jobs:
           retention-days: 1
 
   build:
-    needs: [gate, test, launcher, client]
+    needs: [gate, test, launcher, bar, client]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ needs.gate.outputs.version }}
@@ -276,12 +329,17 @@ jobs:
           mkdir -p notes
           cp "docs/RELEASE-$VERSION.md" notes/
 
-      # The binaries the launcher and client jobs built from this commit.
+      # The binaries the launcher, bar and client jobs built from this commit.
       # Artifacts do not keep the executable bit.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: launcher-binaries
           path: target/release
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bar-binaries
+          path: .
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -291,6 +349,9 @@ jobs:
       - name: Executable bits
         run: |
           chmod 0755 target/release/ferestre target/release/ferestre-gui \
+              target/release/ferestre-overlay \
+              crates/ferestre-chat/target/release/ferestre-chat \
+              crates/ferestre-chat/target/release/ferestre-chat-view \
               third_party/xodus-cli/target/release/xodus-cli \
               third_party/xodus-cli/target/release/xodus-service
 
@@ -310,6 +371,13 @@ jobs:
           install -d "$root/usr/bin" "$root/usr/lib/ferestre"
           install -Dm755 target/release/ferestre     "$root/usr/bin/ferestre"
           install -Dm755 target/release/ferestre-gui "$root/usr/bin/ferestre-gui"
+          # The in-game bar: beside the launcher, which starts it, and its
+          # frame counter and libraries beside the scripts.
+          install -Dm755 target/release/ferestre-overlay "$root/usr/bin/ferestre-overlay"
+          for program in ferestre-chat ferestre-chat-view; do
+              install -Dm755 "crates/ferestre-chat/target/release/$program" "$root/usr/bin/$program"
+          done
+          cp -r build/bar-layer build/layer-shell "$root/usr/lib/ferestre/"
           install -Dm755 third_party/xodus-cli/target/release/xodus-cli \
               "$root/usr/lib/ferestre/client/xodus-cli"
           install -Dm755 third_party/xodus-cli/target/release/xodus-service \
@@ -335,7 +403,7 @@ jobs:
                   "$root/usr/share/icons/hicolor/scalable/apps/$id.svg"
           fi
 
-          for doc in README.md NOTICE "docs/RELEASE-$VERSION.md" docs/RELEASE-0.1.13.md docs/RELEASE-0.1.12.md docs/RELEASE-0.1.11.md docs/RELEASE-0.1.10.md docs/RELEASE-0.1.9.md docs/RECIPES.md docs/ROADMAP.md docs/COMPATIBILITY.md docs/AUTODETECTION.md docs/PRESENCE.md docs/UPDATES.md docs/PACKAGE-SIGNATURES.md docs/DESKTOP-INTEGRATION.md docs/DEPENDENCIES.md docs/LAUNCH-OPTIONS.md docs/NEURAL-RENDERING.md; do
+          for doc in README.md NOTICE "docs/RELEASE-$VERSION.md" docs/RELEASE-0.1.13.md docs/RELEASE-0.1.12.md docs/RELEASE-0.1.11.md docs/RELEASE-0.1.10.md docs/RELEASE-0.1.9.md docs/RECIPES.md docs/ROADMAP.md docs/COMPATIBILITY.md docs/AUTODETECTION.md docs/PRESENCE.md docs/UPDATES.md docs/PACKAGE-SIGNATURES.md docs/DESKTOP-INTEGRATION.md docs/DEPENDENCIES.md docs/LAUNCH-OPTIONS.md docs/NEURAL-RENDERING.md docs/IN-GAME-BAR.md docs/CHAT.md; do
               install -Dm644 "$doc" "$root/usr/share/doc/ferestre/$(basename "$doc")"
           done
           for lic in LICENSE LICENSE.LGPL-2.1; do
@@ -357,9 +425,15 @@ jobs:
       # checks both against recorded hashes, and runs the result once before
       # calling it built. See packaging/appimage/build-appimage.sh for why it
       # never lets appimagetool mount itself.
+      # What belongs to the in-game bar it finds in the checkout, where the
+      # steps above put it; a release without a part of it is an error.
       - name: AppImage
         env:
           VERSION: ${{ needs.gate.outputs.version }}
+          FERESTRE_OVERLAY_BIN: target/release/ferestre-overlay
+          FERESTRE_CHAT_BIN: crates/ferestre-chat/target/release/ferestre-chat
+          FERESTRE_BAR_LAYER_DIR: build/bar-layer
+          FERESTRE_LAYER_SHELL_DIR: build/layer-shell
         run: |
           packaging/appimage/build-appimage.sh \
             --bin target/release/ferestre \

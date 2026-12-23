@@ -8,6 +8,9 @@
 # to support, the `rust-version` in Cargo.toml, so that claim cannot quietly go
 # stale when Cargo.lock moves a dependency onto a newer one.
 #
+# `bar` is for what the in-game bar has outside the workspace: the chat, which
+# is GTK 3 and WebKitGTK, and the frame counter, a Vulkan layer in C.
+#
 # `gui` drives the real window through AT-SPI, which needs a display server and
 # the accessibility bus. It is the only thing that can catch a row that renders
 # with the wrong label or a button wired to nothing, and it is worth the extra
@@ -22,9 +25,9 @@
 #   rebuilt. Set the variable to '["ubuntu-24.04"]' and it runs hosted, with
 #   the GitHub cache instead.
 # - Everything else is hosted and never waits for a slot: `preflight`
-#   (rustfmt, and on a pull request which of msrv, gui and sources the change
-#   can affect -- .github/scripts/ci-changes.sh; a push to main, or a manual
-#   run, runs them all), `msrv`, `sources`, and the window, which is
+#   (rustfmt, and on a pull request which of msrv, gui, bar and sources the
+#   change can affect -- .github/scripts/ci-changes.sh; a push to main, or a
+#   manual run, runs them all), `msrv`, `bar`, `sources`, and the window, which is
 #   built once (`gui-build`) and tested in four shards at once (`gui`,
 #   tests/run_gui_ci.py). Hosted jobs restore the GitHub cache and save it
 #   from main only.
@@ -103,6 +106,10 @@ on:
       # would break.
       - 'scripts/**'
       - 'packaging/**'
+      # The in-game bar's frame counter and its tests.
+      - 'native/**'
+      - 'tests/run-frames-layer-tests.py'
+      - 'tests/frames_*.c'
       - 'tests/test_real_path_image_view.py'
       - 'tests/test_caller_ids_image_view.py'
       - 'tests/test_proton_wine_shim.py'
@@ -116,6 +123,7 @@ on:
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
       - 'tests/test_build_appimage.py'
+      - 'tests/test_preview_runtime.py'
       - 'tests/test_release_signing.py'
       - 'tests/test_workflows.py'
       - 'tests/test_no_nvidia_urls.py'
@@ -185,6 +193,10 @@ on:
       # would break.
       - 'scripts/**'
       - 'packaging/**'
+      # The in-game bar's frame counter and its tests.
+      - 'native/**'
+      - 'tests/run-frames-layer-tests.py'
+      - 'tests/frames_*.c'
       - 'tests/test_real_path_image_view.py'
       - 'tests/test_caller_ids_image_view.py'
       - 'tests/test_proton_wine_shim.py'
@@ -198,6 +210,7 @@ on:
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
       - 'tests/test_build_appimage.py'
+      - 'tests/test_preview_runtime.py'
       - 'tests/test_release_signing.py'
       - 'tests/test_workflows.py'
       - 'tests/test_no_nvidia_urls.py'
@@ -246,6 +259,7 @@ jobs:
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
       gui: ${{ steps.changes.outputs.gui }}
+      bar: ${{ steps.changes.outputs.bar }}
       sources: ${{ steps.changes.outputs.sources }}
     steps:
       # Two commits: a pull request's checkout is GitHub's merge commit, and
@@ -260,8 +274,11 @@ jobs:
           toolchain: stable
           components: rustfmt
 
+      # The chat is a workspace of its own.
       - name: Format
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path crates/ferestre-chat/Cargo.toml --check
 
       - name: Which jobs this change needs
         id: changes
@@ -377,7 +394,7 @@ jobs:
               esac
               "$shell" -n "$f" || status=1
               shellcheck --severity=error --shell="$shell" "$f" || status=1
-          done < <(find scripts packaging tests .github/scripts -type f \( -name '*.sh' -o -name AppRun \) -print0)
+          done < <(find scripts packaging native tests .github/scripts -type f \( -name '*.sh' -o -name AppRun \) -print0)
           exit "$status"
 
       - name: Packaging and release tests
@@ -393,6 +410,7 @@ jobs:
           python3 tests/test_runtime_inputs.py
           python3 tests/test_release_signing.py
           python3 tests/test_build_appimage.py
+          python3 tests/test_preview_runtime.py
 
       - name: Developer tool tests (offline)
         run: python3 -m unittest discover -s tools -p 'test_*.py'
@@ -535,6 +553,63 @@ jobs:
           done
           python3 "$scratch/check/tools/ferestre/test_desktop_refresh.py"
 
+  # What the in-game bar has outside the workspace: the chat (a workspace of
+  # its own, because GTK 3 and GTK 4 do not go into one), the frame counter and
+  # the layer-shell libraries, built as release.yml does. A pull request that
+  # touches none of them skips it (.github/scripts/ci-changes.sh). Hosted.
+  bar:
+    needs: preflight
+    if: needs.preflight.outputs.bar == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev \
+            gcc-multilib libvulkan-dev \
+            libgtk-4-dev meson ninja-build wayland-protocols libwayland-dev
+
+      # The oldest one the chat says it builds with, then the usual one, which
+      # stays the default.
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: '1.88'
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ubuntu-24.04
+          workspaces: crates/ferestre-chat -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Chat
+        working-directory: crates/ferestre-chat
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo +1.88 check --locked --all-targets
+
+      # Against a stand-in driver. Real ones are for a container, see
+      # docs/TESTING.md.
+      - name: Frame counter
+        env:
+          BAR_LAYER_32: '1'
+        run: |
+          native/bar-layer/build.sh build/bar-layer
+          python3 tests/run-frames-layer-tests.py --only mock
+
+      - name: Layer-shell libraries
+        run: packaging/layer-shell/build.sh build/layer-shell
+
   # The window, built once for the four GUI shards. A pull request that
   # touches neither the crates nor the window's tests, fixtures or recipes
   # skips it (.github/scripts/ci-changes.sh). Hosted.
@@ -631,7 +706,7 @@ jobs:
   # must succeed, and the rest must succeed or have been skipped. A pull
   # request from a fork runs nothing (preflight's `if`), and fails here.
   ci-ok:
-    needs: [preflight, test, msrv, sources, gui-build, gui]
+    needs: [preflight, test, msrv, sources, bar, gui-build, gui]
     if: always()
     runs-on: ubuntu-24.04
     steps:
