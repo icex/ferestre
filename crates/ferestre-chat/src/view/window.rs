@@ -149,6 +149,12 @@ impl Frame {
                 window.realize();
                 let own = window.window().context("the window was not made")?;
                 own.set_override_redirect(true);
+                // GTK waits after each frame until the compositor says that it is
+                // on screen. GNOME does not always say so of a window it does not
+                // manage, and then this one would never be painted again.
+                if let Some(own) = own.downcast_ref::<gdkx11::X11Window>() {
+                    own.set_frame_sync_enabled(false);
+                }
             }
         }
         let came = Rc::new(Cell::new(false));

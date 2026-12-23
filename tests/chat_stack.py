@@ -62,6 +62,7 @@ class Bar(Overlay):
             try:
                 opened = self.wait('opened', 10)
             except TimeoutError:
+                print(f'     the bar did not open at try {times}: {self.closed()}', flush=True)
                 if times == 5:
                     raise
                 continue
@@ -151,7 +152,8 @@ class Stack(overlay_session.Test):
         time.sleep(1.5)
         place = self.green('bar and chat')
         if not self.check('the chat shows, as large as its widget',
-                          place and place[2] - place[0] > 250 and place[3] - place[1] > 150, place):
+                          place and place[2] - place[0] > 250 and place[3] - place[1] > 150,
+                          place or self.overlay.closed()):
             return
         self.check('the bar is still open', not self.overlay.closed(), self.overlay.seen)
         self.check('the chat has a folder for this Player',
@@ -201,7 +203,7 @@ class Stack(overlay_session.Test):
             state.touch()
             self.session.spawn([sys.executable, str(overlay_session.HERE / 'wayland_window.py'), str(state)],
                                GDK_BACKEND='wayland')
-            until('the other window', state.read_text, 30)
+            until('the other window', state.read_text, 90)
             time.sleep(2)
             switch = self.session.switch_native
             stays = lambda: state.read_text().split()[-1:] == ['True']

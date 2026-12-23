@@ -202,7 +202,9 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   keys, when the chat says `blurred`, and that a list its page opened goes away
   with the window, with Escape and with B. An open list has the keyboard: no
   other window gets it, so a test that leaves one open sees no `blurred`. On KWin
-  also that the window waits for a bar that is slow to take the keyboard.
+  also that the window waits for a bar that is slow to take the keyboard, and on
+  X11 that it is painted although the compositor never says that a frame is on
+  screen, which GNOME forgets at times.
 - `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
   chat over a fullscreen Wine game, and going to another window from the chat.
   `BAR_REPO` names another checkout to take the bar from.

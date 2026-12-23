@@ -23,6 +23,7 @@ from overlay_session import SESSIONS
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'chat'))
 from sites import Sites  # noqa: E402
 
+GREEN = (0, 170, 102)  # The background of every page here.
 PAGE = """<body><select id=all style='width:100%;height:100%'><option>a<option>b</select>
     <input id=text><script>all.onmousedown=()=>say('pressed',1);onkeydown=e=>say('key',e.key);
     say('ready',1)</script>"""
@@ -156,6 +157,21 @@ def run(session, args, check):
     chat.send('focus', on=False)
     check('not when the bar takes the keyboard back', said(chat) == [], chat.seen[-3:])
     check('it ends when told to', chat.quit() == 0)
+
+    if args.session == 'x11':
+        # The desktop says that it tells each window when a frame of it is on
+        # screen, and does not. GNOME forgets that at times for a window it does
+        # not manage. The first frame is from before the page.
+        from Xlib import X, Xatom, display
+        x = display.Display()
+        x.screen().root.change_property(x.intern_atom('_NET_SUPPORTED'), Xatom.ATOM, 32,
+                                        [x.intern_atom('_NET_WM_FRAME_DRAWN')], X.PropModeAppend)
+        x.sync()
+        chat = start(ANNA)
+        found = session.shot(args.out / 'painted.png').getpixel((320, 500))
+        check('it is painted without a word from the compositor',
+              all(abs(a - b) < 12 for a, b in zip(found, GREEN)), found)
+        chat.quit()
 
 
 def main():
