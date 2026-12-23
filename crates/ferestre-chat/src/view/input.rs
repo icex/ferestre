@@ -82,6 +82,21 @@ pub fn wheel(widget: &gtk::Widget, x: f64, y: f64, direction: gdk::ScrollDirecti
 
 /// Presses and lets go of a key such as Enter.
 pub fn key(widget: &gtk::Widget, key: gdk::keys::Key) {
+    send_key(
+        widget,
+        key,
+        &[gdk::EventType::KeyPress, gdk::EventType::KeyRelease],
+    );
+}
+
+/// Closes a list that a page has open, as Escape does. It is gone after the
+/// press, and nothing is left to let go of the key.
+pub fn close_list(list: &gtk::Widget) {
+    let escape = gdk::keys::constants::Escape;
+    send_key(list, escape, &[gdk::EventType::KeyPress]);
+}
+
+fn send_key(widget: &gtk::Widget, key: gdk::keys::Key, kinds: &[gdk::EventType]) {
     let Some(window) = widget.window() else {
         return;
     };
@@ -91,7 +106,7 @@ pub fn key(widget: &gtk::Widget, key: gdk::keys::Key) {
     };
     let entry = gdk::Keymap::for_display(&display)
         .and_then(|keymap| keymap.entries_for_keyval(*key).into_iter().next());
-    for kind in [gdk::EventType::KeyPress, gdk::EventType::KeyRelease] {
+    for kind in kinds {
         unsafe {
             let raw = gdk_ffi::gdk_event_new(kind.into_glib());
             let event = &mut *raw.cast::<gdk_ffi::GdkEventKey>();

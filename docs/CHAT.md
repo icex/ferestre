@@ -68,8 +68,8 @@ One JSON object per line, version 1. Unknown fields are ignored.
 | `ready` `version` `voice` `voice_reason` | `voice` is false where calls cannot work. |
 | `unavailable` `reason` | A sentence for the player. The process ends. |
 | `focused` | The player is in the chat. The bar lets go of the keyboard and is not "switched away from". |
-| `blurred` | The chat's window had the keyboard, or had asked for it, and does not any more: something else took it, it did not come within 5 seconds, or the window was hidden, by `hide`, `lock`, `game-gone` or a lock that only the chat heard of. Said once each time, and the chat does not take it back. Not said after `focus` with `"on": false`, nor when the page opens a list. The bar has to count this as "switched away from", unless it takes the keyboard itself. |
-| `close-request` | Escape or B: the player wants back to the bar. |
+| `blurred` | The chat's window had the keyboard, or had asked for it, and does not any more: something else took it, it did not come within 5 seconds, or the window was hidden, by `hide`, `lock`, `game-gone` or a lock that only the chat heard of. Said once each time, and the chat does not take it back. Not said after `focus` with `"on": false`, nor when the page opens a list. Such a list has the keyboard for as long as it is open, and closes with the chat's window. The bar has to count `blurred` as "switched away from", unless it takes the keyboard itself. |
+| `close-request` | Escape or B: the player wants back to the bar. Not for one that closed a list of the page. |
 | `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. With two sites in a call it names the first; `mute` and `hangup` are for both. |
 | `want-keyboard` `on` | |
 | `error` `code` | `bad-command`, `refused-address`, `page-crashed`, `crashed`, `storage`. |

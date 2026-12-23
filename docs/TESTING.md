@@ -194,7 +194,9 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   needs the AppArmor profile `bwrap-userns-restrict`. `rules` looks into the
   page's process from outside.
 - `focus-kwin`, `focus-sway`, `focus-gnome`, `focus-x11`: when the chat says
-  `blurred`.
+  `blurred`, and that a list its page opened goes away with the window, with
+  Escape and with B. An open list has the keyboard: no other window gets it, so a
+  test that leaves one open sees no `blurred`.
 - `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
   chat over a fullscreen Wine game, and going to another window from the chat.
   `BAR_REPO` names another checkout to take

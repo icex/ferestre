@@ -14,6 +14,8 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use x11_dl::xlib;
 
+use crate::input;
+
 type RawWindow = *mut gtk::ffi::GtkWindow;
 
 /// gtk-layer-shell, without linking to it. Unlike the GTK 4 one it can be
@@ -242,9 +244,23 @@ impl Frame {
         }
     }
 
+    /// Closes a list the page opened. False if there is none. It is a window of
+    /// its own that holds the keyboard, whatever becomes of this one.
+    pub fn close_list(&self) -> bool {
+        let list = gtk::grab_get_current();
+        if let Some(list) = &list {
+            input::close_list(list);
+        }
+        list.is_some()
+    }
+
     /// Takes the keyboard, or lets go of it. On X11 only the input focus is
     /// taken. The bar must have let go of its grabs, or nothing gets here.
     pub fn set_focus(&self, on: bool) {
+        if !on {
+            // A game or a screen locker could not have the keyboard either.
+            self.close_list();
+        }
         if self.focus.replace(on) && !on {
             self.released.set(Some(Instant::now()));
         }

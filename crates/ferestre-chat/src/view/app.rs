@@ -311,20 +311,23 @@ impl App {
         });
         std::mem::forget(press);
         // Escape is the way back to the bar. On the release, or the game
-        // would get that.
-        window.connect_key_press_event(|_, key| {
-            if key.keyval() == gdk::keys::constants::Escape {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
+        // would get that. One that was pressed somewhere else has done its
+        // work there, as in a list that it closed.
+        let pressed = Rc::new(Cell::new(false));
+        let release = pressed.clone();
+        window.connect_key_press_event(move |_, key| {
+            if key.keyval() != gdk::keys::constants::Escape {
+                return glib::Propagation::Proceed;
             }
+            pressed.set(true);
+            glib::Propagation::Stop
         });
         let weak = Rc::downgrade(self);
         window.connect_key_release_event(move |_, key| {
             if key.keyval() != gdk::keys::constants::Escape {
                 return glib::Propagation::Proceed;
             }
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade().filter(|_| release.take()) {
                 app.back();
             }
             glib::Propagation::Stop
@@ -793,7 +796,9 @@ impl App {
     /// B and Escape: closes what is on top, and in the end asks the bar to
     /// take over.
     fn back(&self) {
-        if !self.asking.borrow().is_empty() {
+        if self.frame.close_list() {
+            // That was on top of everything.
+        } else if !self.asking.borrow().is_empty() {
             self.answer(false);
         } else if !self.page().is_some_and(|page| page.close_popup()) {
             send(&Event::CloseRequest);
