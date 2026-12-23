@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 /// The first wait before looking for the overlay again, doubled each time up
 /// to [`LONGEST_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-const LONGEST_RETRY: Duration = Duration::from_secs(5);
+const LONGEST_RETRY: Duration = Duration::from_secs(1);
 /// The wait after an overlay turned the launch down: another version, which
 /// an update may replace.
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
@@ -152,6 +152,33 @@ pub struct Session {
     folder: Folder,
 }
 
+impl Session {
+    /// A view of the session for a thread that must not keep it alive.
+    pub(super) fn watch(&self) -> Watch {
+        Watch(Arc::clone(&self.shared))
+    }
+}
+
+pub(super) struct Watch(Arc<Shared>);
+
+impl Watch {
+    /// Whether an overlay has the launch now.
+    pub(super) fn registered(&self) -> bool {
+        self.0.lock().registered
+    }
+
+    /// Wait this long. Returns early, with `true`, when the launch ends.
+    pub(super) fn ends_within(&self, limit: Duration) -> bool {
+        let state = self.0.lock();
+        let (state, _) = self
+            .0
+            .ending
+            .wait_timeout_while(state, limit, |state| !state.ended)
+            .unwrap_or_else(|e| e.into_inner());
+        state.ended
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
@@ -168,6 +195,8 @@ impl Drop for Session {
 #[derive(Default)]
 struct State {
     ended: bool,
+    /// An overlay has taken the launch, and is still connected.
+    registered: bool,
     /// The connection to the overlay, to end it from another thread.
     stream: Option<UnixStream>,
 }
@@ -230,7 +259,9 @@ impl Shared {
         let ended = self.speak(&stream);
         // The copy too, or the connection would stay open.
         let _ = stream.shutdown(std::net::Shutdown::Both);
-        self.lock().stream = None;
+        let mut state = self.lock();
+        state.stream = None;
+        state.registered = false;
         ended
     }
 
@@ -247,7 +278,10 @@ impl Shared {
         while let Some(line) = lines.next(None) {
             // A message this version does not know is not for it.
             match serde_json::from_slice(&line) {
-                Ok(FromOverlay::Registered { .. }) => ended = Ended::Registered,
+                Ok(FromOverlay::Registered { .. }) => {
+                    ended = Ended::Registered;
+                    self.lock().registered = true;
+                }
                 Ok(FromOverlay::Refused { .. }) => return Ended::Refused,
                 Ok(FromOverlay::Stop { request, id }) if id == self.launch.id => {
                     let result = self.ask_to_close();

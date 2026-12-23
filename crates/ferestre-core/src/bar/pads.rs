@@ -1,0 +1,264 @@
+//! Every connected game controller, read through SDL 2.
+//!
+//! SDL is optional and loaded at run time, as it already is for Wine. Pads are
+//! only read: none is grabbed, and nothing is sent to one. The Library and the
+//! overlay both read them from here. A process should have one [`Pads`] and
+//! use it from one thread.
+
+use std::ffi::{c_char, c_int, c_void};
+
+type Handle = *mut c_void;
+type Init = unsafe extern "C" fn(u32) -> c_int;
+type Quit = unsafe extern "C" fn(u32);
+type Count = unsafe extern "C" fn() -> c_int;
+type ByIndex = unsafe extern "C" fn(c_int) -> c_int;
+type Open = unsafe extern "C" fn(c_int) -> Handle;
+type Close = unsafe extern "C" fn(Handle);
+type Update = unsafe extern "C" fn();
+type Poll = unsafe extern "C" fn(*mut c_void) -> c_int;
+type ByHandle = unsafe extern "C" fn(Handle) -> c_int;
+type Button = unsafe extern "C" fn(Handle, c_int) -> u8;
+type Axis = unsafe extern "C" fn(Handle, c_int) -> i16;
+type Hint = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
+
+const GAMECONTROLLER: u32 = 0x0000_2000;
+
+/// SDL's button numbers, as bits of [`Input::buttons`]. By place: `A` is the
+/// lower face button on every pad.
+pub const A: u16 = 1 << 0;
+pub const B: u16 = 1 << 1;
+pub const X: u16 = 1 << 2;
+pub const Y: u16 = 1 << 3;
+/// View, Back, Select, Share or Create.
+pub const VIEW: u16 = 1 << 4;
+/// The Xbox or PS button.
+pub const GUIDE: u16 = 1 << 5;
+/// Menu, Start or Options.
+pub const MENU: u16 = 1 << 6;
+pub const LEFT_STICK: u16 = 1 << 7;
+pub const RIGHT_STICK: u16 = 1 << 8;
+pub const LB: u16 = 1 << 9;
+pub const RB: u16 = 1 << 10;
+pub const UP: u16 = 1 << 11;
+pub const DOWN: u16 = 1 << 12;
+pub const LEFT: u16 = 1 << 13;
+pub const RIGHT: u16 = 1 << 14;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Input {
+    pub buttons: u16,
+    /// The left stick; down and right are positive.
+    pub x: i16,
+    pub y: i16,
+    /// The triggers, 0 at rest.
+    pub left: i16,
+    pub right: i16,
+}
+
+/// One pad, as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sample {
+    /// Its number while it stays connected; a pad that comes back has another.
+    pub id: i32,
+    /// SDL's controller type: 3, 4 and 7 are PlayStation 3, 4 and 5.
+    pub kind: i32,
+    pub input: Input,
+}
+
+pub struct Pads {
+    library: Handle,
+    open_pads: Vec<(i32, Handle)>,
+    quit: Quit,
+    count: Count,
+    is_controller: ByIndex,
+    instance: ByIndex,
+    open: Open,
+    close: Close,
+    pump: Update,
+    poll: Poll,
+    update: Update,
+    attached: ByHandle,
+    button: Button,
+    axis: Axis,
+    kind: Option<ByHandle>,
+}
+
+impl Pads {
+    /// `None` without a usable SDL 2.
+    pub fn load() -> Option<Self> {
+        // Safety: every function is called as its SDL 2 declaration says.
+        unsafe {
+            // The soname is fixed; no arbitrary library path is accepted.
+            let library = libc::dlopen(
+                c"libSDL2-2.0.so.0".as_ptr(),
+                libc::RTLD_NOW | libc::RTLD_LOCAL,
+            );
+            if library.is_null() {
+                return None;
+            }
+            let loaded = (|| {
+                let init: Init = symbol(library, c"SDL_InitSubSystem")?;
+                let hint: Hint = symbol(library, c"SDL_SetHint")?;
+                let mut pads = Self {
+                    library,
+                    open_pads: Vec::new(),
+                    quit: symbol(library, c"SDL_QuitSubSystem")?,
+                    count: symbol(library, c"SDL_NumJoysticks")?,
+                    is_controller: symbol(library, c"SDL_IsGameController")?,
+                    instance: symbol(library, c"SDL_JoystickGetDeviceInstanceID")?,
+                    open: symbol(library, c"SDL_GameControllerOpen")?,
+                    close: symbol(library, c"SDL_GameControllerClose")?,
+                    pump: symbol(library, c"SDL_PumpEvents")?,
+                    poll: symbol(library, c"SDL_PollEvent")?,
+                    update: symbol(library, c"SDL_GameControllerUpdate")?,
+                    attached: symbol(library, c"SDL_GameControllerGetAttached")?,
+                    button: symbol(library, c"SDL_GameControllerGetButton")?,
+                    axis: symbol(library, c"SDL_GameControllerGetAxis")?,
+                    kind: symbol(library, c"SDL_GameControllerGetType"),
+                };
+                // SDL has no window of its own by which to tell whether this
+                // program is in front; whoever reads the pads decides that.
+                hint(c"SDL_NO_SIGNAL_HANDLERS".as_ptr(), c"1".as_ptr());
+                hint(
+                    c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS".as_ptr(),
+                    c"1".as_ptr(),
+                );
+                if init(GAMECONTROLLER) != 0 {
+                    // Not started, so `Drop` must not stop it.
+                    pads.library = std::ptr::null_mut();
+                    return None;
+                }
+                Some(pads)
+            })();
+            if loaded.is_none() {
+                libc::dlclose(library);
+            }
+            loaded
+        }
+    }
+
+    /// Every pad now. Finds new ones and forgets those that have gone.
+    pub fn sample(&mut self) -> Vec<Sample> {
+        // Safety: handles are SDL's own, opened here and closed once.
+        unsafe {
+            // Updating the buttons alone does not find new pads: that takes
+            // SDL's event pump, which nothing else in the process runs.
+            (self.pump)();
+            // SDL2's event union is 56 bytes. Extra room and u64 alignment
+            // also cover the compatibility library.
+            let mut event = [0u64; 8];
+            for _ in 0..256 {
+                if (self.poll)(event.as_mut_ptr().cast()) == 0 {
+                    break;
+                }
+            }
+            (self.update)();
+            let (attached, close) = (self.attached, self.close);
+            self.open_pads.retain(|(_, handle)| {
+                let there = attached(*handle) != 0;
+                if !there {
+                    close(*handle);
+                }
+                there
+            });
+            for index in 0..(self.count)().clamp(0, 64) {
+                let id = (self.instance)(index);
+                if id < 0
+                    || self.open_pads.iter().any(|(present, _)| *present == id)
+                    || (self.is_controller)(index) == 0
+                {
+                    continue;
+                }
+                let handle = (self.open)(index);
+                if !handle.is_null() {
+                    self.open_pads.push((id, handle));
+                }
+            }
+            self.open_pads
+                .iter()
+                .map(|(id, handle)| Sample {
+                    id: *id,
+                    kind: self.kind.map_or(0, |kind| kind(*handle)),
+                    input: Input {
+                        buttons: (0..15)
+                            .filter(|button| (self.button)(*handle, *button) != 0)
+                            .fold(0, |held, button| held | 1 << button),
+                        x: (self.axis)(*handle, 0),
+                        y: (self.axis)(*handle, 1),
+                        left: (self.axis)(*handle, 4),
+                        right: (self.axis)(*handle, 5),
+                    },
+                })
+                .collect()
+        }
+    }
+}
+
+impl Drop for Pads {
+    fn drop(&mut self) {
+        if self.library.is_null() {
+            return;
+        }
+        // Safety: as in `sample`; nothing uses the library after this.
+        unsafe {
+            for (_, handle) in self.open_pads.drain(..) {
+                (self.close)(handle);
+            }
+            (self.quit)(GAMECONTROLLER);
+            libc::dlclose(self.library);
+        }
+    }
+}
+
+/// Safety: `T` must be a function pointer matching the named declaration.
+unsafe fn symbol<T: Copy>(library: Handle, name: &std::ffi::CStr) -> Option<T> {
+    let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
+    if pointer.is_null() || std::mem::size_of::<T>() != std::mem::size_of::<Handle>() {
+        return None;
+    }
+    Some(unsafe { std::mem::transmute_copy(&pointer) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mapped_virtual_pad_is_read_with_its_type_and_buttons() {
+        let Some(mut pads) = Pads::load() else {
+            eprintln!("SDL2 unavailable; virtual-device check skipped");
+            return;
+        };
+        unsafe {
+            type Attach = unsafe extern "C" fn(c_int, c_int, c_int, c_int) -> c_int;
+            type SetButton = unsafe extern "C" fn(Handle, c_int, u8) -> c_int;
+            let attach: Attach =
+                symbol(pads.library, c"SDL_JoystickAttachVirtual").expect("SDL virtual API");
+            let open: Open = symbol(pads.library, c"SDL_JoystickOpen").unwrap();
+            let set: SetButton = symbol(pads.library, c"SDL_JoystickSetVirtualButton").unwrap();
+            let close: Close = symbol(pads.library, c"SDL_JoystickClose").unwrap();
+            let detach: ByIndex = symbol(pads.library, c"SDL_JoystickDetachVirtual").unwrap();
+            let index = attach(1, 6, 15, 0);
+            assert!(index >= 0);
+            let joystick = open(index);
+            assert!(!joystick.is_null());
+            // This exact private virtual device, never a physical pad.
+            let id = (pads.instance)(index);
+            assert!(id >= 0);
+            pads.sample();
+            unsafe extern "C" fn ps5(_: Handle) -> c_int {
+                7
+            }
+            pads.kind = Some(ps5);
+            let ours = |pads: &mut Pads| pads.sample().into_iter().find(|s| s.id == id);
+            assert_eq!(ours(&mut pads).unwrap().kind, 7);
+            for button in [0, 5, 12] {
+                assert_eq!(set(joystick, button, 1), 0);
+            }
+            assert_eq!(ours(&mut pads).unwrap().input.buttons, A | GUIDE | DOWN);
+            close(joystick);
+            assert_eq!(detach(index), 0);
+            assert_eq!(ours(&mut pads), None);
+        }
+    }
+}

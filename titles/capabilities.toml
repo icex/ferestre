@@ -50,6 +50,14 @@ symptom-if-missing = "An ultrawide 7680x2160 display at 240 Hz can be reported a
 verify = [{ file = "files/lib/wine/x86_64-unix/winex11.so", contains = "FERESTRE_DESKTOP_MODE" }]
 
 [[capability]]
+name = "input.bar-suppress"
+summary = "Controller input is kept from the game while Ferestre's in-game bar is open"
+provided-by = []
+symptom-if-missing = "The game reacts to the controller while the in-game bar is open, so the bar takes only the keyboard and mouse."
+note = "Reads the file `input` in the launch's FERESTRE_BAR_DIR, which must be set for the first Wine process of the prefix. No recipe asks for it: the bar does without."
+verify = [{ file = "files/lib/wine/x86_64-unix/winebus.so", contains = "FERESTRE_BAR_DIR" }]
+
+[[capability]]
 name = "loader.memfd-main-image"
 summary = """
 Wine loads the process's main image from an inherited file descriptor named in \

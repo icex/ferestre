@@ -12,6 +12,8 @@
 //!     overlay.lock                    held by the one overlay
 //!     launches.lock                   held for a moment while a launch
 //!                                     folder is made or cleared away
+//!     button.lock, button.bar,
+//!     trigger.sock                    see [`trigger`]
 //!     <launch-id>/                    0700, FERESTRE_BAR_DIR in the game;
 //!                                     its launch holds a lock on it
 //!         input                       see [`input_page`]
@@ -27,8 +29,12 @@
 //! does, and never goes on to end a game that stays open. No token, account
 //! name or path is ever sent.
 
+pub mod desktop;
 pub mod launch;
 pub mod overlay;
+pub mod pads;
+pub mod start;
+pub mod trigger;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
