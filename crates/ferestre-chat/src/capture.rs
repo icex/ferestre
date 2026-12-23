@@ -11,8 +11,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -186,13 +186,11 @@ fn parents() -> HashMap<u32, u32> {
         .collect()
 }
 
-/// How long `pactl` may take while the window waits for it, which must not hang
-/// with the sound server, and in the thread that looks after the streams. A
-/// busy machine needs the longer one.
-const SHORT: Duration = Duration::from_millis(330);
-const LONG: Duration = Duration::from_secs(10);
+/// How long `pactl` may take. A busy machine can need seconds, so the window
+/// must not wait for it.
+const PATIENCE: Duration = Duration::from_secs(10);
 
-fn pactl(limit: Duration, arguments: &[&str]) -> Option<Vec<u8>> {
+fn pactl(arguments: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new("pactl");
     if let Some(server) = gate::server() {
         // Not by way of the gate, and not with the pages' mark.
@@ -214,7 +212,7 @@ fn pactl(limit: Duration, arguments: &[&str]) -> Option<Vec<u8>> {
         let read = output.read_to_end(&mut data);
         let _ = send.send(read.map(|_| data));
     });
-    let data = done.recv_timeout(limit);
+    let data = done.recv_timeout(PATIENCE);
     if data.is_err() {
         let _ = child.kill();
     }
@@ -222,8 +220,8 @@ fn pactl(limit: Duration, arguments: &[&str]) -> Option<Vec<u8>> {
     data.ok()?.ok().filter(|_| succeeded)
 }
 
-fn own_streams(limit: Duration) -> Found {
-    let Some(streams) = pactl(limit, &["-f", "json", "list", "source-outputs"]) else {
+fn own_streams() -> Found {
+    let Some(streams) = pactl(&["-f", "json", "list", "source-outputs"]) else {
         return Found::default();
     };
     if streams.trim_ascii() == b"[]" {
@@ -233,7 +231,7 @@ fn own_streams(limit: Duration) -> Found {
             ..Found::default()
         };
     }
-    let clients = pactl(limit, &["-f", "json", "list", "clients"]).unwrap_or_default();
+    let clients = pactl(&["-f", "json", "list", "clients"]).unwrap_or_default();
     let us = Us {
         mark: gate::mark(),
         processes: &family(&parents(), std::process::id()),
@@ -241,13 +239,14 @@ fn own_streams(limit: Duration) -> Found {
     streams_of(&streams, &clients, &us)
 }
 
-/// What the streams should be, for the threads that see to it.
+/// What the streams should be, for the thread that sees to it.
 pub struct Streams {
     pub gate: Arc<Gate>,
     watched: AtomicBool,
-    /// The streams of a page whose process was ended. They can be there for a
-    /// moment longer, and stay as they are until they are gone.
-    ending: Mutex<HashSet<u64>>,
+    /// Counts the mutes that ended with the pages that had the microphone, and
+    /// says up to which of them it is known what streams the pages left behind.
+    killed: AtomicUsize,
+    cleared: AtomicUsize,
 }
 
 impl Streams {
@@ -255,16 +254,20 @@ impl Streams {
         Streams {
             gate: Arc::new(Gate::new(pages)),
             watched: AtomicBool::new(false),
-            ending: Mutex::default(),
+            killed: AtomicUsize::new(0),
+            cleared: AtomicUsize::new(0),
         }
     }
 
     /// Mutes or unmutes whatever is not as the gate is. Returns how many
     /// streams each page has, or nothing if the sound server does not say
-    /// clearly.
-    pub fn look_again(&self) -> Option<Vec<usize>> {
-        let mut ending = self.ending.lock().ok()?;
-        let found = without(own_streams(LONG), &mut ending);
+    /// clearly. `ending` are the streams of pages that were killed. They can be
+    /// there for a moment longer, and stay as they are until they are gone.
+    pub fn look_again(&self, ending: &mut HashSet<u64>) -> Option<Vec<usize>> {
+        let killed = self.killed.load(Ordering::SeqCst);
+        let found = own_streams();
+        self.clear(killed, &found, ending);
+        let found = without(found, ending);
         let mut count = vec![0; self.gate.pages()];
         for stream in &found.streams {
             let muted = !stream.page.is_some_and(|page| self.gate.is_open(page));
@@ -273,7 +276,7 @@ impl Streams {
                 let muted = if muted { "1" } else { "0" };
                 // One can end in between, and the others still have to be
                 // muted.
-                pactl(LONG, &["set-source-output-mute", &index, muted]);
+                pactl(&["set-source-output-mute", &index, muted]);
             }
             if let Some(count) = stream.page.and_then(|page| count.get_mut(page)) {
                 *count += 1;
@@ -282,27 +285,26 @@ impl Streams {
         found.sure.then_some(count)
     }
 
-    /// Lets the mute end with the process that recorded, which must have been
-    /// killed before this. What is left of its streams stays muted. False if
-    /// the sound server does not answer: then the mute stays.
-    pub fn let_go(&self) -> bool {
-        let Some(mut ending) = self.soon() else {
-            return false;
-        };
-        let found = own_streams(SHORT);
-        ending.extend(found.streams.iter().map(|stream| stream.index));
-        found.sure
+    /// What was found after pages were killed for the `killed`th time is what
+    /// they left behind, unless another page was given the microphone since.
+    fn clear(&self, killed: usize, found: &Found, ending: &mut HashSet<u64>) {
+        if killed != self.cleared.load(Ordering::SeqCst) && !self.watched() {
+            ending.extend(found.streams.iter().map(|stream| stream.index));
+            if found.sure {
+                self.cleared.store(killed, Ordering::SeqCst);
+            }
+        }
     }
 
-    /// The other thread may be in the middle of it.
-    fn soon(&self) -> Option<MutexGuard<'_, HashSet<u64>>> {
-        for _ in 0..20 {
-            if let Ok(ending) = self.ending.try_lock() {
-                return Some(ending);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        None
+    /// Every page that was given the microphone was killed during a mute.
+    pub fn let_go(&self) {
+        self.killed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether it is known what they left behind. Until then their mute has to
+    /// stay.
+    pub fn has_let_go(&self) -> bool {
+        self.killed.load(Ordering::SeqCst) == self.cleared.load(Ordering::SeqCst)
     }
 
     /// Whether a page could be recording, so that somebody has to look.
@@ -447,6 +449,38 @@ mod tests {
         assert_eq!(left, found(vec![stream(9)], true));
         // 7 is gone, and its number means nothing any more.
         assert_eq!(ending, HashSet::from([8]));
+    }
+
+    #[test]
+    fn a_mute_goes_once_it_is_known_what_the_page_left_behind() {
+        let found = |indexes: &[u64], sure| Found {
+            streams: indexes
+                .iter()
+                .map(|index| stream(*index, Some(true), Some(0)))
+                .collect(),
+            sure,
+        };
+        let streams = Streams::new(1);
+        let mut ending = HashSet::new();
+        // Nobody was killed: these are streams of a page.
+        streams.clear(0, &found(&[7], true), &mut ending);
+        assert!(streams.has_let_go() && ending.is_empty());
+        streams.let_go();
+        // A look that began before that, and an answer that is not clear.
+        streams.clear(0, &found(&[], true), &mut ending);
+        streams.clear(1, &found(&[7], false), &mut ending);
+        assert!(!streams.has_let_go());
+        // The next call has begun, and one of these can be its stream.
+        streams.watch(true);
+        streams.clear(1, &found(&[7, 8], true), &mut ending);
+        assert!(!streams.has_let_go());
+        assert_eq!(ending, HashSet::from([7]));
+        // It was hung up as well.
+        streams.let_go();
+        streams.watch(false);
+        streams.clear(2, &found(&[8], true), &mut ending);
+        assert!(streams.has_let_go());
+        assert_eq!(ending, HashSet::from([7, 8]));
     }
 
     #[test]

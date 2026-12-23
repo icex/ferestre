@@ -188,9 +188,10 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   `ends-forgets-arch` is the same with a sound server that does not remember a
   mute. `safety-arch` and `safety-forgets-arch`: a page that records when nobody
   said it may, two sites at once, of which only one may be heard, and a `pactl`
-  that answers nonsense. The page sends its server everything it records from the
-  first sample on, and every sample has to be silent. After a mute the voice
-  changes its pitch, so that what is still on its way can be told from a leak.
+  that is slow or answers nonsense. The page sends its server everything it
+  records from the first sample on, and every sample has to be silent. After a
+  mute the voice changes its pitch, so that what is still on its way can be told
+  from a leak.
   `no-webrtc` is the same on a WebKitGTK without calls.
 - `no-webkit`, `no-window`, `no-layer-shell`, `no-sandbox*`, `no-bubblewrap`:
   what it says when that is missing. The other runs have WebKit's sandbox, for

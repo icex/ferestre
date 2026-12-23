@@ -152,9 +152,10 @@ Mute, the lock and Hang up are for every tab that was given it, and one that
 records without a call on screen gets one.
 
 A mute ends with Unmute, with hanging up, or with the processes of all pages
-that were given the microphone. It does not end when the page lets go of the
-microphone, goes elsewhere in the site or asks again: then the next call starts
-muted.
+that were given the microphone. The last two take effect once the sound server
+has said what those pages left behind; a call that starts before that is muted.
+A mute does not end when the page lets go of the microphone, goes elsewhere in
+the site or asks again: then the next call starts muted.
 
 **Locking the screen or going to sleep mutes, and nobody unmutes behind the
 lock:** not the bar, not a controller, and not the notification, which then has

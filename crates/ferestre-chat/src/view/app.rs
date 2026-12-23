@@ -2,6 +2,7 @@
 //! what the bar asks for.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -104,6 +105,7 @@ fn mind_streams(streams: &Streams, changed: &mpsc::Receiver<()>, tell: impl Fn(F
     // A new stream takes a moment to appear, and the sound server may have
     // remembered a mute from an earlier call.
     const OFTEN: u32 = 10;
+    let mut ending = HashSet::new();
     while changed.recv().is_ok() {
         let mut looks = OFTEN;
         let mut found = None;
@@ -111,7 +113,7 @@ fn mind_streams(streams: &Streams, changed: &mpsc::Receiver<()>, tell: impl Fn(F
             while changed.try_recv().is_ok() {
                 looks = OFTEN;
             }
-            let now = streams.look_again();
+            let now = streams.look_again(&mut ending);
             if now.is_some() && now != found {
                 // Perhaps the end of a call.
                 looks = OFTEN;
@@ -669,6 +671,10 @@ impl App {
     /// nothing if that is not clear. WebKit does not always tell when a page
     /// lets go of the microphone, or takes it again.
     fn found_streams(&self, found: Option<&[usize]>) {
+        // Without an answer from the sound server the next call starts muted.
+        if self.sound.streams.has_let_go() {
+            self.calls.borrow_mut().forget_mute();
+        }
         for (number, tab) in self.tabs.iter().enumerate() {
             let passing = self.sound.streams.gate.is_recording(number);
             let streams = found.map(|found| found[number]);
@@ -739,10 +745,8 @@ impl App {
         for number in numbers {
             self.forget_timers(*number);
         }
-        let over = self.is_muted() && !self.calls.borrow().any_given();
-        // Without an answer from the sound server the next call starts muted.
-        if over && self.sound.streams.let_go() {
-            self.calls.borrow_mut().forget_mute();
+        if self.is_muted() && !self.calls.borrow().any_given() {
+            self.sound.streams.let_go();
         }
         self.settle();
     }

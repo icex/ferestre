@@ -733,9 +733,13 @@ class Sound:
         # Far from the one before and from what the page plays: sound that breaks
         # off, as on a busy machine, has some of every pitch near it.
         self.pitches = itertools.cycle(2000 + 130 * (9 * number % 23) for number in range(23))
+        runtime = Path(world.env['XDG_RUNTIME_DIR'])
         # Else pipewire-pulse gives up if the first `pactl` makes it meanwhile.
-        (Path(world.env['XDG_RUNTIME_DIR']) / 'pulse').mkdir(mode=0o700)
-        for name in ('pipewire', 'wireplumber', 'pipewire-pulse'):
+        (runtime / 'pulse').mkdir(mode=0o700)
+        world.spawn(['pipewire'])
+        # WirePlumber gives up if it comes first, and then no voice is heard.
+        until('PipeWire', (runtime / 'pipewire-0').exists, 60)
+        for name in ('wireplumber', 'pipewire-pulse'):
             world.spawn([name])
         until('PipeWire', lambda: self.pactl('info', check=False), 60)
         time.sleep(1)
@@ -856,8 +860,13 @@ const listen = async wanted => {
 };
 const call = async () => {
     const here = new RTCPeerConnection(), there = new RTCPeerConnection();
-    here.onicecandidate = e => e.candidate && there.addIceCandidate(e.candidate);
-    there.onicecandidate = e => e.candidate && here.addIceCandidate(e.candidate);
+    // One that comes before the other side's description would be lost.
+    const pass = (from, to) => from.onicecandidate = async e => {
+        while (!to.remoteDescription) await new Promise(next => setTimeout(next, 20));
+        if (e.candidate) await to.addIceCandidate(e.candidate);
+    };
+    pass(here, there);
+    pass(there, here);
     there.ontrack = e => { const a = new Audio(); a.srcObject = new MediaStream([e.track]);
         document.body.append(a); a.play().catch(x => say('error', 'play ' + x)); };
     sender = here.addTrack(stream.getAudioTracks()[0], stream);
@@ -1193,9 +1202,13 @@ def no_webrtc(world, chat, notifier):
 # Does what the test says, without a click. What it said before the page loaded
 # was for the page before this one.
 TOLD = """<script>
-let last = null;
+let last = null, looking = false;
 setInterval(async () => {
-    const now = (await (await fetch('/do')).text()).split('<!--do-->')[1] || '';
+    // One look at a time, or an old order could come after a new one.
+    if (looking) return;
+    looking = true;
+    let now;
+    try { now = (await (await fetch('/do')).text()).split('<!--do-->')[1] || ''; } finally { looking = false; }
     const old = last;
     last = now;
     if (old != null && now != old) { try { await (0, eval)(now) } catch (e) { say('error', String(e)) } }
@@ -1410,7 +1423,8 @@ const untap = () => { recorder.disconnect(); stop(); };
 # does not wait long for it, so with nothing to spoil it is the real one at once.
 PACTL = """#!/bin/sh
 read -r how < '%s'
-[ "$how" = fine ] && exec '%s' "$@"
+[ "$how" = slow ] && sleep 1
+case $how in fine | slow) exec '%s' "$@" ;; esac
 exec python3 '%s' "$how" "$@"
 """
 SPOIL = """import json, subprocess, sys
@@ -1805,6 +1819,33 @@ def safety(world):
         chat.send('hangup')
         nothing('Hang up ends both')
 
+    def slow():
+        """`pactl` takes a second for every answer, as on a very busy machine."""
+        fresh('discord')
+        records()
+        shows('a slow pactl, before', 'discord', False)
+        chat.send('mute', on=True)
+        chat.wait('call', muted=True)
+        mutes('a slow pactl, before: muted in the sound server', [True])
+        how.write_text('slow')
+        chat.send('mute', on=False)
+        chat.wait('call', muted=False)
+        heard('a slow pactl, then Unmute')
+        chat.send('mute', on=True)
+        chat.wait('call', muted=True)
+        forget()
+        silent('a slow pactl, then Mute')
+        mutes('a slow pactl, then Mute: muted in the sound server', [True])
+        opened = sites.heard('ready').count(hosts['discord'])
+        chat.send('hangup')
+        chat.wait('call', state='none')
+        nothing('a slow pactl, then Hang up: nothing records')
+        until('the site to open again', lambda: sites.heard('ready').count(hosts['discord']) > opened)
+        time.sleep(5)  # Enough for the chat to ask twice.
+        records()
+        shows('a slow pactl, the next call', 'discord', False)
+        heard('a slow pactl, the next call')
+
     def nonsense(wrong):
         """A sound server that answers nonsense during a live and a muted call."""
         fresh('discord')
@@ -1848,6 +1889,7 @@ def safety(world):
     part('xbox first', waits, 'xbox', 'discord', False)
     part('the shown one crashes', waits, 'xbox', 'discord', True)
     part('two tabs', both)
+    part('a slow pactl', slow)
     for wrong in ('truncated', 'malformed', 'nonsense', 'ownerless', 'without a number', 'without its mute'):
         part(wrong, nonsense, wrong)
     chat.quit()
