@@ -62,6 +62,11 @@ SYSTEM_IMAGES = (
     "winemenubuilder.exe",
 )
 
+# Proton's helper, and what the launch scripts run before the game. The in-game
+# bar is told nothing was asked while there is nothing else (the launch keeps
+# the same names, crates/ferestre-core/src/bar/launch.rs).
+NOT_THE_GAME = ("xalia.exe", "reg.exe")
+
 # What Wine's loader hands one process of its own: its server connection and
 # its preloader's reservation, meaningless in any other process. None of them
 # goes with the close request, and nor does the stop channel.
@@ -151,12 +156,21 @@ def close_command(wine, found):
     return argv, dict(found[0][2])
 
 
-def ask_to_close(wine, uid, gid):
+def game_among(found):
+    """Whether any of `found` may be the game itself."""
+    return any(image.lower() not in NOT_THE_GAME for _, image, _ in found)
+
+
+def ask_to_close(wine, uid, gid, only_a_game=False):
     """Ask this launch's title to close, from inside its namespace. Whether
-    anything was asked."""
+    anything was asked. With `only_a_game`, nothing is while the title is
+    still starting."""
     if not os.path.isabs(wine) or not os.access(wine, os.X_OK):
         return False
-    command = close_command(wine, wine_processes(descendants(os.getpid())))
+    found = wine_processes(descendants(os.getpid()))
+    if only_a_game and not game_among(found):
+        return False
+    command = close_command(wine, found)
     if command is None:
         return False
     argv, env = command
@@ -534,10 +548,12 @@ def main():
             env.pop(EAC_LIBRARY, None)
             with subprocess.Popen(args, env=env, close_fds=True,
                                   preexec_fn=as_caller(uid, gid)) as launch:
-                for asking in (channel, bar_channel(os.environ.get(BAR_DIR))):
+                bar = bar_channel(os.environ.get(BAR_DIR))
+                for asking, only_a_game in ((channel, False), (bar, True)):
                     if asking is not None:
                         threading.Thread(target=serve_stop, daemon=True, args=(
-                            asking, lambda wine: ask_to_close(wine, uid, gid))).start()
+                            asking, lambda wine, only_a_game=only_a_game: ask_to_close(
+                                wine, uid, gid, only_a_game))).start()
                 try:
                     result = launch.wait()
                 except BaseException:

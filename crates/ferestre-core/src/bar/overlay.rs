@@ -240,7 +240,7 @@ impl Shared {
                 return;
             }
             // The same launch again: its last connection is ending. Another
-            // process cannot have its ID, whose folder it would have to hold.
+            // process that says it has the same ID is turned down.
             if let Some(before) = entries.get(&id) {
                 if before.launch.pid != entry.launch.pid
                     || before.launch.start_time != entry.launch.start_time

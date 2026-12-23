@@ -40,7 +40,8 @@ NAME = "Bar Fixture"
 ESCALATION = 15
 
 # Stands in for Proton: writes down what a game would inherit, then runs one
-# under the name Wine gives a Windows program.
+# under the name Wine gives a Windows program, or whatever a test names in
+# "images" instead: the first is the game, and the rest end with it.
 PROTON = '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 fds = {}
@@ -52,11 +53,16 @@ for fd in os.listdir("/proc/self/fd"):
 out = os.environ["XODUS_GAMES_DIR"]
 env = dict(os.environ, WINEPREFIX=os.environ["STEAM_COMPAT_DATA_PATH"] + "/pfx/")
 os.makedirs(env["WINEPREFIX"], exist_ok=True)
-game = subprocess.Popen(["C:\\\\Game\\\\FakeGame.exe", "120"], executable="sleep", env=env)
+images = open(out + "/images").read().split() if os.path.exists(out + "/images") else ["FakeGame.exe"]
+game, *others = [subprocess.Popen(["C:\\\\Game\\\\" + image, "120"], executable="sleep", env=env)
+                 for image in images]
 with open(out + "/seen.part", "w") as seen:
     json.dump({"env": dict(os.environ), "fds": fds, "pid": game.pid}, seen)
 os.rename(out + "/seen.part", out + "/seen")
 game.wait()
+for other in others:
+    other.kill()
+    other.wait()
 '''
 
 # Stands in for `wine taskkill`: writes down how it was run and, when the test
@@ -231,7 +237,7 @@ summary = "Private fixture"
         """End the fake game this test started, if it is still that process."""
         try:
             pid = json.loads((self.games / "seen").read_text())["pid"]
-            if b"FakeGame.exe" in Path(f"/proc/{pid}/cmdline").read_bytes():
+            if Path(f"/proc/{pid}/cmdline").read_bytes().startswith(b"C:\\Game\\"):
                 os.kill(pid, signal.SIGTERM)
         except (FileNotFoundError, ProcessLookupError):
             pass
@@ -309,6 +315,41 @@ summary = "Private fixture"
         self.assertEqual(self.calls("wine-calls").count("taskkill"), 1)
         self.assertNotIn("-k", self.calls("wineserver-calls"))
 
+    def test_a_game_whose_name_something_else_has_too_cannot_be_asked(self):
+        """`taskkill` would reach both, and asking only the launch's helper
+        would leave the game."""
+        overlay = self.overlay()
+        (self.games / "images").write_text("FakeGame.exe Helper.exe")
+        run = self.launch()
+        launch = overlay.accept()["launch"]
+        self.seen(run)
+        prefix = self.games / "local-bar-fixture-proton/pfx"
+        other = subprocess.Popen(["C:\\Other\\FakeGame.exe", "60"], executable="sleep",
+                                 env={"WINEPREFIX": str(prefix), "PATH": os.environ["PATH"]})
+        try:
+            overlay.send(type="stop", request=1, id=launch["id"])
+            self.assertEqual(overlay.read(),
+                             {"type": "stop-result", "request": 1, "result": "unavailable"})
+            self.assertEqual(self.calls("wine-calls"), "")
+        finally:
+            other.kill()
+            other.wait()
+        # Once it is the only one, it can be.
+        overlay.send(type="stop", request=2, id=launch["id"])
+        self.assertEqual(overlay.read(), {"type": "stop-result", "request": 2, "result": "asked"})
+        self.assertEqual(self.calls("wine-calls"),
+                         f"{prefix}/ taskkill /IM FakeGame.exe /IM Helper.exe\n")
+
+    def test_a_game_that_is_still_starting_is_not_reported_as_asked(self):
+        overlay = self.overlay()
+        (self.games / "images").write_text("reg.exe xalia.exe")
+        run = self.launch()
+        launch = overlay.accept()["launch"]
+        self.seen(run)
+        overlay.send(type="stop", request=1, id=launch["id"])
+        self.assertEqual(overlay.read(), {"type": "stop-result", "request": 1, "result": "nothing"})
+        self.assertEqual(self.calls("wine-calls"), "")
+
     def test_a_missing_stuck_or_crashed_overlay_does_not_hold_a_launch(self):
         # Missing at first. The game starts, and is registered once there is
         # one, again after that one crashed.
@@ -366,7 +407,8 @@ summary = "Private fixture"
         self.assertNotIn("FERESTRE_BAR_DIR", self.seen(run)["env"])
         self.assertIn("the in-game bar is off for this launch", self.errors())
 
-    def test_a_game_in_the_private_image_view_is_asked_inside_it(self):
+    def image_view(self):
+        """Have the game run in the real-path image view."""
         if subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "true"],
                           stderr=subprocess.DEVNULL).returncode:
             if os.environ.get("FERESTRE_REQUIRE_USERNS") == "1":
@@ -375,6 +417,24 @@ summary = "Private fixture"
         wrapper = self.home / "in-memory.py"
         self.script(wrapper, IN_MEMORY)
         self.recipe(f'wrapper = ["{wrapper}"]')
+
+    def test_a_game_still_starting_in_the_image_view_is_not_reported_as_asked(self):
+        self.image_view()
+        overlay = self.overlay()
+        (self.games / "images").write_text("reg.exe xalia.exe")
+        run = self.launch()
+        launch = overlay.accept()["launch"]
+        self.seen(run)
+        # Long enough for the view to be listening.
+        for request in range(1, 31):
+            overlay.send(type="stop", request=request, id=launch["id"])
+            self.assertEqual(overlay.read(),
+                             {"type": "stop-result", "request": request, "result": "nothing"})
+            time.sleep(0.1)
+        self.assertEqual(self.calls("wine-calls"), "")
+
+    def test_a_game_in_the_private_image_view_is_asked_inside_it(self):
+        self.image_view()
         overlay = self.overlay()
         run = self.launch()
         launch = overlay.accept()["launch"]

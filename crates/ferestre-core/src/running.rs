@@ -169,7 +169,7 @@ pub fn processes_in(proc_root: &Path, uid: u32, prefix: &Path) -> Vec<WineProces
 /// seconds; none of them means a title is running. They are the
 /// [`SYSTEM_IMAGES`], which [`processes_in`] already leaves out, and Proton's
 /// accessibility bridge, which is asked to close with the title but is not it.
-const WINE_HELPERS: &[&str] = &["xalia.exe"];
+pub(crate) const WINE_HELPERS: &[&str] = &["xalia.exe"];
 
 /// The image names of a title's own processes among `found`: everything that
 /// is not one of Wine's helpers, each name once.

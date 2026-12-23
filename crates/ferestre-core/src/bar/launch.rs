@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::closing::{self, Channel};
-use crate::running::{own_uid, processes_in, WineProcess};
+use crate::running::{own_uid, processes_in, title_images, WineProcess};
 use std::fs::File;
 use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -28,6 +28,11 @@ const LONGEST_RETRY: Duration = Duration::from_secs(5);
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
 /// How long making the folder may wait for other launches making theirs.
 const LOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// What the launch scripts run in the prefix before the game. While there is
+/// nothing else, the game is still starting. The image view keeps the same
+/// list, with Proton's own helper (`scripts/real-path-image-view.py`).
+const BEFORE_GAME: &[&str] = &["reg.exe"];
 
 /// The game a launch starts, for the overlay to show.
 #[derive(Debug, Clone, Default)]
@@ -268,14 +273,9 @@ impl Shared {
             .clone()
             .filter(|view| view.view_listening());
         let there = processes_in(Path::new("/proc"), own_uid(), &self.prefix.path);
-        let (found, shared_name) = own_processes(there, &self.folder);
-        if found.is_empty() && view.is_none() {
-            return if shared_name {
-                StopResult::Unavailable
-            } else {
-                StopResult::Nothing
-            };
-        }
+        let Some(found) = to_ask(there, &self.folder) else {
+            return StopResult::Unavailable;
+        };
         if closing::ask(&wine, &found, view.as_deref()) {
             StopResult::Asked
         } else {
@@ -307,27 +307,39 @@ enum Ended {
     Refused,
 }
 
-/// The processes among `there` that this launch's game started, and whether
-/// some had to be left out. `taskkill` goes by name, for the whole prefix: a
-/// name something else in the prefix runs under too is not asked.
-fn own_processes(there: Vec<WineProcess>, folder: &Path) -> (Vec<WineProcess>, bool) {
+/// Whether a process with this image name may be the game, rather than
+/// something that runs before or beside every game.
+fn may_be_the_game(process: &WineProcess) -> bool {
+    !title_images(std::slice::from_ref(process)).is_empty()
+        && !BEFORE_GAME
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&process.image))
+}
+
+/// The processes among `there` to ask for this launch's game to close: empty
+/// while the game is still starting. `taskkill` goes by name, for the whole
+/// prefix, so a name something else in the prefix runs under too cannot be
+/// asked. `None` when that is so of a name that may be the game's: asking
+/// only the rest would close a helper and leave the game.
+fn to_ask(there: Vec<WineProcess>, folder: &Path) -> Option<Vec<WineProcess>> {
     let (own, others): (Vec<_>, Vec<_>) = there.into_iter().partition(|process| {
         process
             .env
             .iter()
             .any(|(key, value)| key == DIR_ENV && Path::new(value) == folder)
     });
-    let before = own.len();
-    let own: Vec<_> = own
-        .into_iter()
-        .filter(|process| {
-            !others
-                .iter()
-                .any(|other| other.image.eq_ignore_ascii_case(&process.image))
-        })
-        .collect();
-    let left_out = own.len() < before;
-    (own, left_out)
+    let (shared, own): (Vec<_>, Vec<_>) = own.into_iter().partition(|process| {
+        others
+            .iter()
+            .any(|other| other.image.eq_ignore_ascii_case(&process.image))
+    });
+    if shared.iter().any(may_be_the_game) {
+        return None;
+    }
+    if !own.iter().any(may_be_the_game) {
+        return Some(Vec::new());
+    }
+    Some(own)
 }
 
 fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
@@ -510,29 +522,61 @@ mod tests {
                 .collect(),
         };
         let own = folder.to_str();
-        let pids = |found: &[WineProcess]| found.iter().map(|p| p.pid).collect::<Vec<_>>();
-        let (found, left_out) = own_processes(
-            vec![
+        let elsewhere = Some("/run/user/1/ferestre/bar/ffffffffffffffff");
+        let pids = |there| {
+            to_ask(there, folder).map(|found| found.iter().map(|p| p.pid).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            pids(vec![
                 process(1, "Game.exe", own),
                 process(2, "Other.exe", None),
-                process(
-                    3,
-                    "Store.exe",
-                    Some("/run/user/1/ferestre/bar/ffffffffffffffff"),
-                ),
-            ],
-            folder,
+                process(3, "Store.exe", elsewhere),
+                process(4, "xalia.exe", own),
+            ]),
+            Some(vec![1, 4])
         );
-        assert_eq!((pids(&found), left_out), (vec![1], false));
-        let (found, left_out) = own_processes(
-            vec![
+        // The game's name is shared: its helper is not asked in its place.
+        assert_eq!(
+            pids(vec![
                 process(1, "Game.exe", own),
                 process(2, "game.EXE", None),
                 process(3, "Helper.exe", own),
-            ],
-            folder,
+            ]),
+            None
         );
-        assert_eq!((pids(&found), left_out), (vec![3], true));
+        // Proton's helper is beside every game in the prefix.
+        assert_eq!(
+            pids(vec![
+                process(1, "Game.exe", own),
+                process(2, "xalia.exe", own),
+                process(3, "xalia.exe", elsewhere),
+            ]),
+            Some(vec![1])
+        );
+        // Still starting: nothing here is the game.
+        assert_eq!(
+            pids(vec![
+                process(1, "Reg.exe", own),
+                process(2, "xalia.exe", own),
+                process(3, "Other.exe", None),
+            ]),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn the_image_view_knows_the_same_names_are_not_the_game() {
+        let script = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/real-path-image-view.py"),
+        )
+        .unwrap();
+        let names: Vec<String> = crate::running::WINE_HELPERS
+            .iter()
+            .chain(BEFORE_GAME)
+            .map(|name| format!("\"{name}\""))
+            .collect();
+        let line = format!("\nNOT_THE_GAME = ({})\n", names.join(", "));
+        assert!(script.contains(&line), "the script does not have {line}");
     }
 
     /// The image view's connection is used for the close request, with the
