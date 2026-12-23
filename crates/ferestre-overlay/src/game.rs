@@ -1,0 +1,343 @@
+//! Finding the window of the game a panel belongs to.
+//!
+//! Wine's windows are X11 windows on every desktop covered here, so one lookup
+//! serves both display methods. The active window is accepted only if the
+//! process behind it carries this launch's directory in its environment.
+//! Anything less certain means the panel does not open.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::res::{self, ConnectionExt as _};
+use x11rb::protocol::screensaver::ConnectionExt as _;
+use x11rb::protocol::xproto::*;
+use x11rb::rust_connection::RustConnection;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Rect {
+    pub fn intersect(self, other: Rect) -> Option<Rect> {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let width = (self.x + self.width).min(other.x + other.width) - x;
+        let height = (self.y + self.height).min(other.y + other.height) - y;
+        (width > 0 && height > 0).then_some(Rect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    fn area(self) -> i64 {
+        i64::from(self.width) * i64::from(self.height)
+    }
+
+    /// `part`, a piece of `self`, in the units of `other`, which is the same
+    /// output measured in another scale.
+    pub fn convert(self, part: Rect, other: Rect) -> Rect {
+        let along = |value: i32, from: i32, to: i32| {
+            (f64::from(value) * f64::from(to) / f64::from(from.max(1))).round() as i32
+        };
+        Rect {
+            x: other.x + along(part.x - self.x, self.width, other.width),
+            y: other.y + along(part.y - self.y, self.height, other.height),
+            width: along(part.width, self.width, other.width),
+            height: along(part.height, self.height, other.height),
+        }
+    }
+}
+
+/// An output, as X11 describes it.
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub name: String,
+    pub rect: Rect,
+}
+
+/// The output with the largest part of the window, and that part.
+pub fn output_of(window: Rect, outputs: &[Output]) -> Option<(Output, Rect)> {
+    outputs
+        .iter()
+        .filter_map(|output| Some((output.clone(), output.rect.intersect(window)?)))
+        .max_by_key(|(_, part)| part.area())
+}
+
+pub struct GameWindow {
+    pub id: Window,
+    pub output: Output,
+    /// The part of the window on that output, in X11 pixels.
+    pub visible: Rect,
+}
+
+pub struct Lookup {
+    conn: RustConnection,
+    root: Window,
+    active_window: Atom,
+    client_list: Atom,
+    wm_pid: Atom,
+    wm_state: Atom,
+    protocols: Atom,
+    take_focus: Atom,
+    /// Whether this X server runs inside a Wayland compositor.
+    pub nested: bool,
+}
+
+impl Lookup {
+    pub fn connect() -> Result<Self> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots[screen].root;
+        let atom =
+            |name: &[u8]| -> Result<Atom> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
+        let (active_window, wm_pid) = (atom(b"_NET_ACTIVE_WINDOW")?, atom(b"_NET_WM_PID")?);
+        let (protocols, take_focus) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_TAKE_FOCUS")?);
+        let (wm_state, client_list) = (atom(b"WM_STATE")?, atom(b"_NET_CLIENT_LIST")?);
+        let nested = conn.query_extension(b"XWAYLAND")?.reply()?.present;
+        Ok(Lookup {
+            conn,
+            root,
+            active_window,
+            client_list,
+            wm_pid,
+            wm_state,
+            protocols,
+            take_focus,
+            nested,
+        })
+    }
+
+    pub fn active(&self) -> Result<Option<Window>> {
+        let reply = self
+            .conn
+            .get_property(false, self.root, self.active_window, AtomEnum::WINDOW, 0, 1)?
+            .reply()?;
+        let window = reply.value32().and_then(|mut values| values.next());
+        Ok(window.filter(|id| *id != 0 && *id != self.root))
+    }
+
+    /// The active window, if it is a program's. KWin puts a window of its own
+    /// there while a Wayland surface is active, such as the panel.
+    pub fn active_client(&self) -> Option<Window> {
+        let id = self.active().ok()??;
+        let (list, any) = (self.client_list, AtomEnum::WINDOW);
+        let reply = self
+            .conn
+            .get_property(false, self.root, list, any, 0, u32::MAX)
+            .ok()?
+            .reply()
+            .ok()?;
+        let known = reply.value32()?.any(|client| client == id);
+        known.then_some(id)
+    }
+
+    /// How long the keyboard and mouse have been left alone.
+    pub fn idle(&self) -> Option<Duration> {
+        let reply = self.conn.screensaver_query_info(self.root).ok()?.reply();
+        let millis = reply.ok()?.ms_since_user_input;
+        Some(Duration::from_millis(millis.into()))
+    }
+
+    /// The active window, if it belongs to the launch with this directory.
+    pub fn active_game(&self, bar_dir: &Path) -> Result<GameWindow> {
+        let id = self.active()?.context("no X11 window is active")?;
+        let pid = self.pid(id)?.context("the active window has no process")?;
+        if !belongs_to(Path::new("/proc"), pid, bar_dir) {
+            bail!("the active window is not this game's");
+        }
+        let window = self.rect(id)?;
+        let (output, visible) =
+            output_of(window, &self.outputs()?).context("the game is on no output")?;
+        Ok(GameWindow {
+            id,
+            output,
+            visible,
+        })
+    }
+
+    /// The server knows which process a window's connection came from. The
+    /// property is only that process's word, so it comes second.
+    fn pid(&self, window: Window) -> Result<Option<u32>> {
+        let spec = res::ClientIdSpec {
+            client: window,
+            mask: res::ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        self.conn.res_query_version(1, 2)?.reply().ok();
+        if let Ok(reply) = self.conn.res_query_client_ids(&[spec])?.reply() {
+            let pid = reply.ids.iter().find_map(|id| id.value.first().copied());
+            if let Some(pid) = pid.filter(|pid| *pid != 0) {
+                return Ok(Some(pid));
+            }
+        }
+        let reply = self
+            .conn
+            .get_property(false, window, self.wm_pid, AtomEnum::CARDINAL, 0, 1)?
+            .reply()?;
+        let pid = reply.value32().and_then(|mut values| values.next());
+        Ok(pid)
+    }
+
+    fn rect(&self, window: Window) -> Result<Rect> {
+        let size = self.conn.get_geometry(window)?.reply()?;
+        let place = self
+            .conn
+            .translate_coordinates(window, self.root, 0, 0)?
+            .reply()?;
+        Ok(Rect {
+            x: place.dst_x.into(),
+            y: place.dst_y.into(),
+            width: size.width.into(),
+            height: size.height.into(),
+        })
+    }
+
+    fn outputs(&self) -> Result<Vec<Output>> {
+        let monitors = self.conn.randr_get_monitors(self.root, true)?.reply()?;
+        monitors
+            .monitors
+            .iter()
+            .map(|monitor| {
+                let name = self.conn.get_atom_name(monitor.name)?.reply()?.name;
+                Ok(Output {
+                    name: String::from_utf8_lossy(&name).into_owned(),
+                    rect: Rect {
+                        x: monitor.x.into(),
+                        y: monitor.y.into(),
+                        width: monitor.width.into(),
+                        height: monitor.height.into(),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    fn map_state(&self, window: Window) -> Option<MapState> {
+        let cookie = self.conn.get_window_attributes(window).ok()?;
+        Some(cookie.reply().ok()?.map_state)
+    }
+
+    /// Whether the window is still there to go back to.
+    pub fn exists(&self, window: Window) -> bool {
+        self.map_state(window).is_some()
+    }
+
+    /// Whether the window is on screen, and not minimized.
+    pub fn is_shown(&self, window: Window) -> bool {
+        const ICONIC: u32 = 3;
+        // Some window managers keep a minimized window mapped.
+        let state = self
+            .conn
+            .get_property(false, window, self.wm_state, self.wm_state, 0, 1)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32()?.next());
+        self.map_state(window) == Some(MapState::VIEWABLE) && state != Some(ICONIC)
+    }
+
+    /// Tells the window that it may have the input focus, as a window manager
+    /// does. Getting the focus back is not enough for Wine: it brings a game
+    /// to the front only on this message.
+    pub fn offer_focus(&self, window: Window) -> Result<()> {
+        let data = [self.take_focus, x11rb::CURRENT_TIME, 0, 0, 0];
+        let message = ClientMessageEvent::new(32, window, self.protocols, data);
+        self.conn
+            .send_event(false, window, EventMask::NO_EVENT, message)?;
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    /// Asks the window manager to focus the window, as a taskbar would.
+    pub fn activate(&self, window: Window) -> Result<()> {
+        let message = ClientMessageEvent::new(32, window, self.active_window, [2, 0, 0, 0, 0]);
+        self.conn.send_event(
+            false,
+            self.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            message,
+        )?;
+        self.conn.flush()?;
+        Ok(())
+    }
+}
+
+/// Whether a process was started with this launch's directory. Another user's
+/// process cannot be read, and so never matches.
+fn belongs_to(proc: &Path, pid: u32, bar_dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(environ) = std::fs::read(proc.join(pid.to_string()).join("environ")) else {
+        return false;
+    };
+    environ.split(|byte| *byte == 0).any(|entry| {
+        entry.strip_prefix(b"FERESTRE_BAR_DIR=") == Some(bar_dir.as_os_str().as_bytes())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn outputs() -> Vec<Output> {
+        [
+            ("left", rect(0, 0, 1280, 720)),
+            ("right", rect(1280, 0, 1920, 1080)),
+        ]
+        .map(|(name, rect)| Output {
+            name: name.into(),
+            rect,
+        })
+        .to_vec()
+    }
+
+    #[test]
+    fn the_output_with_most_of_the_window_wins() {
+        let (output, part) = output_of(rect(1280, 0, 1920, 1080), &outputs()).unwrap();
+        assert_eq!((output.name.as_str(), part), ("right", outputs()[1].rect));
+        let (output, part) = output_of(rect(1000, 100, 400, 300), &outputs()).unwrap();
+        assert_eq!(output.name, "left");
+        assert_eq!(part, rect(1000, 100, 280, 300));
+        assert!(output_of(rect(-500, 0, 400, 300), &outputs()).is_none());
+    }
+
+    #[test]
+    fn converts_between_the_scales_of_one_output() {
+        let pixels = rect(1280, 0, 1920, 1080);
+        let logical = rect(640, 0, 960, 540);
+        assert_eq!(pixels.convert(pixels, logical), logical);
+        assert_eq!(
+            pixels.convert(rect(1480, 100, 400, 300), logical),
+            rect(740, 50, 200, 150)
+        );
+    }
+
+    #[test]
+    fn only_this_launch_matches() {
+        let root = std::env::temp_dir().join(format!("overlay-proc-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("42")).unwrap();
+        std::fs::write(
+            root.join("42/environ"),
+            b"HOME=/x\0FERESTRE_BAR_DIR=/run/bar/a\0",
+        )
+        .unwrap();
+        assert!(belongs_to(&root, 42, Path::new("/run/bar/a")));
+        assert!(!belongs_to(&root, 42, Path::new("/run/bar")));
+        assert!(!belongs_to(&root, 42, Path::new("/run/bar/ab")));
+        assert!(!belongs_to(&root, 43, Path::new("/run/bar/a")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

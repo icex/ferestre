@@ -1,0 +1,41 @@
+{
+ "kwin-d3d9": {
+  "why": "an exclusive fullscreen game minimizes itself without the focus",
+  "checks": {
+   "open-1: the panel is over the game": "game (0, 0, 0)",
+   "cycle 1 (escape): the game has the input after": "'left down",
+   "the game holds the pointer again": ""
+  }
+ },
+ "sway-d3d9": {
+  "why": "an exclusive fullscreen game minimizes itself without the focus",
+  "checks": {
+   "open-1: the panel is over the game": "game (0, 0, 0)",
+   "the game holds the pointer again": ""
+  }
+ },
+ "gnome-d3d9": {
+  "why": "an exclusive fullscreen game minimizes itself without the focus",
+  "checks": {
+   "open-1: the panel is over the game": "panel (29, 32, 39)"
+  }
+ },
+ "x11-d3d9": {
+  "why": "an exclusive fullscreen game minimizes itself without the focus, and Openbox does not bring it back",
+  "checks": {
+   "open-1: the panel is over the game": "game (0, 0, 0)",
+   "cycle 1 (escape): the game is active again": "after asking",
+   "cycle 1 (escape): the game has the input after": "",
+   "the game holds the pointer again": ""
+  }
+ },
+ "sway-d3d9-keep": {
+  "why": "Sway does not hand the pointer to an X11 panel",
+  "checks": {
+   "cycle 1 (escape): the first click reaches the panel": "",
+   "cycle 1 (escape): the keyboard reaches the panel": "",
+   "cycle 1 (escape): it closes": "'reason': 'outside'",
+   "the run finished": "the overlay did not say \"closed\""
+  }
+ }
+}

@@ -128,6 +128,41 @@ The fixtures they use are `fake_packagekit.py`, `https_fixture.py`,
 `store_catalog_fixture.py`, `license_token_fixture.py` and `ws_server.py`. Each
 one is a local stand-in and documents itself.
 
+### The in-game bar over a fullscreen game
+
+**`tests/run-overlay-sessions.sh`** runs `ferestre-overlay` over a fullscreen
+Wine window on KWin, Sway, GNOME Shell and X11 (Openbox, and Xfwm4 for one
+run), each headless in a container of its own. It needs Docker; the image is
+`tests/overlay/Dockerfile`.
+
+```sh
+tests/run-overlay-sessions.sh                    # everything
+tests/run-overlay-sessions.sh gnome kwin-mixed   # only these; --list names them
+```
+
+The game is `tests/overlay/game.c`: it hides and confines the pointer, and logs
+window messages, raw input and polled state. `tests/overlay_session.py` sends
+input through each compositor and checks after every step what the panel and
+the game got. The four plain runs do 20 open and close cycles (Esc, Resume with
+the mouse and with Enter, a click outside), and watch that the controller's
+heartbeat never gets old while the panel is open. Then come a key held while
+opening, a quick close and open, a crash and a hang of the overlay, switching to
+another X11 or Wayland program with the panel open, logind's lock and sleep
+signals (from a private bus), and the end of the game. The X11 run also locks
+the screen with i3lock over the open panel, which takes over a minute. The
+others do 4 cycles with mixed or fractional scaling, a game that recentres the
+pointer (`-look`), exclusive fullscreen Direct3D 9 (`-d3d9`), and no
+layer-shell library. Reports and screenshots go to
+`/var/tmp/ferestre-overlay-test/out/<name>`.
+
+Some runs are known to fail. `tests/overlay/known-failures.json` says why and
+which checks; one more or one less fails the script. A game in exclusive
+fullscreen Direct3D 9 minimizes itself when the panel takes the focus; the
+`-d3d9-keep` runs show what works instead.
+
+It uses Ubuntu's Wine, not Ferestre's runtime, and no real monitor, mouse or
+graphics-heavy game, so it does not replace a try on a desktop.
+
 ### README screenshots
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from

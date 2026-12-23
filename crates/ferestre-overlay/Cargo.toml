@@ -1,0 +1,27 @@
+[package]
+name = "ferestre-overlay"
+description = "Ferestre's in-game bar: a panel over the running game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ferestre-overlay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+# The same GTK as ferestre-gui.
+gtk = { package = "gtk4", version = "0.9", features = ["v4_10"] }
+gdk4-x11 = { version = "0.9", features = ["xlib"] }
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
+# The grabs have to be made on GTK's own X connection.
+x11-dl = "2.21.0"
+# Looking up the game's window uses a connection of its own, where a window
+# that closes mid-query is an ordinary error.
+x11rb = { version = "0.13", features = ["randr", "res", "screensaver"] }
