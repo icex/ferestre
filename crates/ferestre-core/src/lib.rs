@@ -28,6 +28,7 @@ pub mod cpu_topology;
 pub mod crash_report;
 pub mod diagnostics;
 pub mod epic_games;
+pub mod frames;
 pub mod game_watch;
 pub mod gamepass;
 pub mod http;

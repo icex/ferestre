@@ -382,8 +382,13 @@ class GamescopeHold:
                             '-w', str(screen['width']), '-h', str(screen['height']),
                             '-r', str(round(screen['refresh']))]
                 args += ['--', sys.executable, '-I', str(Path(__file__).resolve()), '--report-display', address]
+                # Gamescope presents through Vulkan too, a window larger than
+                # the game's: with the frame counter layer in it, the in-game
+                # bar would show Gamescope's rate. It keeps FERESTRE_BAR_DIR,
+                # which tells the bar whose launch its window belongs to.
                 isolated = {k: v for k, v in env.items()
-                            if k not in ('WINE_DLL_FILE_MAP', 'WINE_PACKAGE_MANIFEST', 'FERESTRE_STOP_FD')}
+                            if k not in ('WINE_DLL_FILE_MAP', 'WINE_PACKAGE_MANIFEST', 'FERESTRE_STOP_FD',
+                                         'FERESTRE_BAR_FRAMES')}
                 # Keep the compositor in the title's process group so Home,
                 # Resume and Stop identify its outer desktop window too.
                 self.process = subprocess.Popen(args, env=isolated, close_fds=True)
