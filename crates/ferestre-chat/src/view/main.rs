@@ -12,9 +12,12 @@ mod voice;
 mod window;
 
 use std::io::BufRead;
+use std::sync::{mpsc, Arc};
 
 use anyhow::{bail, Context, Result};
+use ferestre_chat::capture::Streams;
 use ferestre_chat::protocol::{self, send, Command, Display, Event};
+use ferestre_chat::sandbox;
 use ferestre_chat::storage::{self, Storage};
 use futures_channel::mpsc::unbounded;
 use futures_util::StreamExt;
@@ -63,10 +66,27 @@ fn run() -> Result<()> {
     // The name on the notification and on the small window.
     glib::set_application_name("Ferestre");
     glib::set_prgname(Some("ferestre-chat"));
+    // Before GTK's threads, and before the pages' processes.
+    let streams = Arc::new(Streams::default());
+    let (streams_changed, changed) = mpsc::channel();
+    let heard = streams_changed.clone();
+    let gate = streams.gate.install(move || {
+        let _ = heard.send(());
+    });
     gtk::init().context("the display does not open")?;
+    notice::tell_parent(sandbox::TRYING);
+    if !page::try_sandbox() {
+        bail!(sandbox::missing());
+    }
+    notice::tell_parent("0");
     let frame = window::Frame::new(method)?;
 
-    let app = app::App::new(frame, storage)?;
+    let sound = app::Sound {
+        works: gate.is_ok(),
+        streams,
+        changed: streams_changed,
+    };
+    let app = app::App::new(frame, storage, sound, changed)?;
     app.set_output(output);
 
     let (sender, mut receiver) = unbounded();
@@ -98,7 +118,8 @@ fn run() -> Result<()> {
         ending.command(Command::Quit);
         glib::ControlFlow::Continue
     });
-    let voice = voice::check();
+    let voice = voice::check()
+        .and_then(|()| gate.map_err(|error| format!("the sound server is out of reach: {error}")));
     app.set_voice(voice.as_ref().err().cloned());
     send(&Event::Ready {
         version: protocol::VERSION,

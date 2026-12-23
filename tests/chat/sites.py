@@ -28,6 +28,7 @@ class Sites:
         self.said = []           # [what, value] from the pages' own scripts
         self.asked = []          # (host, path, headers) of every request
         self.sound = bytearray()
+        self.taps = {}           # host -> everything its page recorded, from the first sample
         self.lock = threading.Lock()
         outer = self
 
@@ -72,6 +73,8 @@ class Sites:
                         outer.said.append(json.loads(body))
                     elif self.path == '/sound':
                         outer.sound += body
+                    elif self.path == '/tap':
+                        outer.taps.setdefault(host, bytearray()).extend(body)
                     else:
                         outer.asked.append((host, self.path, dict(self.headers)))
                 self.answer(200)

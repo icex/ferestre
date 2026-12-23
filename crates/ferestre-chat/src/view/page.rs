@@ -7,6 +7,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
+use ferestre_chat::gate;
 use ferestre_chat::sites::{Site, Verdict};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -80,6 +81,8 @@ fn context(directory: &Path) -> WebContext {
         .website_data_manager(&data)
         .process_swap_on_cross_site_navigation_enabled(true)
         .build();
+    // Before the first page's process, or WebKit ends this one.
+    context.set_sandbox_enabled(true);
     context.connect_download_started(|_, download| download.cancel());
     context
 }
@@ -178,14 +181,6 @@ impl Page {
     /// WebKit's word for it, which can be out of date.
     pub fn has_microphone(&self) -> bool {
         self.view.microphone_capture_state() != MediaCaptureState::None
-    }
-
-    pub fn set_muted(&self, on: bool) {
-        self.view.set_microphone_capture_state(if on {
-            MediaCaptureState::Muted
-        } else {
-            MediaCaptureState::Active
-        });
     }
 
     /// Stops the microphone, then ends the page's process, which ends the call
@@ -382,7 +377,7 @@ impl Page {
         let (page, shown) = (self.this.clone(), address.to_owned());
         gio::AppInfo::launch_default_for_uri_async(
             address,
-            gio::AppLaunchContext::NONE,
+            Some(&outside()),
             gio::Cancellable::NONE,
             move |result| {
                 if let (Err(_), Some(page)) = (result, page.upgrade()) {
@@ -410,6 +405,40 @@ impl Page {
         }
         request.deny();
     }
+}
+
+/// For a program that is not a page: without what only those get.
+fn outside() -> gio::AppLaunchContext {
+    let context = gio::AppLaunchContext::new();
+    for (name, value) in gate::environment_before() {
+        match value {
+            Some(value) => context.setenv(name, value),
+            None => context.unsetenv(name),
+        }
+    }
+    context
+}
+
+/// Whether WebKit's sandbox works here, tried with an empty page. WebKit ends
+/// this process where it cannot start one, and the parent then says why.
+pub fn try_sandbox() -> bool {
+    let context = WebContext::new_ephemeral();
+    context.set_sandbox_enabled(true);
+    let view = WebView::builder().web_context(&context).build();
+    let done = Rc::new(Cell::new(false));
+    let (loaded, ended, late) = (done.clone(), done.clone(), done.clone());
+    view.connect_load_changed(move |_, event| {
+        if event == LoadEvent::Finished {
+            loaded.set(true);
+        }
+    });
+    view.connect_web_process_terminated(move |_, _| ended.set(true));
+    glib::timeout_add_local_once(Duration::from_secs(15), move || late.set(true));
+    view.load_uri("about:blank");
+    while !done.get() {
+        glib::MainContext::default().iteration(true);
+    }
+    ferestre_chat::sandbox::holds()
 }
 
 /// Whether text typed now would go anywhere: WebKit's own answer to "can text

@@ -379,6 +379,19 @@ impl Notice {
     }
 }
 
+/// A line for the parent before there are notices. No process started from
+/// here gets the pipe.
+pub fn tell_parent(line: &str) {
+    let fd = std::env::var(ferestre_chat::NOTICE_FD_VAR);
+    if let Some(fd) = fd.ok().and_then(|fd| fd.parse().ok()) {
+        let line = format!("{line}\n");
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::write(fd, line.as_ptr().cast(), line.len());
+        }
+    }
+}
+
 fn parent_pipe() -> Option<std::fs::File> {
     let fd = std::env::var(ferestre_chat::NOTICE_FD_VAR)
         .ok()?

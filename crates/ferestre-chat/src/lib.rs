@@ -1,7 +1,10 @@
 //! The parts of the chat that need neither GTK nor WebKit.
 
+pub mod calls;
 pub mod capture;
+pub mod gate;
 pub mod protocol;
+pub mod sandbox;
 pub mod sites;
 pub mod storage;
 

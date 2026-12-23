@@ -30,8 +30,17 @@ cargo build --release --locked --manifest-path crates/ferestre-chat/Cargo.toml
 
 It needs at run time: WebKitGTK 4.1; on Wayland desktops with layer-shell the
 **GTK 3** `libgtk-layer-shell.so.0` (`FERESTRE_GTK3_LAYER_SHELL_LIBRARY` names another
-file), which is not the library the bar uses; `pactl`; and `gdbus` to remove a
-notification after a crash.
+file), which is not the library the bar uses; `bwrap` (Bubblewrap) and
+`xdg-dbus-proxy` for WebKit's sandbox; `pactl`; a PulseAudio socket for calls,
+which PipeWire has with `pipewire-pulse`; and `gdbus` to remove a notification
+after a crash.
+
+**No sandbox, no chat.** Every page's process runs in WebKit's sandbox: it sees
+no home folder and no storage but, in WebKit 2.54, the site's own folder for the
+keys of protected films, and has process numbers of its own. The chat tries that with an
+empty page before `ready`. If the sandbox does not start, or WebKit went on
+without one, it says `unavailable` with the reason. There is no way around it.
+WebKit leaves its network process, which has the storage, outside.
 
 **Calls need a WebKitGTK with WebRTC.** Ubuntu 26.04's 2.52.6 has none, and
 there the chat has messages only. Arch's has it, and also needs the GStreamer
@@ -59,9 +68,9 @@ One JSON object per line, version 1. Unknown fields are ignored.
 | `ready` `version` `voice` `voice_reason` | `voice` is false where calls cannot work. |
 | `unavailable` `reason` | A sentence for the player. The process ends. |
 | `focused` | The player is in the chat. The bar lets go of the keyboard and is not "switched away from". |
-| `blurred` | Something other than the bar took the keyboard, or it did not come within 5 seconds. Said once, and the chat does not take it back. The bar has to count this as "switched away from", unless it takes the keyboard itself. |
+| `blurred` | The chat's window had the keyboard, or had asked for it, and does not any more: something else took it, it did not come within 5 seconds, or the window was hidden, by `hide`, `lock`, `game-gone` or a lock that only the chat heard of. Said once each time, and the chat does not take it back. Not said after `focus` with `"on": false`, nor when the page opens a list. The bar has to count this as "switched away from", unless it takes the keyboard itself. |
 | `close-request` | Escape or B: the player wants back to the bar. |
-| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. |
+| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. With two sites in a call it names the first; `mute` and `hangup` are for both. |
 | `want-keyboard` `on` | |
 | `error` `code` | `bad-command`, `refused-address`, `page-crashed`, `crashed`, `storage`. |
 
@@ -102,29 +111,47 @@ count as one.
 
 ### Calls
 
-Muting is done in the sound server (`pactl`), on every recording stream of the
-chat's processes, and read back. WebKit's own mute is the second choice: it
-closes the stream, and after it speech came seconds late in the tests. What was
-said just before the mute can still arrive for a second.
+The microphone's sound reaches a page only while the player is shown a call,
+has not muted it, and the screen is not locked. In every other case the page
+gets silence, from a recording's first sample on.
 
-A mute ends with Unmute, with hanging up, or with the page's process. It does
-not end when the page lets go of the microphone, goes elsewhere in the site or
-asks again: then the next call starts muted.
+That is done by the chat itself (`gate.rs`). The sandbox leaves a page's process
+one way to the sound server: a socket of the chat, which hands everything on and
+replaces recorded sound by silence while the gate is shut. It does not depend on
+the page, on WebKit or on what the sound server answers or remembers. Without
+that socket no page gets the microphone, and `voice` is false.
+
+The recording streams are also muted in the sound server (`pactl`), so that the
+desktop's own mixer shows the same. The chat knows its streams by a mark in
+their client's properties, as a process in a sandbox does not know its real
+number. What was said just before the mute can still arrive for a second.
+
+A page that was once given the microphone may take it again without asking. So
+Mute, the lock and Hang up are for every tab that was given it, and one that
+records without a call on screen gets one.
+
+A mute ends with Unmute, with hanging up, or with the processes of all pages
+that were given the microphone. It does not end when the page lets go of the
+microphone, goes elsewhere in the site or asks again: then the next call starts
+muted. A call that starts behind the lock is muted, and showing the bar again
+does not unmute it.
 
 WebKit does not always tell that a page let go of the microphone, as with the
 site's own Disconnect button. So the chat also asks the sound server for its
-recording streams, every two seconds during a call. After three seconds
-without one the call is over. While WebKit's own mute is in use this cannot be
-seen, and the call shows as muted until Unmute or Hang up.
+recording streams, every two seconds during a call. After three seconds without
+one the call is over. An answer that cannot be read, or that leaves open whose a
+stream is, does not count as none: the call stays on screen.
 
-Hanging up takes the microphone away, kills the page's process and opens the
-site again. Only then does the mute end, so the microphone never opens on the
-way. The sound server remembers the mute for the next stream of that name. The
-chat's next call lifts it, but another program that uses WebKitGTK and records
-before that starts muted. A notification with Mute and Hang up stays during a call; without a
-notification service, or one without buttons, a small ordinary window takes its
-place, as it does once the last game has closed. Locking the screen or going to
-sleep mutes. Quit, a crash, a display that goes away or the bar's end ends the
+Hanging up shuts the gate, takes the microphone away, kills the page's process
+and opens the site again. The sound server remembers a mute for the next stream
+of that name. The chat's next call lifts it, but another program that uses
+WebKitGTK and records before that can start muted.
+
+A notification with Mute and Hang up stays during a call; without a notification
+service, or one without buttons, a small ordinary window takes its place, as it
+does once the last game has closed. Locking the screen or going to sleep mutes.
+Unmute also works behind the lock, as not every desktop says when that ends.
+Quit, a crash, a display that goes away or the bar's end ends the
 call. After a crash `ferestre-chat` kills the pages' processes, which could be
 too busy to notice.
 
@@ -150,7 +177,11 @@ not known whether `/play` offers it in WebKitGTK.
 
 ## Not done
 
-- WebKit's own process sandbox is off. It has not been tried in the packages.
+- The sandbox has not been tried in the packages, nor with a sound card: the
+  chat turns off GStreamer's direct use of ALSA, as WebKit's sandbox leaves
+  `/dev/snd` open.
+- A sound server that is only named in PulseAudio's configuration files or is
+  on another machine is not found, and there are no calls then.
 - Changing the Player during a call: the bar has to ask, then `quit` this chat
   and start another.
 - A desktop in "do not disturb" may hide the notification. The bar still shows

@@ -4,11 +4,13 @@
     chat_session.py rules  --chat BIN --certificates DIR --out DIR
     chat_session.py call   --chat BIN --certificates DIR --out DIR
     chat_session.py ends   --chat BIN --certificates DIR --out DIR
+    chat_session.py safety --chat BIN --certificates DIR --out DIR
 
 `rules` checks what may open, the permissions, the storage and the protocol.
 `call` makes a call with a fake microphone in a private PipeWire and measures
 what arrives at its other end. `ends` is about how calls end, and about mutes
-that have to outlast them. Meant for the containers of
+that have to outlast them. `safety` is about pages that record when nobody
+said they may, and a sound server that answers nonsense. Meant for the containers of
 tests/run-chat-tests.sh, which have no network: /etc/hosts sends the sites'
 names to tests/chat/sites.py. Never run it on a desktop in use.
 
@@ -204,7 +206,8 @@ class World:
         apps = self.home / '.local/share/applications'
         apps.mkdir(parents=True)
         opener = self.runtime / 'browser'
-        opener.write_text(f'#!/bin/sh\necho "$1" >>{self.browser}\n')
+        opener.write_text(f'#!/bin/sh\necho "$1" >>{self.browser}\n'
+                          f'echo "server=$PULSE_SERVER mark=$PULSE_PROP rank=$GST_PLUGIN_FEATURE_RANK" >{self.browser}.env\n')
         opener.chmod(0o755)
         kinds = ('https', 'http', 'mailto', 'file', 'data', 'steam')
         mimes = ''.join(f'x-scheme-handler/{kind};' for kind in kinds)
@@ -292,7 +295,7 @@ class World:
 
     def left(self):
         """Processes of a chat that has ended."""
-        found = subprocess.run(['pgrep', '-af', 'WebKit|ferestre-chat'], capture_output=True, text=True).stdout
+        found = subprocess.run(['pgrep', '-af', 'WebKit|ferestre-chat|bwrap|xdg-dbus-proxy'], capture_output=True, text=True).stdout
         running = {str(child.pid) for child in self.children if child.poll() is None}
         return [line for line in found.splitlines() if 'python' not in line] if not running & {
             line.split()[0] for line in found.splitlines()} else []
@@ -300,6 +303,15 @@ class World:
     def kill_page(self):
         """Kills the pages' own processes."""
         return subprocess.run(['pkill', '-KILL', '-f', 'WebKitWebProcess']).returncode == 0
+
+    def web_processes(self):
+        """The pages' own processes, as this container numbers them."""
+        found = subprocess.run(['pgrep', '-x', 'WebKitWebProces'], capture_output=True, text=True).stdout
+        return set(map(int, found.split()))
+
+    def kill(self, processes):
+        for process in processes:
+            os.kill(process, signal.SIGKILL)
 
     def finish(self):
         for child in reversed(self.children):
@@ -444,6 +456,9 @@ def rules(world):
     chat.wait('close-request')
     check('B closes that window first, and then asks the bar', not asked)
 
+    given = Path(f'{world.browser}.env').read_text().strip()
+    check('the browser gets nothing that is meant for the pages', given == 'server= mark= rank=', given)
+
     # Downloads.
     for name, act in {'a download link': "a.href='/app';a.download='a.html'", 'an attachment': "a.href='/attached'",
                       'a file WebKit cannot show': "a.href='/binary'",
@@ -491,6 +506,26 @@ def rules(world):
     got = world.said('screen')
     check('refused: the screen', got == 'NotAllowedError' if world.args.pretend_devices else got != 'given', got)
     world.shot('permissions')
+
+    # The sandbox of the page's process, looked at from outside.
+    process = sorted(world.web_processes())[-1]
+    inside = Path(f'/proc/{process}/root')
+    status = dict(line.split(':\t', 1) for line in Path(f'/proc/{process}/status').read_text().splitlines() if ':\t' in line)
+    check('the page has process numbers of its own', len(status['NSpid'].split()) == 2, status['NSpid'])
+    check('and a filter on what it can ask the kernel for', status['Seccomp'] == '2' and status['NoNewPrivs'] == '1')
+    (world.home / 'secret').write_text('x')
+    seen = subprocess.run(['ls', '-A', f'{inside}/', f'{inside}{world.home}', f'{inside}{world.env["XDG_RUNTIME_DIR"]}'],
+                          capture_output=True, text=True)
+    print(seen.stdout, seen.stderr)
+    check('it does not see the home folder', 'usr' in seen.stdout and 'secret' not in seen.stdout, seen)
+    # WebKit 2.54 shows it this site's folder for the keys of protected
+    # films, which the chat has no use for. Its parents are there by name only.
+    storage = inside / str(world.home)[1:] / '.local/state/ferestre'
+    seen = [str(file.relative_to(storage)) for file in storage.rglob('*')]
+    keys = f'chat/{ANNA}/discord/data/mediakeys'
+    check('nor the chat\'s storage', all(f'{keys}/'.startswith(f'{name}/') or name.startswith(f'{keys}/') for name in seen)
+          and (world.home / '.local/state/ferestre/chat' / ANNA / 'discord/cookies.sqlite').exists(), seen)
+    (world.home / 'secret').unlink()
 
     # Typing with the controller.
     world.page('''<body><input id=all style="opacity:1;width:100%"><script>
@@ -615,7 +650,7 @@ class Sound:
     RATE = 16000
 
     def __init__(self, world):
-        self.world, self.voices = world, {}
+        self.world, self.voices, self.program = world, {}, shutil.which('pactl')
         if world.args.forgets_mutes:
             config = world.home / '.config/wireplumber/wireplumber.conf.d'
             config.mkdir(parents=True)
@@ -667,7 +702,7 @@ class Sound:
         return found
 
     def pactl(self, *args, check=True):
-        done = subprocess.run(['pactl', *args], env=self.world.env, capture_output=True, text=True)
+        done = subprocess.run([self.program, *args], env=self.world.env, capture_output=True, text=True)
         if check and done.returncode:
             raise RuntimeError(f'pactl {args}: {done.stderr}')
         return done.stdout
@@ -1199,7 +1234,348 @@ def ends(world):
           and not world.left(), [notifier.up(), sound.streams(), world.left()])
 
 
-MODES = {'rules': rules, 'call': call, 'ends': ends}
+# With CALL and TOLD: records without a call, from the first sample on, before
+# any network or codec, and sends all of it to its server.
+TAP = """<script>
+let context, recorder;
+const tap = async () => {
+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    context = context || new AudioContext();
+    recorder = context.createScriptProcessor(1024, 1, 1);
+    recorder.onaudioprocess = e => fetch('/tap', {method: 'POST',
+        body: Int16Array.from(e.inputBuffer.getChannelData(0), v => v * 32767).buffer});
+    context.createMediaStreamSource(stream).connect(recorder).connect(context.destination);
+    context.resume();
+    say('tapping', 1);
+};
+const untap = () => { recorder.disconnect(); stop(); };
+</script>"""
+
+# In front of the real pactl. It spoils the lists as the file says.
+PACTL = """#!/usr/bin/env python3
+import json, subprocess, sys
+how = open(%r).read()
+done = subprocess.run([%r, *sys.argv[1:]], capture_output=True)
+out = done.stdout
+if 'list' in sys.argv and how != 'fine' and out.strip() != b'[]':
+    ours = lambda entry: 'WebKit' in json.dumps(entry)
+    found = json.loads(out)
+    if how == 'truncated':
+        out = out[:len(out) * 2 // 3]
+    elif how == 'malformed':
+        out = b'{"error": 1}'
+    elif how == 'nonsense':
+        out = b'Connection failure'
+    else:
+        for entry in filter(ours, found):
+            if how == 'ownerless':
+                entry['properties'] = {}
+                entry.pop('client', None)
+            else:
+                entry.pop({'without a number': 'index', 'without its mute': 'mute'}[how], None)
+        out = json.dumps(found).encode()
+sys.stdout.buffer.write(out)
+sys.exit(done.returncode)
+"""
+
+
+def safety(world):
+    check, sites = world.check, world.sites
+    hosts = {'xbox': 'www.xbox.com', 'discord': 'discord.com'}
+    how = world.runtime / 'pactl-says'
+    how.write_text('fine')
+    tools = world.runtime / 'bin'
+    tools.mkdir()
+    (tools / 'pactl').write_text(PACTL % (str(how), shutil.which('pactl')))
+    (tools / 'pactl').chmod(0o755)
+    world.sound = sound = Sound(world)
+    world.env['PATH'] = f'{tools}:{world.env["PATH"]}'
+    orders = iter(range(1, 1000))
+    notifier = Notifier(world, 'actions', 'body')
+    player = world.home / '.local/state/ferestre/chat' / ANNA
+    player.mkdir(parents=True, mode=0o700)
+    (player / 'microphone.json').write_text(json.dumps([f'https://{host}' for host in hosts.values()]))
+    for site in hosts:
+        world.page(CALL + TOLD + TAP, site)
+
+    def tell(act, site='discord'):
+        world.page(f'<!--do-->/*{next(orders)}*/(async()=>{{{act}}})()', hosts[site], '/do')
+
+    def tapped(site='discord'):
+        """The loudest sample the page recorded, and how many."""
+        with sites.lock:
+            data = np.frombuffer(bytes(sites.taps.get(hosts[site], b'')), '<i2').astype(int)
+        return int(np.abs(data).max()) if len(data) else 0, len(data)
+
+    def forget():
+        time.sleep(1.2)  # What was said before is still on its way.
+        with sites.lock:
+            sites.taps.clear()
+
+    def records(site='discord', act='await tap()'):
+        count = len(sites.heard('tapping'))
+        tell(act, site)
+        until('the page to record', lambda: len(sites.heard('tapping')) > count, 12)
+
+    def calls():
+        return [event for event in chat.drain() if event['event'] == 'call']
+
+    def shown():
+        """The call the bar shows now."""
+        time.sleep(.1)
+        now = calls()
+        return now[-1] if now and now[-1]['state'] == 'active' else None
+
+    def heard(name, site='discord', timeout=6):
+        with sites.lock:
+            sites.taps.clear()
+        try:
+            until('sound', lambda: tapped(site)[0] > LOUD, timeout)
+        except TimeoutError:
+            pass
+        check(f'{name}: heard', tapped(site)[0] > LOUD, [tapped(site), sound.streams()])
+
+    def silent(name, site='discord', seconds=3):
+        """Not one sample since the last forget."""
+        time.sleep(seconds)
+        level, count = tapped(site)
+        check(f'{name}: not one sample of sound', level == 0 and count > 10000, [level, count])
+
+    def shows(name, site, muted, wait=4):
+        try:
+            until(name, lambda: (now := shown()) and now['site'] == site and now['muted'] is muted, wait)
+        except TimeoutError:
+            pass
+        now = shown()
+        check(f'{name}: the bar shows the call', now and now['site'] == site and now['muted'] is muted, now)
+
+    def lapse(site='discord'):
+        tell('untap()', site)
+        until('the call to be over', lambda: not shown(), 12)
+
+    def fresh(*open_sites):
+        nonlocal chat
+        how.write_text('fine')
+        if chat:
+            chat.quit()
+        chat = world.chat()
+        world.pages_of = {}
+        for site in open_sites:
+            before = world.web_processes()
+            count = sites.heard('ready').count(hosts[site])
+            chat.open('discord' if site == 'discord' and len(open_sites) == 1 else 'xbox') if site == open_sites[0] \
+                else chat.send('nav', key='rb')
+            until('the page', lambda: sites.heard('ready').count(hosts[site]) > count, 15)
+            time.sleep(.6)
+            world.pages_of[site] = world.web_processes() - before
+
+    chat = None
+
+    def part(name, act, *values):
+        """One of these going wrong must not hide the next."""
+        if world.args.part and name not in world.args.part:
+            return
+        sound.speak(1, 440)  # What it says ends after some minutes.
+        try:
+            act(*values)
+        except (TimeoutError, OSError) as error:
+            check(name, False, [repr(error), sites.said[-4:], chat.seen[-3:]])
+
+    def starts():
+        """The normal case, from the first sample on."""
+        fresh('discord')
+        forget()
+        began = time.monotonic()
+        records()
+        until('sound', lambda: tapped()[0] > LOUD, 10)
+        data = np.frombuffer(bytes(sites.taps[hosts['discord']]), '<i2').astype(int)
+        first = int(np.argmax(np.abs(data) > LOUD))
+        check('a call starts with sound', first < 48000, f'after {first / 48:.0f} ms of recording, '
+              f'{time.monotonic() - began:.1f} s after the page was told to')
+        shows('a call', 'discord', False)
+        chat.send('mute', on=True)
+        chat.wait('call', muted=True)
+        forget()
+        silent('muted')
+        chat.send('mute', on=False)
+        chat.wait('call', muted=False)
+        heard('unmuted')
+
+    def lapses():
+        """The page lets a mute lapse and comes back."""
+        fresh('discord')
+        records()
+        shows('a call', 'discord', False)
+        for round in range(3):
+            chat.send('mute', on=True)
+            chat.wait('call', muted=True)
+            lapse()
+            time.sleep(1)
+            forget()
+            records()
+            silent(f'back after a lapsed mute, {round + 1}')
+            shows(f'back after a lapsed mute, {round + 1}', 'discord', True)
+            chat.send('mute', on=False)
+            heard(f'then unmuted, {round + 1}')
+
+    def locked():
+        """A page with the permission but no call that records as the screen
+        locks. Hidden, WebKit holds it back until it shows again, so it starts
+        at about the same time."""
+        fresh('discord')
+        records()
+        shows('a call', 'discord', False)
+        behind = unseen = 0
+        for wait in (0, 30, 40, 50, 55, 60, 65, 70, 75, 80, 90, 100, 120, 150, 200, 300):
+            name = f'locked {wait} ms after the page was told to record'
+            lapse()
+            time.sleep(1)
+            with sites.lock:
+                sites.taps.clear()
+            count, before = len(sites.heard('tapping')), len(calls())
+            tell('await tap()')
+            time.sleep(wait / 1000)
+            chat.send('lock')
+            time.sleep(1.2)
+            if any(event['state'] == 'active' and not event['muted'] for event in calls()[before:]):
+                # The call was there first. What was said before the lock is
+                # still on its way.
+                with sites.lock:
+                    sites.taps.clear()
+            else:
+                unseen += 1
+                name += ', and before the bar showed a call'
+            time.sleep(1.5)
+            level, samples = tapped()
+            check(f'{name}: not one sample of sound', level == 0, [level, samples])
+            started = len(sites.heard('tapping')) > count
+            if started:
+                behind += 1
+                shows(name, 'discord', True)
+                check(f'{name}: no open stream', sound.streams() == [True], sound.streams())
+            chat.send('show')
+            chat.send('focus')
+            until('the page to record', lambda: len(sites.heard('tapping')) > count, 12)
+            time.sleep(.5)
+            if started:
+                check(f'{name}: showing the bar does not unmute', tapped()[0] == 0, tapped())
+            chat.send('mute', on=False)
+            heard(f'{name}, then unmuted')
+        check('some of them recorded behind the lock', behind, f'{behind} of 16, {unseen} before the bar showed a call')
+
+    def hung_up():
+        """Hanging up while muted, at the receiving end."""
+        fresh('discord')
+        records()
+        shows('a call', 'discord', False)
+        chat.send('mute', on=True)
+        chat.wait('call', muted=True)
+        forget()
+        time.sleep(1)
+        chat.send('hangup')
+        chat.wait('call', state='none')
+        time.sleep(2)
+        level, count = tapped()
+        check('hung up while muted: not one sample of sound', level == 0 and count > 10000, [level, count])
+        check('hung up while muted: nothing records', not sound.streams(), sound.streams())
+        records()
+        shows('the next call', 'discord', False)
+        heard('the next call')
+
+    def other_ends(clear):
+        """One tab's process ends while the other one records."""
+        name = 'the other tab ends' if clear else 'the other tab ends, after the sound server was unclear'
+        fresh('xbox', 'discord')
+        records()
+        shows(name, 'discord', False)
+        chat.send('nav', key='lb')
+        time.sleep(.5)
+        records('xbox')
+        time.sleep(1)
+        if not clear:
+            how.write_text('truncated')
+            time.sleep(8)
+            how.write_text('fine')
+            time.sleep(4)
+        world.kill(world.pages_of['xbox'])
+        chat.wait('error', code='page-crashed')
+        time.sleep(1)
+        check(f'{name}: this one still records', len(sound.streams()) == 1, sound.streams())
+        shows(name, 'discord', False, 6)
+        heard(name)
+        chat.send('mute', on=True)
+        forget()
+        silent(f'{name}, then Mute')
+        check(f'{name}, then Mute: no open stream', sound.streams() == [True], sound.streams())
+        chat.send('hangup')
+        time.sleep(1.5)
+        check(f'{name}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
+
+    def both():
+        """Lock and Hang up are for every tab that was given the microphone."""
+        fresh('xbox', 'discord')
+        records()
+        chat.send('nav', key='lb')
+        time.sleep(.5)
+        records('xbox')
+        time.sleep(1.5)
+        check('two tabs record', len(sound.streams()) == 2, sound.streams())
+        chat.send('lock')
+        forget()
+        silent('two tabs, locked')
+        silent('two tabs, locked, the other one', 'xbox', 0)
+        chat.send('hangup')
+        time.sleep(1.5)
+        check('Hang up ends both', not sound.streams() and not shown(), [sound.streams(), shown()])
+
+    def nonsense(wrong):
+        """A sound server that answers nonsense during a live and a muted call."""
+        fresh('discord')
+        records()
+        shows(f'{wrong}, before', 'discord', False)
+        heard(f'{wrong}, before')
+        mark = len(calls())
+        how.write_text(wrong)
+        time.sleep(9)
+        check(f'{wrong}: a live call stays', calls()[mark:] == [] and shown(), calls()[mark:])
+        heard(f'{wrong}: a live call')
+        chat.send('mute', on=True)
+        try:
+            chat.wait('call', 4, muted=True)
+        except TimeoutError:
+            pass
+        forget()
+        silent(f'{wrong}, then Mute')
+        mark = len(calls())
+        time.sleep(6)
+        check(f'{wrong}: a muted call stays', calls()[mark:] == [] and shown() and shown()['muted'], calls()[mark:])
+        tell('untap()')
+        time.sleep(5)
+        forget()
+        records()
+        silent(f'{wrong}, muted, stopped and started')
+        shows(f'{wrong}, muted, stopped and started', 'discord', True)
+        chat.send('mute', on=False)
+        heard(f'{wrong}, then Unmute', timeout=8)
+        chat.send('mute', on=True)
+        chat.send('hangup')
+        time.sleep(1.5)
+        check(f'{wrong}, then Hang up: nothing records', not sound.streams() and not shown(), [sound.streams(), shown()])
+
+    part('a call that starts', starts)
+    part('a lapsed mute', lapses)
+    part('locked', locked)
+    part('hung up', hung_up)
+    part('the other tab ends', other_ends, True)
+    part('the other tab ends, after the sound server was unclear', other_ends, False)
+    part('two tabs', both)
+    for wrong in ('truncated', 'malformed', 'nonsense', 'ownerless', 'without a number', 'without its mute'):
+        part(wrong, nonsense, wrong)
+    chat.quit()
+    check('no process is left', not world.left(), world.left())
+
+
+MODES = {'rules': rules, 'call': call, 'ends': ends, 'safety': safety}
 
 
 def main():
@@ -1211,13 +1587,14 @@ def main():
     parser.add_argument('--pretend-devices', action='store_true', help='the chat has the feature of that name')
     parser.add_argument('--forgets-mutes', action='store_true',
                         help='the sound server does not mute a stream because the one before was muted')
+    parser.add_argument('--part', action='append', help='only this part of `safety`; can be given again')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     world = World(args)
     try:
         MODES[args.mode](world)
     except (TimeoutError, RuntimeError, OSError) as error:
-        world.check('the run', False, repr(error))
+        world.check('the run', False, [repr(error), world.sites.said[-6:]])
         world.shot('failed')
     finally:
         world.finish()

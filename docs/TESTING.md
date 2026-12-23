@@ -184,8 +184,17 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   was never spoken before. `ends-arch`: calls that the page ends, mutes that
   have to outlast them, hanging up and a lost display with a busy page.
   `ends-forgets-arch` is the same with a sound server that does not remember a
-  mute. `no-webrtc` is the same on a WebKitGTK without calls.
-- `no-webkit`, `no-window`, `no-layer-shell`: what it says when that is missing.
+  mute. `safety-arch` and `safety-forgets-arch`: a page that records when nobody
+  said it may, two sites at once, and a `pactl` that answers nonsense. The page
+  sends its server everything it records from the first sample on, and every
+  sample has to be silent. `no-webrtc` is the same on a WebKitGTK without calls.
+- `no-webkit`, `no-window`, `no-layer-shell`, `no-sandbox*`, `no-bubblewrap`:
+  what it says when that is missing. The other runs have WebKit's sandbox, for
+  which their containers get Docker's `unconfined` options, and an Ubuntu host
+  needs the AppArmor profile `bwrap-userns-restrict`. `rules` looks into the
+  page's process from outside.
+- `focus-kwin`, `focus-sway`, `focus-gnome`, `focus-x11`: when the chat says
+  `blurred`.
 - `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
   chat over a fullscreen Wine game, and going to another window from the chat.
   `BAR_REPO` names another checkout to take

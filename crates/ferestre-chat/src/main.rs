@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use ferestre_chat::protocol::{send, CallState, Event};
+use ferestre_chat::sandbox;
 use ferestre_chat::storage::{self, Forgotten};
 
 /// What the window links to. Looking for them in a process of its own keeps
@@ -83,6 +84,9 @@ fn run() -> Result<i32> {
         .with_context(|| format!("{} does not start", view.display()))?;
     drop(theirs);
     let status = child.wait()?;
+    if let Some(directory) = ferestre_chat::gate::directory(child.id()) {
+        let _ = std::fs::remove_dir_all(directory);
+    }
     if status.success() {
         return Ok(0);
     }
@@ -92,7 +96,11 @@ fn run() -> Result<i32> {
     // A crash, a panic, or the display went away. The call has to end, and its
     // notification to go.
     ferestre_chat::capture::kill_children();
-    if let Some(id) = last_notice(notices) {
+    let said = last_words(notices);
+    if said.lines().last() == Some(sandbox::TRYING) {
+        bail!(sandbox::missing());
+    }
+    if let Some(id) = notice_in(&said) {
         let _ = Command::new("gdbus")
             .args([
                 "call",
@@ -123,16 +131,17 @@ fn run() -> Result<i32> {
     Ok(1)
 }
 
-/// The number of the notification that is up: the last line written, where 0
-/// means that there is none.
-fn last_notice(pipe: OwnedFd) -> Option<u32> {
+/// What the window wrote before it ended.
+fn last_words(pipe: OwnedFd) -> String {
     // WebKit's processes may still have the other end for a moment.
     unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     let mut said = Vec::new();
     let _ = std::fs::File::from(pipe).read_to_end(&mut said);
-    notice_in(&String::from_utf8_lossy(&said))
+    String::from_utf8_lossy(&said).into_owned()
 }
 
+/// The number of the notification that is up: the last line written, where 0
+/// means that there is none.
 fn notice_in(said: &str) -> Option<u32> {
     let id = said.lines().last()?.parse().ok()?;
     (id != 0).then_some(id)
