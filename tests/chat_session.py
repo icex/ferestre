@@ -456,7 +456,9 @@ def rules(world):
     chat.click(110, 25)
     got = world.said('permissions', 20)
     for name in ('camera', 'both', 'place'):
-        check(f'refused: {name}', got[name] not in ('given',), got[name])
+        # Without a camera WebKit says no before it asks us.
+        good = got[name] == 'NotAllowedError' if world.args.pretend_devices and name != 'place' else got[name] != 'given'
+        check(f'refused: {name}', good, got[name])
     check('refused: notifications', got['notices'] != 'granted', got['notices'])
     check('no channel from the page to Ferestre', got['handlers'] == 0)
     check('the user agent is WebKitGTK\'s own', 'Safari/' in got['agent'] and 'Chrome' not in got['agent'], got['agent'])
@@ -464,7 +466,7 @@ def rules(world):
     check('a frame of another address gets no microphone', frame == 'NotAllowedError', frame)
     chat.click()
     got = world.said('screen')
-    check('refused: the screen', got != 'given', got)
+    check('refused: the screen', got == 'NotAllowedError' if world.args.pretend_devices else got != 'given', got)
     world.shot('permissions')
 
     # Typing with the controller.
@@ -955,6 +957,7 @@ def main():
     parser.add_argument('--chat', type=Path, required=True)
     parser.add_argument('--certificates', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--pretend-devices', action='store_true', help='the chat has the feature of that name')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     world = World(args)

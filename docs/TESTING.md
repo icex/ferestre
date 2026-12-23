@@ -163,6 +163,32 @@ fullscreen Direct3D 9 minimizes itself when the panel takes the focus; the
 It uses Ubuntu's Wine, not Ferestre's runtime, and no real monitor, mouse or
 graphics-heavy game, so it does not replace a try on a desktop.
 
+### The in-game bar's chat
+
+**`tests/run-chat-tests.sh`** runs `ferestre-chat` ([CHAT.md](CHAT.md)) in
+containers without a way to the internet. `tests/chat/sites.py` answers for the
+real sites' names, with a certificate made for the run. It needs Docker.
+
+```sh
+tests/run-chat-tests.sh                   # everything
+tests/run-chat-tests.sh call-arch rules   # only these; --list names them
+```
+
+- `units`: the crate's unit tests, formatting and lints. The crate is a
+  workspace of its own, so `cargo test --workspace` does not include it.
+- `rules*`: addresses, redirects, frames, windows, downloads, permissions,
+  storage. `rules-devices` is a build with WebKit's made-up camera and screen.
+  Without those WebKit refuses them before the chat is asked.
+- `call-arch`: a WebRTC call to itself, with a fake microphone in a private
+  PipeWire. It listens at the far end: every mute is checked with a pitch that
+  was never spoken before. `no-webrtc` is the same on a WebKitGTK without calls.
+- `no-webkit`, `no-window`, `no-layer-shell`: what it says when that is missing.
+- `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
+  chat over a fullscreen Wine game. `BAR_REPO` names another checkout to take
+  the bar from.
+
+It does not contact Xbox or Discord, and does not show that they work.
+
 ### README screenshots
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from

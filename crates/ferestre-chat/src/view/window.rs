@@ -4,12 +4,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use ferestre_chat::protocol::{Display, Output};
-use gtk::gdk;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use x11_dl::xlib;
 
 type RawWindow = *mut gtk::ffi::GtkWindow;
@@ -94,7 +96,14 @@ pub struct Frame {
     /// x, y, width and height on the output.
     place: Cell<(i32, i32, i32, i32)>,
     focus: Cell<bool>,
+    /// When it last let go of the keyboard.
+    released: Cell<Option<Instant>>,
+    /// Whether it should be there, for a hiding that waits.
+    wanted: Rc<Cell<bool>>,
 }
+
+/// How long the window stays after it let go of the keyboard.
+const HAND_BACK: Duration = Duration::from_millis(150);
 
 impl Frame {
     /// Needs GTK to be running.
@@ -131,6 +140,8 @@ impl Frame {
             monitor: RefCell::default(),
             place: Cell::new((0, 0, 440, 600)),
             focus: Cell::new(false),
+            released: Cell::new(None),
+            wanted: Rc::default(),
         })
     }
 
@@ -174,6 +185,7 @@ impl Frame {
     }
 
     pub fn show(&self) {
+        self.wanted.set(true);
         self.apply();
         self.window.show();
         if let (Method::X11(_), Some(window)) = (&self.method, self.window.window()) {
@@ -184,9 +196,27 @@ impl Frame {
         self.raise();
     }
 
+    /// Whether the player can see it, or is about to.
+    pub fn is_shown(&self) -> bool {
+        self.wanted.get()
+    }
+
     pub fn hide(&self) {
+        self.wanted.set(false);
         self.set_focus(false);
-        self.window.hide();
+        let since = self.released.get().map(|at| at.elapsed());
+        let left = since.and_then(|since| HAND_BACK.checked_sub(since));
+        let (Method::Layer(_), Some(left)) = (&self.method, left) else {
+            return self.window.hide();
+        };
+        // KWin gives the keyboard of a window that goes away to the game, if
+        // the bar has not taken it by then.
+        let (window, wanted) = (self.window.clone(), self.wanted.clone());
+        glib::timeout_add_local_once(left, move || {
+            if !wanted.get() {
+                window.hide();
+            }
+        });
     }
 
     fn raise(&self) {
@@ -198,7 +228,9 @@ impl Frame {
     /// Takes the keyboard, or lets go of it. On X11 only the input focus is
     /// taken. The bar must have let go of its grabs, or nothing gets here.
     pub fn set_focus(&self, on: bool) {
-        self.focus.set(on);
+        if self.focus.replace(on) && !on {
+            self.released.set(Some(Instant::now()));
+        }
         match &self.method {
             Method::Layer(library) => unsafe {
                 let mode = if on {

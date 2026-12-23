@@ -59,6 +59,8 @@ fn settings() -> Settings {
     settings.set_allow_universal_access_from_file_urls(false);
     settings.set_allow_top_navigation_to_data_urls(false);
     settings.set_enable_fullscreen(false);
+    #[cfg(feature = "pretend-devices")]
+    settings.set_enable_mock_capture_devices(true);
     settings
 }
 
@@ -191,7 +193,7 @@ impl Page {
     }
 
     fn connect(&self, view: &WebView) {
-        view.set_background_color(&gdk::RGBA::new(0.114, 0.125, 0.153, 1.0));
+        view.set_background_color(&gdk::RGBA::new(0.149, 0.149, 0.157, 1.0));
         let with = |act: fn(&Page, &WebView, &PolicyDecision, PolicyDecisionType)| {
             let page = self.this.clone();
             move |view: &WebView, decision: &PolicyDecision, kind| {

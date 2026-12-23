@@ -16,6 +16,9 @@ repository = "https://github.com/icex/ferestre"
 default = ["view"]
 # The window itself. Without it only what needs no GTK is built.
 view = ["dep:futures-channel", "dep:futures-util", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:webkit2gtk-sys", "dep:x11-dl"]
+# For tests only: a camera, microphone and screen that WebKit makes up, so that
+# there is something to refuse. Never in a package.
+pretend-devices = ["view"]
 
 [lib]
 name = "ferestre_chat"

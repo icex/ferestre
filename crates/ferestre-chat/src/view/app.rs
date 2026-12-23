@@ -493,7 +493,7 @@ impl App {
     // The microphone.
 
     fn ask(&self, tab: &Tab, request: PermissionRequest, origin: String) {
-        let seen = self.frame.window.is_visible() && !self.locked.get();
+        let seen = self.frame.is_shown() && !self.locked.get();
         // Hidden, a page only gets back what it is already using.
         if !seen && !tab.calling.get() {
             return request.deny();
@@ -706,7 +706,7 @@ impl App {
     }
 
     fn move_pointer(&self, dx: f64, dy: f64, show: bool) {
-        if !show || !self.frame.window.is_visible() {
+        if !show || !self.frame.is_shown() {
             return;
         }
         let (width, height) = self.frame.window.size();
@@ -818,7 +818,7 @@ impl App {
     /// With a controller, the on-screen keyboard comes and goes with the text
     /// field the player is in.
     fn look_for_text_field(self: &Rc<Self>) {
-        if self.pointer.get().is_none() || !self.frame.window.is_visible() {
+        if self.pointer.get().is_none() || !self.frame.is_shown() {
             return;
         }
         let Some(page) = self.page() else { return };
@@ -831,7 +831,7 @@ impl App {
     }
 
     fn found_text_field(&self, can: bool) {
-        if self.frame.window.is_visible() {
+        if self.frame.is_shown() {
             self.say_keyboard(can);
         }
     }

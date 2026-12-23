@@ -22,6 +22,7 @@ NETWORK=ferestre-bar-chat-$$
 RUNS="
 units|ubuntu|units
 rules|ubuntu|chat_session.py rules
+rules-devices|ubuntu|chat_session.py rules --pretend-devices
 rules-arch|arch|chat_session.py rules
 call-arch|arch|chat_session.py call
 no-webrtc|ubuntu|chat_session.py call
@@ -77,6 +78,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
     build ubuntu "$REPO" "$chat; tests/chat/make-certificates.sh /work/certs
         x86_64-w64-mingw32-gcc -O1 -o /work/game.exe tests/overlay/game.c -ld3d9 -lgdi32 -luser32"
     build arch "$REPO" "$chat"
+    build ubuntu "$REPO" "CARGO_TARGET_DIR=/work/ubuntu/devices $chat --features pretend-devices"
     build ubuntu "$BAR_REPO" 'CARGO_TARGET_DIR=/work/ubuntu/bar cargo build --locked -j 4 -p ferestre-overlay'
 fi
 
@@ -100,7 +102,9 @@ one() {
     local target=$image ca=/etc/ssl/certs/ca-certificates.crt
     [ "$image" = base ] && target=ubuntu
     [ "$image" = arch ] && ca=/etc/ca-certificates/trust-source/anchors/test.pem
-    command="python3 /src/tests/$script --chat /work/$target/target/debug/ferestre-chat"
+    target=$target/target
+    [[ $script = *--pretend-devices ]] && target=ubuntu/devices
+    command="python3 /src/tests/$script --chat /work/$target/debug/ferestre-chat"
     case $script in
     chat_session.py*) command="$command --certificates /work/certs --out /work/out/$name" ;;
     chat_stack.py*) command="dbus-run-session -- $command --certificates /work/certs --out /work/out/$name \
