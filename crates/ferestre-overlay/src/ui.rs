@@ -16,9 +16,11 @@ use crate::keyboard::{Keyboard, ENTER, ERASE};
 use crate::layout::{self, Kind, Store};
 use crate::nav::{self, Way};
 use crate::pads::{Family, Press};
-use crate::state::{List, Request, State, Update};
+use crate::pictures::Pictures;
+use crate::state::{List, Request, SocialStatus, State, Update};
 use crate::widgets::{
     self, action, call_buttons, call_text, icon_button, label, name, Act, Acts, Call, ChatPhase,
+    Counted,
 };
 
 /// One step of a widget that is moved with a controller or the arrow keys.
@@ -44,6 +46,7 @@ enum Hand {
 struct Frame {
     root: gtk::Box,
     title_bar: gtk::CenterBox,
+    body: gtk::Widget,
     grip: gtk::Box,
     buttons: gtk::Box,
     pin: Option<(gtk::Button, Icon)>,
@@ -91,6 +94,7 @@ impl Frame {
         Frame {
             root,
             title_bar,
+            body: body.clone().upcast(),
             grip,
             buttons,
             pin,
@@ -167,9 +171,10 @@ pub struct Ui {
     tip: Tip,
     session: Rc<widgets::Session>,
     audio: Rc<widgets::Audio>,
-    pub performance: Rc<widgets::Performance>,
+    performance: Rc<widgets::Performance>,
     achievements: widgets::Achievements,
     friends: widgets::Friends,
+    pub pictures: Rc<Pictures>,
     chat_room: widgets::ChatRoom,
     settings: widgets::Settings,
     hand: Cell<Hand>,
@@ -200,6 +205,7 @@ impl Ui {
         let friends = widgets::Friends::new();
         let chat_room = widgets::ChatRoom::new();
         let settings = widgets::Settings::new(&acts);
+        let pictures = Pictures::new(&acts);
         let frames: BTreeMap<_, _> = [
             (Kind::Session, session.root.clone()),
             (Kind::Audio, audio.root.clone()),
@@ -329,6 +335,7 @@ impl Ui {
             performance,
             achievements,
             friends,
+            pictures,
             chat_room,
             settings,
             hand: Cell::new(Hand::Keyboard),
@@ -475,20 +482,36 @@ impl Ui {
 
     // What is on screen.
 
+    /// Whether the Xodus client is too old for this widget. It has no place on
+    /// the bar then.
+    fn is_left_out(&self, kind: Kind) -> bool {
+        let state = self.state.borrow();
+        let status = match kind {
+            Kind::Friends => &state.friends.status,
+            Kind::Achievements => &state.achievements.status,
+            _ => return false,
+        };
+        *status == SocialStatus::TooOld
+    }
+
     /// The widgets on the page now, in the order of the bar.
     pub fn visible(&self) -> Vec<Kind> {
         let area = self.area.get();
         let mut store = self.store.borrow_mut();
         let screen = store.screen(area);
-        if layout::is_compact(area) {
+        let mut kinds: Vec<_> = if layout::is_compact(area) {
             screen.current.into_iter().collect()
         } else {
             screen.open.iter().copied().collect()
-        }
+        };
+        kinds.retain(|kind| !self.is_left_out(*kind));
+        kinds
     }
 
     pub fn pinned(&self) -> Vec<Kind> {
-        self.store.borrow().saved.pinned.iter().copied().collect()
+        let store = self.store.borrow();
+        let pinned = store.saved.pinned.iter().copied();
+        pinned.filter(|kind| !self.is_left_out(*kind)).collect()
     }
 
     /// Whether anybody can see this widget, now or once the bar is closed.
@@ -545,6 +568,8 @@ impl Ui {
         self.tip.set_place(None);
         self.session.stop_asking();
         self.state.borrow_mut().stop = None;
+        self.pictures.scale.set(self.root.scale_factor());
+        self.pictures.retry();
         // With a pad connected, it most likely is what opened the bar.
         self.hand.set(family.map_or(Hand::Keyboard, Hand::Pad));
         self.shown.set(true);
@@ -570,6 +595,7 @@ impl Ui {
     pub fn closed(&self) {
         self.shown.set(false);
         self.in_chat.set(false);
+        self.stop_moving(true);
         self.drop_keyboard();
         self.watch();
     }
@@ -579,6 +605,7 @@ impl Ui {
         let area = self.area.get();
         let visible = self.visible();
         for (kind, frame) in &self.frames {
+            self.tabs[kind].set_visible(!self.is_left_out(*kind));
             if self.away.borrow().contains(kind) {
                 continue;
             }
@@ -837,6 +864,11 @@ impl Ui {
     // What the widgets show.
 
     pub fn update(&self, update: Update) {
+        if let Some(picture) = update.picture {
+            self.pictures.hear(picture);
+        }
+        let lists = [Kind::Achievements, Kind::Friends];
+        let left_out = lists.map(|kind| self.is_left_out(kind));
         let mut state = self.state.borrow_mut();
         let mut touched = Vec::new();
         let another = update.launch.as_ref().is_some_and(|launch| {
@@ -887,6 +919,7 @@ impl Ui {
         drop(state);
         if another {
             self.performance.forget();
+            self.pictures.forget();
         }
         for kind in touched {
             if self.is_watched(kind) {
@@ -894,11 +927,61 @@ impl Ui {
             }
         }
         if self.shown.get() {
+            if left_out != lists.map(|kind| self.is_left_out(kind)) {
+                self.make_room();
+            }
             self.show_clock();
         }
     }
 
+    /// One of the lists went from the bar, or came back.
+    fn make_room(&self) {
+        let gone = match self.region() {
+            Some(Region::Widget(kind)) => self.is_left_out(kind),
+            Some(Region::Home) => self.focus().is_some_and(|focus| {
+                self.tabs
+                    .iter()
+                    .any(|(k, t)| focus == *t && self.is_left_out(*k))
+            }),
+            _ => false,
+        };
+        if gone {
+            self.focus_first();
+        }
+        self.apply();
+        self.watch();
+        if self.visible().contains(&Kind::Settings) {
+            self.render(Kind::Settings);
+        }
+    }
+
+    /// What the game's frame counter says, every half second while somebody
+    /// looks at it.
+    pub fn count(&self, counted: Counted) {
+        self.performance.add(counted);
+        self.render(Kind::Performance);
+    }
+
+    /// Shows a widget's news. What had the focus may be gone after that, and
+    /// GTK would look for something else on the whole page. The player stays at
+    /// the same place in the widget.
     fn render(&self, kind: Kind) {
+        let body = &self.frames[&kind].body;
+        let inside = || self.focus().filter(|focus| focus.is_ancestor(body));
+        let place = inside().map(|focus| {
+            let all = nav::focusable(body);
+            all.iter().position(|widget| *widget == focus).unwrap_or(0)
+        });
+        self.draw(kind);
+        if let Some(place) = place.filter(|_| inside().is_none()) {
+            let all = nav::focusable(body);
+            if let Some(widget) = all.get(place).or(all.last()) {
+                widget.grab_focus();
+            }
+        }
+    }
+
+    fn draw(&self, kind: Kind) {
         let state = self.state.borrow();
         match kind {
             Kind::Session => {
@@ -907,8 +990,8 @@ impl Ui {
             }
             Kind::Audio => self.audio.render(&state, &self.acts),
             Kind::Performance => self.performance.render(),
-            Kind::Achievements => self.achievements.render(&state, &self.acts),
-            Kind::Friends => self.friends.render(&state, &self.acts),
+            Kind::Achievements => self.achievements.render(&state, &self.acts, &self.pictures),
+            Kind::Friends => self.friends.render(&state, &self.acts, &self.pictures),
             Kind::Chat => {
                 self.chat_room
                     .render(&self.chat_phase.borrow(), &self.call.borrow(), &self.acts)
@@ -936,7 +1019,12 @@ impl Ui {
                     .launch
                     .as_ref()
                     .is_some_and(|launch| self.needs_keep_focus(&launch.product_id, &launch.id));
-                self.settings.render(counter, pads, keeps_focus);
+                let old = [Kind::Friends, Kind::Achievements]
+                    .into_iter()
+                    .filter(|kind| self.is_left_out(*kind))
+                    .map(Kind::title);
+                self.settings
+                    .render(counter, pads, keeps_focus, &old.collect::<Vec<_>>());
             }
         }
         let pinned = self.store.borrow().saved.pinned.contains(&kind);
@@ -1240,7 +1328,8 @@ impl Ui {
         let kinds = self.visible();
         let current = self.current();
         if layout::is_compact(self.area.get()) {
-            let all = &Kind::ALL;
+            let mut all = Kind::ALL.to_vec();
+            all.retain(|kind| !self.is_left_out(*kind));
             let now = current.or(kinds.first().copied());
             let next = match now.and_then(|now| all.iter().position(|kind| *kind == now)) {
                 Some(at) => (at as isize + by).rem_euclid(all.len() as isize) as usize,
@@ -1538,9 +1627,6 @@ impl Ui {
 
     /// A button of a pad.
     pub fn press(&self, family: Family, press: Press) {
-        if press == Press::Guide {
-            return;
-        }
         if self.hand.replace(Hand::Pad(family)) != Hand::Pad(family) {
             self.render_hints();
         }

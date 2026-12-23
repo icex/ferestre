@@ -13,6 +13,7 @@ use gtk::{accessible, glib};
 use crate::chat::{CallState, ToChat};
 use crate::draw::{icon, Graph, Icon, POINTS};
 use crate::layout::Kind;
+use crate::pictures::Pictures;
 use crate::state::{
     Achievement, AudioStatus, Friend, List, Listing, Request, SocialStatus, State, Stop,
 };
@@ -108,10 +109,17 @@ fn clear(place: &gtk::Box) {
     }
 }
 
-/// A widget with nothing to show, and why.
+/// A widget with nothing to show, and why. It takes the focus if it has no
+/// button, so that a player who was in the widget still is.
 fn message(shape: &'static str, title: &str, text: &str, button: Option<gtk::Button>) -> gtk::Box {
-    let page = column(6);
-    page.add_css_class("body");
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .css_classes(["body", "message"])
+        .focusable(button.is_none())
+        .accessible_role(gtk::AccessibleRole::Group)
+        .build();
+    name(&page, [title, text].join(" ").trim());
     page.set_valign(gtk::Align::Center);
     page.set_vexpand(true);
     let picture = icon(shape, 34);
@@ -184,7 +192,10 @@ impl Session {
         let (time, player) = (label("", "strong"), label("", "strong"));
         for (title, value) in [("PLAYED", &time), ("PLAYER", &player)] {
             let part = column(2);
-            part.append(&label(title, "section"));
+            let title = label(title, "section");
+            // Over a short value GTK gives it a little less than it needs.
+            title.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            part.append(&title);
             part.append(value);
             facts.append(&part);
         }
@@ -554,6 +565,10 @@ pub struct Performance {
     counter_fps: gtk::Label,
     counter_time: gtk::Label,
     page: gtk::Box,
+    /// Without a counter.
+    missing: gtk::Box,
+    /// Before the first frame.
+    waiting: gtk::Box,
     stats: Vec<(gtk::Button, gtk::Label)>,
     number: gtk::Label,
     about: gtk::Label,
@@ -626,12 +641,20 @@ impl Performance {
         counter.append(&counter_fps);
         counter.append(&counter_time);
 
+        let missing = message(
+            "performance",
+            "No frame counter for this game",
+            "It counts DirectX and Vulkan games, and stays out of games with anti-cheat.",
+            None,
+        );
         let performance = Rc::new(Performance {
             root,
             counter,
             counter_fps,
             counter_time,
             page,
+            missing,
+            waiting: loading("Waiting for the first frames…"),
             stats,
             number,
             about,
@@ -672,7 +695,6 @@ impl Performance {
         });
         drop(history);
         self.now.set(counted);
-        self.render();
     }
 
     pub fn render(&self) {
@@ -687,19 +709,14 @@ impl Performance {
         self.counter_fps.set_label(&fps);
         self.counter_time.set_label(&time);
         self.counter_time.set_visible(!time.is_empty());
-        let page = match now {
-            Counted::Missing => message(
-                "performance",
-                "No frame counter for this game",
-                "It counts DirectX and Vulkan games, and stays out of games with anti-cheat.",
-                None,
-            ),
-            Counted::Waiting => loading("Waiting for the first frames…"),
-            Counted::Stopped | Counted::Live(_) => self.page.clone(),
+        let page: &gtk::Widget = match now {
+            Counted::Missing => self.missing.upcast_ref(),
+            Counted::Waiting => self.waiting.upcast_ref(),
+            Counted::Stopped | Counted::Live(_) => self.page.upcast_ref(),
         };
-        if self.root.first_child().as_ref() != Some(page.upcast_ref()) {
+        if self.root.first_child().as_ref() != Some(page) {
             clear(&self.root);
-            self.root.append(&page);
+            self.root.append(page);
         }
         let chosen = self.chosen.get();
         for (index, (button, value)) in self.stats.iter().enumerate() {
@@ -760,6 +777,12 @@ fn trouble(status: &SocialStatus, list: List) -> Option<(&'static str, String, S
             "The account's privacy or family settings may not allow it.".into(),
             true,
         ),
+        SocialStatus::Failed => (
+            "warning",
+            format!("{what} can't be shown now"),
+            "Something went wrong.".into(),
+            true,
+        ),
         SocialStatus::TooOld => (
             "update",
             format!("{what} need a newer Xodus client"),
@@ -805,7 +828,6 @@ impl Page {
         head: impl FnOnce(&gtk::Box),
         rows: impl FnOnce(&gtk::Box),
     ) {
-        let focused = self.focused_row();
         let scrolled = self.scroll().map(|scroll| scroll.vadjustment().value());
         clear(&self.root);
         let again = || action("Try again", acts, Act::Request(Request::Refresh(self.list)));
@@ -856,36 +878,10 @@ impl Page {
             let adjustment = scroll.vadjustment();
             glib::idle_add_local_once(move || adjustment.set_value(value));
         }
-        if let Some(index) = focused {
-            let row = list
-                .observe_children()
-                .item(index)
-                .and_downcast::<gtk::Widget>();
-            if let Some(row) = row {
-                row.grab_focus();
-            }
-        }
     }
 
     fn scroll(&self) -> Option<gtk::ScrolledWindow> {
         self.root.last_child().and_downcast()
-    }
-
-    fn focused_row(&self) -> Option<u32> {
-        let list = self
-            .scroll()?
-            .child()?
-            .first_child()
-            .and_downcast::<gtk::Box>()?;
-        list.observe_children()
-            .iter::<glib::Object>()
-            .position(|child| {
-                child
-                    .ok()
-                    .and_downcast::<gtk::Widget>()
-                    .is_some_and(|child| child.has_focus())
-            })
-            .map(|index| index as u32)
     }
 }
 
@@ -923,7 +919,7 @@ impl Achievements {
         &self.0.root
     }
 
-    pub fn render(&self, state: &State, acts: &Acts) {
+    pub fn render(&self, state: &State, acts: &Acts, pictures: &Pictures) {
         if state
             .launch
             .as_ref()
@@ -973,7 +969,7 @@ impl Achievements {
                     (item.unlocked, item.secret, 100 - percent)
                 });
                 for item in sorted.into_iter().take(MAX_ROWS) {
-                    list.append(&achievement_row(item));
+                    list.append(&achievement_row(item, pictures));
                 }
                 more(list, items.len());
             },
@@ -998,11 +994,11 @@ fn achievement_title(item: &Achievement) -> &str {
     }
 }
 
-fn achievement_row(item: &Achievement) -> gtk::Box {
+fn achievement_row(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     let title = achievement_title(item);
     let state = if item.unlocked { "unlocked" } else { "locked" };
     let line = list_row(&format!("{title}, {state}, {} Gamerscore", item.gamerscore));
-    line.append(&badge(item));
+    line.append(&badge(item, pictures));
     let text = column(2);
     text.set_hexpand(true);
     text.set_valign(gtk::Align::Center);
@@ -1031,7 +1027,12 @@ fn achievement_row(item: &Achievement) -> gtk::Box {
     line
 }
 
-fn badge(item: &Achievement) -> gtk::Box {
+/// Its icon, or a symbol for how far it is.
+fn badge(item: &Achievement, pictures: &Pictures) -> gtk::Overlay {
+    let badge = gtk::Overlay::builder()
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .build();
     let face = gtk::Box::builder()
         .css_classes(["face"])
         .valign(gtk::Align::Center)
@@ -1050,15 +1051,36 @@ fn badge(item: &Achievement) -> gtk::Box {
     face.append(&picture);
     // Only the picture inside it, and not the badge in its row.
     face.set_hexpand(false);
-    face
+    badge.set_child(Some(&face));
+    if let Some(url) = &item.icon {
+        let photo = pictures.of(url);
+        badge.add_overlay(&photo);
+        if item.unlocked {
+            // The icon alone does not say it.
+            let tick = gtk::Box::builder()
+                .css_classes(["tick"])
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::End)
+                .build();
+            tick.append(&icon("check", 12).area);
+            photo
+                .bind_property("visible", &tick, "visible")
+                .sync_create()
+                .build();
+            badge.add_overlay(&tick);
+        } else {
+            photo.add_css_class("locked");
+        }
+    }
+    badge
 }
 
 /// What appears when one unlocks.
-pub fn unlock_notice(item: &Achievement) -> gtk::Box {
+pub fn unlock_notice(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     let line = row(14);
     line.add_css_class("panel");
     line.add_css_class("notice");
-    line.append(&badge(item));
+    line.append(&badge(item, pictures));
     let text = column(1);
     text.append(&label("Achievement unlocked", "quiet"));
     let title = label(
@@ -1086,7 +1108,7 @@ impl Friends {
         &self.0.root
     }
 
-    pub fn render(&self, state: &State, acts: &Acts) {
+    pub fn render(&self, state: &State, acts: &Acts, pictures: &Pictures) {
         let items = &state.friends.items;
         let group = |wanted| -> Vec<_> {
             let theirs = items.iter().filter(|friend| presence(friend) == wanted);
@@ -1123,7 +1145,7 @@ impl Friends {
                     head.set_margin_bottom(4);
                     list.append(&head);
                     for friend in group.iter().take(left) {
-                        list.append(&friend_row(friend));
+                        list.append(&friend_row(friend, pictures));
                     }
                     left = left.saturating_sub(group.len());
                 }
@@ -1150,7 +1172,7 @@ fn presence(friend: &Friend) -> Presence {
     }
 }
 
-fn friend_row(friend: &Friend) -> gtk::Box {
+fn friend_row(friend: &Friend, pictures: &Pictures) -> gtk::Box {
     let playing = friend.playing.first();
     let about = match (friend.state.as_deref(), playing) {
         (None, _) => "Status not shared".to_string(),
@@ -1176,6 +1198,9 @@ fn friend_row(friend: &Friend) -> gtk::Box {
     let initial = label(&letter.to_uppercase().to_string(), "face");
     initial.set_xalign(0.5);
     face.set_child(Some(&initial));
+    if let Some(url) = &friend.picture {
+        face.add_overlay(&pictures.of(url));
+    }
     face.set_valign(gtk::Align::Center);
     let dot = gtk::Box::builder()
         .css_classes(["dot"])
@@ -1326,6 +1351,8 @@ pub struct Settings {
     pub root: gtk::Box,
     counter: gtk::Button,
     controller: gtk::Label,
+    /// Only with an old client.
+    client: gtk::Label,
     /// Only for a game that minimized itself.
     focus: gtk::Box,
 }
@@ -1356,16 +1383,26 @@ impl Settings {
         focus.append(&action("Forget this", acts, Act::ForgetFocus));
         focus.set_visible(false);
         root.append(&focus);
+        let client = wrapped("", "quiet");
+        client.set_visible(false);
+        root.append(&client);
         Settings {
             root,
             counter,
             controller,
+            client,
             focus,
         }
     }
 
-    pub fn render(&self, counter: bool, controller: &str, keeps_focus: bool) {
+    /// `missing`: the widgets this client is too old for.
+    pub fn render(&self, counter: bool, controller: &str, keeps_focus: bool, missing: &[&str]) {
         self.focus.set_visible(keeps_focus);
+        self.client.set_visible(!missing.is_empty());
+        self.client.set_label(&format!(
+            "Not on the bar: {}. This needs a newer Xodus client.",
+            missing.join(" and ")
+        ));
         self.counter.set_label(if counter {
             "Hide the FPS counter while playing"
         } else {
@@ -1400,6 +1437,7 @@ mod tests {
             SocialStatus::Offline,
             SocialStatus::SignInNeeded,
             SocialStatus::Refused,
+            SocialStatus::Failed,
             SocialStatus::TooOld,
             SocialStatus::Throttled { retry_after_s: 90 },
         ] {

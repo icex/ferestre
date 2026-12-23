@@ -35,13 +35,6 @@ pub struct Grabber {
 /// The arrow in the standard cursor font.
 const XC_LEFT_PTR: u32 = 68;
 
-const KEYBOARD_EVENTS: [c_int; 4] = [
-    xinput2::XI_KeyPress,
-    xinput2::XI_KeyRelease,
-    xinput2::XI_FocusIn,
-    xinput2::XI_FocusOut,
-];
-
 struct Target {
     gdk: gdk4_x11::X11Display,
     display: *mut xlib::Display,
@@ -156,14 +149,10 @@ impl Grabber {
         target.gdk.error_trap_pop_ignored();
     }
 
-    /// Grabs what is not grabbed yet. Asking again for a grab already held is
-    /// allowed, so this can be repeated until it returns true. It stays false
-    /// while a screen locker has them.
-    pub fn grab(&self, window: &gtk::Window, keyboard_too: bool) -> bool {
-        let Some(target) = target(window) else {
-            return false;
-        };
-        let pointer = [
+    /// Asking again for a grab already held is allowed, so this can be repeated
+    /// until it returns true. It stays false while a screen locker has it.
+    pub fn grab_pointer(&self, window: &gtk::Window) -> bool {
+        let events = [
             xinput2::XI_ButtonPress,
             xinput2::XI_ButtonRelease,
             xinput2::XI_Motion,
@@ -173,13 +162,18 @@ impl Grabber {
             xinput2::XI_TouchUpdate,
             xinput2::XI_TouchEnd,
         ];
-        (!keyboard_too || self.grab_device(&target, target.keyboard, &KEYBOARD_EVENTS))
-            && self.grab_device(&target, target.pointer, &pointer)
+        target(window).is_some_and(|target| self.grab_device(&target, target.pointer, &events))
     }
 
+    /// See [`Self::grab_pointer`].
     pub fn grab_keyboard(&self, window: &gtk::Window) -> bool {
-        target(window)
-            .is_some_and(|target| self.grab_device(&target, target.keyboard, &KEYBOARD_EVENTS))
+        let events = [
+            xinput2::XI_KeyPress,
+            xinput2::XI_KeyRelease,
+            xinput2::XI_FocusIn,
+            xinput2::XI_FocusOut,
+        ];
+        target(window).is_some_and(|target| self.grab_device(&target, target.keyboard, &events))
     }
 
     /// Lets the pointer into another program's window.

@@ -3,7 +3,10 @@
 //!
 //! `ferestre-overlay` without arguments is the login's one bar. It listens for
 //! the launches `ferestre run` registers (see ferestre_core::bar), and opens
-//! over the one whose window is in front. A second one ends at once.
+//! over the one whose window is in front, when the player asks for it with the
+//! controller, the shortcut or `ferestre bar toggle` (see ferestre_trigger). It
+//! ends ten seconds after the last of them, or of a call. A second one ends at
+//! once.
 //!
 //! `ferestre-overlay --bar-dir DIR [--title NAME] [--input take-focus|keep-focus]
 //! [--capability NAME]... [--layout FILE]` is for tests: one game, whose
@@ -17,7 +20,8 @@
 //!
 //! Commands come in on standard input, one per line: `open`, `close`,
 //! `toggle`, `quit`, and `state JSON`, which is a [`state::Update`]. With
-//! `--bar-dir`, closing standard input quits too. What happened goes out
+//! `--bar-dir`, closing standard input quits too. The login's bar has none, as
+//! `ferestre run` starts it. What happened goes out
 //! on standard output as one JSON object per line. Every `opened` is followed
 //! by one `closed` with its reason, as soon as the panel is gone. `focus` then
 //! says whether the game is in front again. It is left out if the player went to
@@ -35,9 +39,11 @@ mod layer;
 mod layout;
 mod lock;
 mod nav;
+mod news;
 mod pads;
 mod passive;
 mod pause;
+mod pictures;
 mod service;
 mod state;
 mod sway;
@@ -48,9 +54,13 @@ mod x11;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use backend::{Backend, Offer};
+use ferestre_core::bar::start::Idle;
+use ferestre_core::bar::trigger::Source;
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_util::StreamExt;
 use gtk::{gdk, glib};
@@ -106,13 +116,16 @@ fn options(args: impl Iterator<Item = String>) -> Result<Options> {
 pub enum Control {
     Open,
     Close,
-    /// The Xbox button, the shortcut or a command: `source` says which.
     Toggle {
-        source: String,
+        source: Source,
     },
     State(Box<state::Update>),
+    /// From a worker of the login's bar.
+    News(service::News),
     /// A launch was registered, or ended.
     Launches,
+    /// Now and then, in the login's bar.
+    Look,
     Quit,
     Unknown(String),
 }
@@ -124,7 +137,7 @@ impl Control {
             "open" => Control::Open,
             "close" => Control::Close,
             "toggle" => Control::Toggle {
-                source: "command".into(),
+                source: Source::Command,
             },
             "quit" => Control::Quit,
             _ => match line.strip_prefix("state ").map(serde_json::from_str) {
@@ -206,24 +219,45 @@ fn run() -> Result<()> {
     let (send, mut controls) = unbounded();
     let one = options.bar_dir.clone();
     let quit_at_the_end = one.is_some();
-    let (games, sources): (_, Rc<dyn state::Sources>) = match one {
-        Some(dir) => (bar::Games::One(dir), Rc::new(service::Told)),
+    let feed = Arc::new(pads::Feed::default());
+    let (links, workers) = match one {
+        Some(dir) => (
+            bar::Links {
+                games: bar::Games::One(dir),
+                sources: Rc::new(service::Told),
+                pads: pads::Source::Own,
+                settings: None,
+            },
+            None,
+        ),
         None => {
-            let Some((overlay, workers)) = service::start(&send)? else {
+            let Some(workers) = service::start(&send)? else {
                 emit(json!({"event": "already-running"}));
                 return Ok(());
             };
-            (bar::Games::Registered(overlay), Rc::new(workers))
+            let links = bar::Links {
+                games: bar::Games::Registered(workers.overlay.clone()),
+                sources: workers.clone(),
+                pads: pads::Source::Shared(feed.clone()),
+                settings: Some(workers.dirs.config.clone()),
+            };
+            (links, Some(workers))
         }
     };
-    let bar = bar::Bar::new(&options, shell, games, sources)?;
-    if !quit_at_the_end && options.forced.is_none() {
-        let weak = Rc::downgrade(&bar);
-        let _ = bar.restart.set(Box::new(move || {
+    let bar = bar::Bar::new(&options, shell, links)?;
+    if let Some(workers) = &workers {
+        workers.listen(&feed);
+        let (weak, workers) = (Rc::downgrade(&bar), workers.clone());
+        let _ = bar.restart.set(Box::new(move |backend| {
             if let Some(bar) = weak.upgrade() {
-                service::restart(&bar, Some("x11"));
+                service::restart(&bar, &workers, backend);
             }
         }));
+        let send = send.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            let _ = send.unbounded_send(Control::Look);
+            glib::ControlFlow::Continue
+        });
     }
     for signal in [libc::SIGTERM, libc::SIGINT] {
         let send = send.clone();
@@ -234,6 +268,7 @@ fn run() -> Result<()> {
     }
     read_commands(send, quit_at_the_end);
     let quit = main_loop.clone();
+    let mut idle = Idle::default();
     glib::spawn_future_local(async move {
         while let Some(control) = controls.next().await {
             match control {
@@ -244,15 +279,29 @@ fn run() -> Result<()> {
                     bar.toggle();
                 }
                 Control::State(update) => bar.update(*update),
+                Control::News(news) => {
+                    if let Some(update) = workers.as_ref().and_then(|all| all.hear(news)) {
+                        bar.update(update);
+                    }
+                }
                 Control::Launches => {
+                    if let Some(workers) = &workers {
+                        workers.follow();
+                    }
                     bar.launches_changed();
-                    service::restart_when_idle(&bar);
+                    bar.restart_when_idle();
+                }
+                Control::Look => {
+                    if idle.is_over(!bar.is_without_games(), Instant::now()) {
+                        emit(json!({"event": "idle"}));
+                        break;
+                    }
                 }
                 Control::Quit => break,
                 Control::Unknown(reason) => emit(json!({"event": "error", "reason": reason})),
             }
         }
-        bar.shut_down();
+        service::end(&bar, workers.as_ref());
         quit.quit();
     });
     emit(json!({"event": "ready", "backend": backend.name()}));

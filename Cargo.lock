@@ -342,6 +342,7 @@ version = "0.1.37"
 dependencies = [
  "anyhow",
  "ferestre-core",
+ "ferestre-trigger",
  "futures-channel",
  "futures-util",
  "gdk4-x11",

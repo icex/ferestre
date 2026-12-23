@@ -35,8 +35,9 @@ label { color: inherit; }
 .panel button:hover { background: rgba(255, 255, 255, 0.09); }
 .panel button:active { background: rgba(255, 255, 255, 0.05); }
 .panel button:disabled { opacity: 0.45; }
-.panel button:focus, .panel scale:focus > trough > slider, .panel .row:focus {
+.panel button:focus, .panel scale:focus > trough > slider, .panel .row:focus, .panel .message:focus {
          outline: 2px solid #ffffff; outline-offset: 1px; }
+.panel .message:focus { outline-offset: -6px; border-radius: 8px; }
 .home button { min-width: 52px; min-height: 58px; border-radius: 6px; }
 .home button:focus { outline-offset: -4px; }
 .home button.menu { min-width: 62px; }
@@ -99,6 +100,9 @@ label { color: inherit; }
 .panel .row:focus { outline-offset: -2px; background: rgba(255, 255, 255, 0.07); }
 .face { background: #4a4a50; color: #f3f3f4; border-radius: 18px; min-width: 36px; min-height: 36px; font-weight: 700; }
 .face.done { background: @bar_accent; color: #161617; }
+.photo { border-radius: 18px; }
+.photo.locked { filter: grayscale(1) brightness(0.5); }
+.tick { min-width: 12px; min-height: 12px; border-radius: 8px; background: @bar_accent; color: #161617; border: 2px solid #262628; }
 .dot { min-width: 10px; min-height: 10px; border-radius: 7px; background: #8a8a8f; border: 2px solid #262628; }
 .dot.online { background: #6ccb5f; }
 .dot.away { background: #f0b429; }

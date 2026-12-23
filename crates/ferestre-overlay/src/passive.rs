@@ -23,8 +23,9 @@ pub struct Screen {
 }
 
 impl Passive {
-    /// Shows a widget at a place on the output, in GTK's pixels.
-    pub fn show(shell: &Shell, screen: &Screen, child: &gtk::Widget, at: Rect) -> Self {
+    /// A window with a widget, for a place on the output in GTK's pixels. It is
+    /// not on screen yet.
+    pub fn new(shell: &Shell, screen: &Screen, child: &gtk::Widget, at: Rect) -> Self {
         let window = gtk::Window::builder()
             .title("Ferestre bar")
             .decorated(false)
@@ -64,11 +65,10 @@ impl Passive {
                 }
             }
         }
-        window.set_visible(true);
         Passive { window }
     }
 
-    /// Hides it while another window is in front, and brings it back.
+    /// Shows it, or hides it while another window is in front.
     pub fn set_shown(&self, shown: bool) {
         if self.window.is_visible() != shown {
             self.window.set_visible(shown);

@@ -1,102 +1,329 @@
-//! The login's one bar: the launches it is for, and the workers behind its
-//! widgets.
+//! The login's one bar: the launches it is for, what opens it, and the workers
+//! behind its widgets.
+//!
+//! Each game has a social worker from its start to its end, as only that one
+//! can tell a new achievement from an old one. Its sound has a worker only
+//! while somebody looks at it. What they say comes to the main loop as
+//! [`Control::News`] and is kept for its game ([`Workers::hear`]). The bar gets
+//! that of the game it is about, and the unlocks of every game.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use ferestre_core::bar::audio::{self, Audio, AudioCommand};
 use ferestre_core::bar::overlay::{Overlay, StopError, STOP_ANSWER};
+use ferestre_core::bar::social::{self, picture_dir, Social, SocialCommand};
+use ferestre_core::bar::trigger::{Button, Shortcut};
 use ferestre_core::bar::Launch;
+use ferestre_core::paths::Paths;
+use ferestre_core::settings;
+use ferestre_trigger::{Dirs, Triggers};
 use futures_channel::mpsc::UnboundedSender;
 use serde_json::json;
 
 use crate::bar::Bar;
+use crate::pads::Feed;
 use crate::state::{
-    AudioState, AudioStatus, FriendsState, Listing, Request, SocialStatus, Sources, Stop, Update,
+    AudioState, AudioStatus, List, Listing, Picture, Request, SocialStatus, Sources, Stop, Update,
 };
 use crate::{emit, Control};
 
 /// Set while the bar runs on X11 for the sake of one game.
 const FOR_FOCUS_VAR: &str = "FERESTRE_OVERLAY_FOR_FOCUS";
+/// How long the end of this process waits for the clients of its games. They
+/// end by themselves once it is gone.
+const END_WITHIN: Duration = Duration::from_millis(1500);
 
 /// In a test the test is the workers: it is told what they would be.
 pub struct Told;
 
 impl Sources for Told {
-    fn launch(&self, _: &Launch) {}
+    fn launch(&self, _: &Launch) -> Update {
+        Update::default()
+    }
 
     fn request(&self, request: Request) {
         emit(json!({"event": "request", "request": request}));
     }
 }
 
-/// The workers of the login's bar.
-///
-/// The audio and social ones (ferestre_core::bar::audio and ::social) are
-/// written beside this and join here: [`Sources::launch`] starts them for a
-/// game, [`Sources::request`] passes on what the player does, and their
-/// snapshots go to the bar as [`Control::State`]. Until then the widgets say
-/// that there is nothing behind them.
-pub struct Workers {
-    overlay: Arc<Overlay>,
-    send: UnboundedSender<Control>,
-    launch: RefCell<Option<String>>,
+/// What a worker said, from its own thread.
+pub struct News {
+    launch: String,
+    what: What,
 }
 
-pub fn start(send: &UnboundedSender<Control>) -> Result<Option<(Arc<Overlay>, Workers)>> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("no runtime directory")?;
+enum What {
+    Social(social::Update),
+    /// With the number of the worker, see [`Game::audio_number`].
+    Audio(u32, audio::AudioState),
+}
+
+/// One launch with its workers, and the last that they said.
+struct Game {
+    launch: Launch,
+    social: Option<Social>,
+    audio: Option<Audio>,
+    /// Counts the audio workers. One that was told to go may still say
+    /// something.
+    audio_number: u32,
+    known: Update,
+}
+
+/// The workers of the login's bar.
+pub struct Workers {
+    pub overlay: Arc<Overlay>,
+    pub dirs: Dirs,
+    send: UnboundedSender<Control>,
+    client: PathBuf,
+    pictures: PathBuf,
+    games: RefCell<BTreeMap<String, Game>>,
+    /// The game the bar is about.
+    current: RefCell<Option<String>>,
+    /// What somebody looks at.
+    watched: RefCell<BTreeSet<List>>,
+    /// The social workers of games that are over. The client reads once more.
+    ending: RefCell<Vec<JoinHandle<()>>>,
+    triggers: RefCell<Option<Triggers>>,
+}
+
+/// Registers this process as the login's bar. Nothing if there is one.
+pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
+    let paths = Paths::from_env()?;
+    let runtime = paths
+        .var("XDG_RUNTIME_DIR")
+        .context("no runtime directory")?;
+    let dirs = Dirs {
+        runtime: runtime.into(),
+        config: paths.config_dir().into(),
+        state: paths.state_dir().into(),
+    };
     let changed = send.clone();
-    let overlay = Overlay::start(&PathBuf::from(runtime), move || {
+    let overlay = Overlay::start(&dirs.runtime, move || {
         let _ = changed.unbounded_send(Control::Launches);
     })?;
     Ok(overlay.map(|overlay| {
-        let overlay = Arc::new(overlay);
-        let workers = Workers {
-            overlay: overlay.clone(),
+        Rc::new(Workers {
+            overlay: Arc::new(overlay),
+            dirs,
             send: send.clone(),
-            launch: RefCell::default(),
-        };
-        (overlay, workers)
+            // A client that is not there says so itself.
+            client: paths.xodus_cli().unwrap_or_else(|| "xodus-cli".into()),
+            pictures: picture_dir(paths.cache_dir()),
+            games: RefCell::default(),
+            current: RefCell::default(),
+            watched: RefCell::default(),
+            ending: RefCell::default(),
+            triggers: RefCell::default(),
+        })
     }))
 }
 
-fn tell(send: &UnboundedSender<Control>, update: Update) {
-    let _ = send.unbounded_send(Control::State(Box::new(update)));
-}
-
-impl Sources for Workers {
-    fn launch(&self, launch: &Launch) {
-        self.launch.replace(Some(launch.id.clone()));
-        tell(
-            &self.send,
-            Update {
-                audio: Some(AudioState {
-                    status: AudioStatus::Unavailable(
-                        "This build of the bar has no volume control yet.".into(),
-                    ),
-                    volume: 1.0,
-                    muted: false,
-                }),
-                friends: Some(FriendsState {
-                    status: SocialStatus::TooOld,
-                    ..Listing::default()
-                }),
-                achievements: Some(Listing {
-                    status: SocialStatus::TooOld,
-                    ..Listing::default()
-                }),
-                ..Update::default()
+impl Workers {
+    /// Listens for what opens the bar, once there is one to open. The thread
+    /// that waits for the controller's button reads the pads for the bar too.
+    pub fn listen(&self, feed: &Arc<Feed>) {
+        let (send, writer) = (self.send.clone(), feed.writer());
+        let triggers = ferestre_trigger::start(
+            &self.dirs,
+            move |toggle| {
+                let source = toggle.source;
+                let _ = send.unbounded_send(Control::Toggle { source });
             },
+            move |pads| writer.add(pads),
         );
+        triggers.set_game_running(!self.games.borrow().is_empty());
+        self.triggers.replace(Some(triggers));
     }
 
-    fn request(&self, request: Request) {
-        if request != Request::Stop {
+    /// Gives every new game its worker, and ends those of the games that have
+    /// gone.
+    pub fn follow(&self) {
+        let launches = self.overlay.launches();
+        let is_there = |id: &String| launches.iter().any(|launch| launch.id == *id);
+        let (mut games, gone): (BTreeMap<_, _>, BTreeMap<_, _>) = self
+            .games
+            .take()
+            .into_iter()
+            .partition(|(id, _)| is_there(id));
+        self.ending.borrow_mut().retain(|end| !end.is_finished());
+        for game in gone.into_values() {
+            self.let_go(game);
+        }
+        for launch in &launches {
+            if !games.contains_key(&launch.id) {
+                games.insert(launch.id.clone(), self.begin(launch));
+            }
+        }
+        if let Some(triggers) = &*self.triggers.borrow() {
+            triggers.set_game_running(!games.is_empty());
+        }
+        self.current.borrow_mut().take_if(|id| !is_there(id));
+        self.games.replace(games);
+    }
+
+    fn begin(&self, launch: &Launch) -> Game {
+        let config = social::Config {
+            client: self.client.clone(),
+            player: launch.player.clone(),
+            title_id: launch.title_id.clone(),
+            pictures: self.pictures.clone(),
+            language: None,
+        };
+        let (id, send) = (launch.id.clone(), self.send.clone());
+        let social = Social::start(config, move |update| {
+            let _ = send.unbounded_send(Control::News(News {
+                launch: id.clone(),
+                what: What::Social(update),
+            }));
+        });
+        let mut known = Update::default();
+        if let Err(error) = &social {
+            let message = Some(format!("Its helper did not start: {error}."));
+            known.friends = Some(Listing {
+                status: SocialStatus::Failed,
+                message: message.clone(),
+                ..Listing::default()
+            });
+            known.achievements = Some(Listing {
+                status: SocialStatus::Failed,
+                message,
+                ..Listing::default()
+            });
+        }
+        Game {
+            launch: launch.clone(),
+            social: social.ok(),
+            audio: None,
+            audio_number: 0,
+            known,
+        }
+    }
+
+    /// The client's last read can take seconds.
+    fn let_go(&self, game: Game) {
+        if let Some(social) = game.social {
+            let end = std::thread::spawn(move || social.finish());
+            self.ending.borrow_mut().push(end);
+        }
+    }
+
+    /// Takes in what a worker said. The part of it that is for the bar now.
+    pub fn hear(&self, news: News) -> Option<Update> {
+        let News { launch, what } = news;
+        let mut games = self.games.borrow_mut();
+        let game = games.get_mut(&launch);
+        let mut update = Update::default();
+        match what {
+            // No game's in particular.
+            What::Social(social::Update::Picture { url, path }) => {
+                update.picture = Some(Picture { url, path });
+                return Some(update);
+            }
+            What::Social(social::Update::Unlocked(new)) => {
+                update.unlocked = Some(new.achievement.into());
+                update.unlocked_in = Some(launch);
+                return game.map(|_| update);
+            }
+            What::Social(social::Update::Finished) => return None,
+            What::Social(social::Update::Player(name)) => {
+                let known = &mut game?.known;
+                known.player_name = Some(name);
+                update.player_name.clone_from(&known.player_name);
+            }
+            What::Social(social::Update::Friends(state)) => {
+                let known = &mut game?.known;
+                known.friends = Some(state.into());
+                update.friends.clone_from(&known.friends);
+            }
+            What::Social(social::Update::Achievements(state)) => {
+                let known = &mut game?.known;
+                known.achievements = Some(state.into());
+                update.achievements.clone_from(&known.achievements);
+            }
+            What::Audio(number, state) => {
+                let game = game.filter(|game| game.audio_number == number)?;
+                game.known.audio = Some(state.into());
+                update.audio.clone_from(&game.known.audio);
+            }
+        }
+        (*self.current.borrow() == Some(launch)).then_some(update)
+    }
+
+    /// Whether somebody looks at one of a game's lists.
+    fn watch(&self, game: &mut Game, list: List, on: bool) {
+        let command = match list {
+            List::Audio => return self.watch_audio(game, on),
+            List::Friends => SocialCommand::ShowFriends(on),
+            List::Achievements => SocialCommand::ShowAchievements(on),
+        };
+        if let Some(social) = &game.social {
+            social.send(command);
+        }
+    }
+
+    fn watch_audio(&self, game: &mut Game, on: bool) {
+        // The one there was ends here, and what it still says does not count.
+        game.audio = None;
+        game.audio_number += 1;
+        if !on {
             return;
         }
-        let Some(id) = self.launch.borrow().clone() else {
+        let Some(folder) = self.overlay.folder(&game.launch.id) else {
+            return;
+        };
+        let (id, number) = (game.launch.id.clone(), game.audio_number);
+        let send = self.send.clone();
+        let started = Audio::start(&game.launch, &folder, move |state| {
+            let _ = send.unbounded_send(Control::News(News {
+                launch: id.clone(),
+                what: What::Audio(number, state),
+            }));
+        });
+        match started {
+            Ok(audio) => game.audio = Some(audio),
+            Err(error) => {
+                let state = AudioState {
+                    status: AudioStatus::Unavailable(format!("Its helper did not start: {error}.")),
+                    volume: 1.0,
+                    muted: false,
+                };
+                game.known.audio = Some(state.clone());
+                self.tell(Update {
+                    audio: Some(state),
+                    ..Update::default()
+                });
+            }
+        }
+    }
+
+    fn tell(&self, update: Update) {
+        tell(&self.send, update);
+    }
+
+    fn picture(&self, url: String, px: u32) {
+        let games = self.games.borrow();
+        // They come from their host without an account, so any game's will do.
+        let current = self.current.borrow();
+        let own = current.as_ref().and_then(|id| games.get(id));
+        let all = own.into_iter().chain(games.values());
+        match all.filter_map(|game| game.social.as_ref()).next() {
+            Some(social) => social.send(SocialCommand::Picture { url, px }),
+            None => self.tell(Update {
+                picture: Some(Picture { url, path: None }),
+                ..Update::default()
+            }),
+        }
+    }
+
+    fn stop(&self) {
+        let Some(id) = self.current.borrow().clone() else {
             return;
         };
         let (overlay, send) = (self.overlay.clone(), self.send.clone());
@@ -117,29 +344,136 @@ impl Sources for Workers {
             );
         });
     }
+
+    /// For the end of the process.
+    fn end(&self) {
+        self.current.take();
+        for game in self.games.take().into_values() {
+            self.let_go(game);
+        }
+        let ending = self.ending.take();
+        let deadline = Instant::now() + END_WITHIN;
+        while !ending.iter().all(JoinHandle::is_finished) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn tell(send: &UnboundedSender<Control>, update: Update) {
+    let _ = send.unbounded_send(Control::State(Box::new(update)));
+}
+
+impl Sources for Workers {
+    fn launch(&self, launch: &Launch) -> Update {
+        // It may have registered a moment ago.
+        self.follow();
+        let before = self.current.replace(Some(launch.id.clone()));
+        let mut games = self.games.borrow_mut();
+        if before.as_ref() != Some(&launch.id) {
+            for (id, on) in [(before.as_ref(), false), (Some(&launch.id), true)] {
+                if let Some(game) = id.and_then(|id| games.get_mut(id)) {
+                    for list in &*self.watched.borrow() {
+                        self.watch(game, *list, on);
+                    }
+                }
+            }
+        }
+        games
+            .get(&launch.id)
+            .map(|game| game.known.clone())
+            .unwrap_or_default()
+    }
+
+    fn request(&self, request: Request) {
+        let mut games = self.games.borrow_mut();
+        let id = self.current.borrow().clone();
+        let game = id.and_then(|id| games.get_mut(&id));
+        match request {
+            Request::Watch(list, on) => {
+                let mut watched = self.watched.borrow_mut();
+                let changed = if on {
+                    watched.insert(list)
+                } else {
+                    watched.remove(&list)
+                };
+                if let Some(game) = game.filter(|_| changed) {
+                    self.watch(game, list, on);
+                }
+            }
+            Request::Refresh(List::Audio) => {
+                if let Some(game) = game {
+                    self.watch_audio(game, true);
+                }
+            }
+            Request::Refresh(list) => {
+                let command = if list == List::Friends {
+                    SocialCommand::RefreshFriends
+                } else {
+                    SocialCommand::RefreshAchievements
+                };
+                if let Some(social) = game.and_then(|game| game.social.as_ref()) {
+                    social.send(command);
+                }
+            }
+            Request::SetVolume(volume) => {
+                if let Some(audio) = game.and_then(|game| game.audio.as_ref()) {
+                    audio.send(AudioCommand::SetVolume(volume));
+                }
+            }
+            Request::SetMuted(on) => {
+                if let Some(audio) = game.and_then(|game| game.audio.as_ref()) {
+                    audio.send(AudioCommand::SetMuted(on));
+                }
+            }
+            Request::Picture { url, px } => {
+                drop(games);
+                self.picture(url, px);
+            }
+            Request::Stop => self.stop(),
+        }
+    }
 }
 
 /// Where the widgets' places are kept.
 pub fn layout_file() -> Option<PathBuf> {
-    let absolute = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    absolute("XDG_STATE_HOME")
-        .or_else(|| Some(absolute("HOME")?.join(".local/state")))
-        .map(|state| state.join("ferestre/bar.json"))
+    let paths = Paths::from_env().ok()?;
+    Some(paths.state_dir().join("bar.json"))
+}
+
+/// What else closes the open bar, from Ferestre's settings: two of its own
+/// buttons together, and on X11 the shortcut, which nobody else hears while the
+/// bar has the keyboard.
+pub fn closers(config: &Path) -> (u16, Option<Shortcut>) {
+    let button = settings::in_game_bar_button(config).unwrap_or_default();
+    let pair = Some(button)
+        .filter(|button| *button == Button::ViewMenu)
+        .and_then(Button::mask);
+    let keys = ferestre_trigger::chooses_keys()
+        .then(|| settings::in_game_bar_shortcut(config).ok())
+        .flatten();
+    (pair.unwrap_or(0), keys)
+}
+
+/// Lets go of everything, for the end of this process or a new start.
+pub fn end(bar: &Rc<Bar>, workers: Option<&Rc<Workers>>) {
+    if let Some(workers) = workers {
+        workers.triggers.take();
+    }
+    bar.shut_down();
+    if let Some(workers) = workers {
+        workers.end();
+    }
 }
 
 /// Starts this program again with another display method. The launches find
 /// the new one by themselves, as after a crash.
-pub fn restart(bar: &Rc<Bar>, backend: Option<&str>) {
+pub fn restart(bar: &Rc<Bar>, workers: &Rc<Workers>, backend: Option<&str>) {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     emit(json!({"event": "restarting", "backend": backend.unwrap_or("auto")}));
-    bar.shut_down();
+    end(bar, Some(workers));
     let mut command = std::process::Command::new(exe);
     match backend {
         Some(backend) => command.args(["--backend", backend]).env(FOR_FOCUS_VAR, "1"),
@@ -150,16 +484,28 @@ pub fn restart(bar: &Rc<Bar>, backend: Option<&str>) {
     std::process::exit(1);
 }
 
-/// The same as soon as the player said that a game does not need it after all.
-pub fn restart_if_unneeded(bar: &Rc<Bar>) {
-    if std::env::var_os(FOR_FOCUS_VAR).is_some() && !bar.has_use_for_x11() {
-        restart(bar, None);
-    }
+/// Whether this process was started again on X11 for a game.
+pub fn is_for_focus() -> bool {
+    std::env::var_os(FOR_FOCUS_VAR).is_some()
 }
 
-/// Back to the usual display method once no game needs the other one.
-pub fn restart_when_idle(bar: &Rc<Bar>) {
-    if std::env::var_os(FOR_FOCUS_VAR).is_some() && bar.is_without_games() {
-        restart(bar, None);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_and_menu_together_are_the_only_pair_of_the_bars_own() {
+        let dir = std::env::temp_dir().join(format!("overlay-closers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for button in Button::ALL {
+            settings::set_in_game_bar_button(&dir, button).unwrap();
+            let pair = if button == Button::ViewMenu {
+                button.mask().unwrap()
+            } else {
+                0
+            };
+            assert_eq!(closers(&dir).0, pair, "{button:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

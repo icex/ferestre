@@ -337,7 +337,9 @@ impl Lookup {
         Ok(false)
     }
 
-    fn keyboard_is_taken(&self) -> Result<bool> {
+    /// Whether somebody has the keyboard. The bar's own grab counts too, as it
+    /// is made on another connection.
+    pub fn keyboard_is_taken(&self) -> Result<bool> {
         let (now, mode) = (x11rb::CURRENT_TIME, GrabMode::ASYNC);
         let grab = self.conn.grab_keyboard(true, self.root, now, mode, mode)?;
         let status = grab.reply()?.status;
@@ -348,19 +350,57 @@ impl Lookup {
         Ok(status == GrabStatus::ALREADY_GRABBED)
     }
 
+    /// Keeps the next key from this window, until [`Self::release_keys`]. Other
+    /// than a grab of the keyboard, it is in no screen locker's way.
+    pub fn hold_keys(&self, window: Window) -> Result<()> {
+        let (any, mode) = (ModMask::ANY, GrabMode::ASYNC);
+        self.conn
+            .grab_key(false, window, any, Grab::ANY, mode, mode)?
+            .check()?;
+        Ok(())
+    }
+
+    /// Also lets go of the keyboard, which a key that was held has taken.
+    pub fn release_keys(&self, window: Window) -> Result<()> {
+        self.conn
+            .ungrab_key(Grab::ANY, window, ModMask::ANY)?
+            .ignore_error();
+        self.conn.ungrab_keyboard(x11rb::CURRENT_TIME)?.check()?;
+        while self.conn.poll_for_event()?.is_some() {}
+        Ok(())
+    }
+
     /// Puts one of our windows just over the game's, and so never over a screen
-    /// locker, which is over both.
-    pub fn stack_over(&self, window: Window, game: Window) -> Result<()> {
+    /// locker, which is over both. Done once the server knows.
+    pub fn put_over(&self, window: Window, game: Window) -> Result<()> {
+        let over = ConfigureWindowAux::new()
+            .sibling(self.frame_of(game)?)
+            .stack_mode(StackMode::ABOVE);
+        self.conn.configure_window(window, &over)?.check()?;
+        Ok(())
+    }
+
+    /// The same, if the game has come over it.
+    pub fn keep_over(&self, window: Window, game: Window) -> Result<()> {
         let top = self.frame_of(game)?;
         let order = self.conn.query_tree(self.root)?.reply()?.children;
         let at = |window| order.iter().position(|other| *other == window);
         if at(window) < at(top) {
-            let over = ConfigureWindowAux::new()
-                .sibling(top)
-                .stack_mode(StackMode::ABOVE);
-            self.conn.configure_window(window, &over)?.ignore_error();
-            self.conn.flush()?;
+            self.put_over(window, game)?;
         }
+        Ok(())
+    }
+
+    /// Puts one of our windows over everything, and another just under it.
+    /// Nothing moves if they are there already.
+    pub fn raise_both(&self, window: Window, under: Window) -> Result<()> {
+        let first = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        let second = ConfigureWindowAux::new()
+            .sibling(window)
+            .stack_mode(StackMode::BELOW);
+        self.conn.configure_window(window, &first)?.ignore_error();
+        self.conn.configure_window(under, &second)?.ignore_error();
+        self.conn.flush()?;
         Ok(())
     }
 

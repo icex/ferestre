@@ -5,6 +5,8 @@
 //! in the login's bar; in a test it is the test (`state {...}` on standard
 //! input, `request` events on standard output).
 
+use std::path::PathBuf;
+
 use ferestre_core::bar::{Launch, StopResult};
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +40,9 @@ pub enum SocialStatus {
     Offline,
     SignInNeeded,
     Refused,
-    /// The Xodus client is from before this list.
+    /// Something else is wrong. The message says what.
+    Failed,
+    /// The Xodus client is from before this list, which is left out then.
     TooOld,
     Throttled {
         retry_after_s: u64,
@@ -50,6 +54,8 @@ pub enum SocialStatus {
 #[serde(default)]
 pub struct Friend {
     pub gamertag: String,
+    /// The address of their picture.
+    pub picture: Option<String>,
     pub favorite: bool,
     /// Left out when the service says nothing, which is not `Offline`.
     pub state: Option<String>,
@@ -71,6 +77,8 @@ pub struct Achievement {
     pub id: String,
     pub name: Option<String>,
     pub description: Option<String>,
+    /// The address of its icon.
+    pub icon: Option<String>,
     pub gamerscore: u64,
     pub secret: bool,
     pub unlocked: bool,
@@ -138,6 +146,15 @@ impl From<StopResult> for Stop {
     }
 }
 
+/// What came of [`Request::Picture`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Picture {
+    pub url: String,
+    /// The file. Without one there is no picture.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+}
+
 /// One change to what is shown. Only what is there changes.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -149,6 +166,11 @@ pub struct Update {
     pub friends: Option<FriendsState>,
     pub achievements: Option<AchievementsState>,
     pub unlocked: Option<Achievement>,
+    /// The launch it was unlocked in. Without one it is that of the game in
+    /// front.
+    #[serde(skip)]
+    pub unlocked_in: Option<String>,
+    pub picture: Option<Picture>,
     pub stop: Option<Stop>,
     /// Percent, and whether it is charging. For tests; otherwise it is read
     /// from the system.
@@ -157,7 +179,7 @@ pub struct Update {
     pub played_s: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum List {
     Audio,
@@ -176,13 +198,19 @@ pub enum Request {
     Watch(List, bool),
     /// The player asked to try again.
     Refresh(List),
+    /// A friend's picture or an achievement's icon, to be drawn this many
+    /// pixels wide.
+    Picture {
+        url: String,
+        px: u32,
+    },
     Stop,
 }
 
 /// The audio and social workers, and the launch.
 pub trait Sources {
-    /// The game the bar opened over.
-    fn launch(&self, launch: &Launch);
+    /// The game the bar opened over. What is known about it already.
+    fn launch(&self, launch: &Launch) -> Update;
     fn request(&self, request: Request);
 }
 
@@ -217,6 +245,7 @@ mod tests {
         .unwrap();
         let friends = update.friends.unwrap();
         assert_eq!(friends.items[0].playing[0].name.as_deref(), Some("Hades"));
+        assert_eq!(friends.items[0].picture.as_deref(), Some("https://x"));
         assert_eq!(friends.items[1].state, None);
         let achievements = update.achievements.unwrap();
         assert_eq!(

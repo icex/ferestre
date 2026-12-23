@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 ferestre-core = { path = "../ferestre-core" }
+ferestre-trigger = { path = "../ferestre-trigger" }
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
