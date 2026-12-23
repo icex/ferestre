@@ -628,7 +628,7 @@ impl Performance {
             top,
             chosen: Cell::new(0),
             history: RefCell::default(),
-            now: Cell::new(Counted::Missing),
+            now: Cell::new(Counted::Waiting),
         });
         for (index, (button, _)) in performance.stats.iter().enumerate() {
             let weak = Rc::downgrade(&performance);
@@ -645,7 +645,8 @@ impl Performance {
     /// For another game.
     pub fn forget(&self) {
         self.history.borrow_mut().clear();
-        self.now.set(Counted::Missing);
+        // Not Missing: nobody has looked yet.
+        self.now.set(Counted::Waiting);
     }
 
     /// Half a second has passed.

@@ -321,14 +321,14 @@ def shots(rig):
         if not compact:
             return rig.shot(name)
         for widget in widgets:
+            # The first one is there before a layout is saved, so that the
+            # click closes it and it takes another.
+            for _ in range(2):
+                if widget not in rig.visible():
+                    rig.tab(widget)
+                    time.sleep(.4)
             if widget not in rig.visible():
-                rig.tab(widget)
-                # Read too early, the layout is the one before the click.
-                limit = time.monotonic() + 3
-                while widget not in rig.visible():
-                    if time.monotonic() > limit:
-                        raise RuntimeError(f'{widget} did not come up')
-                    time.sleep(.05)
+                raise RuntimeError(f'{widget} did not come up')
             rig.session.move(*rig.away)
             rig.shot(f'{name}-{widget.lower()}')
 
@@ -347,7 +347,13 @@ def shots(rig):
     if rig.args.few:
         few(rig, compact)
         return
+    aside = rig.frames.path.with_name('frames-aside')
     for name, status in TROUBLE.items():
+        # Once without a frame counter, as in a game with anti-cheat.
+        if name == 'empty':
+            rig.frames.path.rename(aside)
+        elif aside.exists():
+            aside.rename(rig.frames.path)
         # Without the launch the earlier data stays, so start from nothing.
         rig.launch(id=f'{len(name):016}')
         update = {'played-s': 4980, 'player-name': 'Cobalt Heron', 'friends': listing(status), 'achievements': listing(status), 'battery': [9, False]}

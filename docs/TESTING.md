@@ -183,10 +183,11 @@ and uses the chat's window, on-screen keyboard and call buttons with
 names from the screen reader's interface, and looks at what the picture under
 the bar received. It also runs the login's own bar, without arguments, with two
 made-up launches, and a game that minimizes itself without the focus
-(`SESSION=kwin` runs the checks on KWin, where that takes a restart of the bar).
+(`SESSION=kwin` runs the checks on KWin, where that takes a restart of the bar,
+and `SESSION=gnome` on GNOME Shell).
 `idle` measures processor time and wake-ups of the closed bar for half a
-minute, with nothing pinned and with the counter. `shots` cannot fail; look at
-the pictures in `/var/tmp/ferestre-overlay-test/out/shots`.
+minute, with nothing pinned and with the counter. `shots` judges nothing; look
+at the pictures in `/var/tmp/ferestre-overlay-test/out/shots`.
 
 ### README screenshots
 
