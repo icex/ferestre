@@ -46,10 +46,11 @@ bindsym Mod4+Shift+g exec /home/me/Ferestre.AppImage bar toggle
   Player that the game was started with.
 - **Chat**: Discord or Xbox chat, in a window of its own ([CHAT.md](CHAT.md)).
 
-The two lists are read when you look at them, not before. If one cannot be
-read, the widget says why. Both need an Xodus client that knows them. With an
-older one the bar leaves them out and its Settings says so; after an update of
-the client they are there from the next game on.
+The two lists are read while you look at them. For the notices your unlocks
+are also checked from the start of an Xbox game to its end. If a list cannot
+be read, the widget says why. Both need an Xodus client that knows them. With
+an older one the bar leaves them out and its Settings says so; after an update
+of the client they are there from the next game on.
 
 Friends' pictures and achievement icons come from Xbox's picture servers,
 without your account, and are kept in `~/.cache/ferestre/bar-pictures`.
