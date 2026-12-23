@@ -1,0 +1,11 @@
+# Arch's WebKitGTK has WebRTC, so calls are tested here.
+FROM archlinux:latest
+RUN pacman -Syu --noconfirm --needed webkit2gtk-4.1 gtk-layer-shell gst-plugins-base libnice \
+        gst-plugins-good gst-plugins-bad gst-plugin-pipewire gst-libav \
+        pipewire pipewire-pulse pipewire-audio wireplumber libpulse \
+        xorg-server-xvfb xorg-xauth xorg-xwininfo dbus python python-gobject python-numpy \
+        python-xlib rust base-devel openssl bubblewrap xdg-dbus-proxy \
+        ttf-dejavu openbox imagemagick glib-networking mesa procps-ng \
+    && pacman -Scc --noconfirm
+# The D-Bus daemon looks its user up.
+RUN useradd --uid 1000 --create-home tester

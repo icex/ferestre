@@ -1,0 +1,974 @@
+#!/usr/bin/env python3
+"""Ferestre's chat process against local copies of its sites.
+
+    chat_session.py rules  --chat BIN --certificates DIR --out DIR
+    chat_session.py call   --chat BIN --certificates DIR --out DIR
+
+`rules` checks what may open, the permissions, the storage and the protocol.
+`call` makes a call with a fake microphone in a private PipeWire and measures
+what arrives at its other end. Meant for the containers of
+tests/run-chat-tests.sh, which have no network: /etc/hosts sends the sites'
+names to tests/chat/sites.py. Never run it on a desktop in use.
+
+Prints one line per check, and exits with 1 if any failed.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'chat'))
+from sites import Sites
+
+ANNA, BEN = '0123456789abcdef' * 2, 'fedcba9876543210' * 2
+WIDTH, HEIGHT = 440, 600
+
+
+def until(what, check, timeout=8.0):
+    end = time.monotonic() + timeout
+    while True:
+        found = check()
+        if found:
+            return found
+        if time.monotonic() > end:
+            raise TimeoutError(f'timed out waiting for {what}')
+        time.sleep(.03)
+
+
+class Chat:
+    """The process, spoken to as the bar does."""
+
+    def __init__(self, binary, env, log, player=ANNA, display='x11', hello=True, **place):
+        self.child = subprocess.Popen([str(binary)], env=env, stdin=subprocess.PIPE, stderr=log,
+                                      stdout=subprocess.PIPE, text=True, start_new_session=True)
+        self.events, self.seen = queue.Queue(), []
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+        self.at = None
+        if hello:
+            self.send('hello', version=1, player=player, display=display, **place)
+            self.ready = self.wait('ready', 20)
+
+    def read(self):
+        for line in self.child.stdout:
+            self.events.put(json.loads(line))
+
+    def send(self, command, **more):
+        if command == 'show':
+            self.at = None  # Hiding puts the pointer back in the middle.
+        self.child.stdin.write(json.dumps({'cmd': command, **more}) + '\n')
+        self.child.stdin.flush()
+
+    def wait(self, kind, timeout=8.0, **fields):
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                event = self.events.get(timeout=max(end - time.monotonic(), .001))
+            except queue.Empty:
+                raise TimeoutError(f'the chat did not say {kind} {fields}; it said {self.seen[-4:]}')
+            self.seen.append(event)
+            if event['event'] == kind and all(event.get(k) == v for k, v in fields.items()):
+                return event
+
+    def drain(self):
+        while not self.events.empty():
+            self.seen.append(self.events.get())
+        return self.seen
+
+    def open(self, site):
+        self.send('place', x=100, y=40, width=WIDTH, height=HEIGHT)
+        self.send('show')
+        self.send('focus')
+        self.wait('focused')
+        for _ in range(['xbox', 'discord'].index(site) + 1):
+            self.send('nav', key='rb')
+
+    def point(self, x, y):
+        """In the window. The pointer starts in the middle."""
+        now = self.at or (WIDTH / 2, HEIGHT / 2)
+        self.send('pointer', dx=x - now[0], dy=y - now[1])
+        self.at = (x, y)
+
+    def click(self, x=WIDTH / 2, y=HEIGHT / 2):
+        self.point(x, y)
+        time.sleep(.1)
+        self.send('click')
+
+    def quit(self):
+        self.send('quit')
+        return self.child.wait(10)
+
+
+# A desktop's notification service, which writes down what it is told.
+NOTIFIER = '''
+import json, sys
+from gi.repository import Gio, GLib
+log = open(sys.argv[1], 'a', buffering=1)
+KIND = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.freedesktop.Notifications">
+<method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
+<arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
+<arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+<method name="TestPress"><arg type="u" direction="in"/><arg type="s" direction="in"/></method>
+<method name="TestDismiss"><arg type="u" direction="in"/></method>
+<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+</interface></node>""").interfaces[0]
+last = 0
+def called(bus, sender, path, interface, method, values, call):
+    global last
+    values = values.unpack()
+    if method == 'GetCapabilities':
+        return call.return_value(GLib.Variant('(as)', (sys.argv[2:],)))
+    if method == 'Notify':
+        last = values[1] or last + 1
+        log.write(json.dumps(['up', last, values[3], values[5], values[6], values[7]]) + '\\n')
+        return call.return_value(GLib.Variant('(u)', (last,)))
+    if method == 'TestPress':
+        bus.emit_signal(None, path, interface, 'ActionInvoked', GLib.Variant('(us)', values))
+    else:
+        log.write(json.dumps(['down', values[0]]) + '\\n')
+        if method == 'TestDismiss':
+            bus.emit_signal(None, path, interface, 'NotificationClosed', GLib.Variant('(uu)', (values[0], 2)))
+    call.return_value(None)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.register_object('/org/freedesktop/Notifications', KIND, called)
+Gio.bus_own_name_on_connection(bus, 'org.freedesktop.Notifications', 0, None, None)
+GLib.MainLoop().run()
+'''
+
+
+class Notifier:
+    def __init__(self, world, *capabilities):
+        self.world, self.log = world, world.runtime / 'notices'
+        self.log.write_text('')
+        self.child = world.spawn([sys.executable, '-c', NOTIFIER, str(self.log), *capabilities])
+        until('the notification service', lambda: world.dbus(
+            '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner',
+            'string:org.freedesktop.Notifications').count('true'))
+
+    def rows(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def up(self):
+        """What is on screen now."""
+        found = None
+        for row in self.rows():
+            found = row if row[0] == 'up' else None if found and row[1] == found[1] else found
+        return found
+
+    def press(self, action):
+        self.world.dbus('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'TestPress',
+                        f'uint32:{self.up()[1]}', f'string:{action}')
+
+    def stop(self):
+        os.killpg(self.child.pid, signal.SIGTERM)
+        self.child.wait()
+
+
+class World:
+    """A private X server, buses and home."""
+
+    def __init__(self, args):
+        self.args, self.children, self.checks = args, [], []
+        self.runtime = Path(tempfile.mkdtemp(prefix='chat-'))
+        self.home = self.runtime / 'home'
+        self.home.mkdir()
+        run = self.runtime / 'run'
+        run.mkdir(mode=0o700)
+        self.log = (args.out / 'session.log').open('w')
+        self.env = {name: value for name, value in os.environ.items()
+                    if not name.startswith(('XDG_', 'DBUS_', 'WAYLAND', 'DISPLAY', 'PULSE_', 'PIPEWIRE_'))}
+        self.env.update(HOME=str(self.home), XDG_RUNTIME_DIR=str(run), NO_AT_BRIDGE='1',
+                        XDG_CURRENT_DESKTOP='test')
+        for name in ('DBUS_SESSION_BUS_ADDRESS', 'DBUS_SYSTEM_BUS_ADDRESS'):
+            self.env[name] = subprocess.check_output(
+                ['dbus-daemon', '--session', '--fork', '--print-address=1'], text=True, env=self.env).strip()
+        self.browser = self.runtime / 'browser.log'
+        self.browser.touch()
+        apps = self.home / '.local/share/applications'
+        apps.mkdir(parents=True)
+        opener = self.runtime / 'browser'
+        opener.write_text(f'#!/bin/sh\necho "$1" >>{self.browser}\n')
+        opener.chmod(0o755)
+        kinds = ('https', 'http', 'mailto', 'file', 'data', 'steam')
+        mimes = ''.join(f'x-scheme-handler/{kind};' for kind in kinds)
+        (apps / 'fake.desktop').write_text(
+            f'[Desktop Entry]\nType=Application\nName=Fake\nExec={opener} %u\nMimeType={mimes}\n')
+        config = self.home / '.config'
+        config.mkdir()
+        (config / 'mimeapps.list').write_text('[Default Applications]\n' + ''.join(
+            f'x-scheme-handler/{kind}=fake.desktop\n' for kind in kinds))
+        read, write = os.pipe()
+        self.children.append(subprocess.Popen(
+            ['Xvfb', '-displayfd', str(write), '-screen', '0', '800x700x24', '-nolisten', 'tcp'],
+            pass_fds=[write], stdout=self.log, stderr=self.log, start_new_session=True))
+        os.close(write)
+        self.env['DISPLAY'] = ':' + os.fdopen(read).readline().strip()
+        self.spawn(['openbox'])
+        self.sites = Sites(args.certificates / 'site.pem', args.certificates / 'site.key')
+
+    def spawn(self, command, **more):
+        child = subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL, stdout=self.log,
+                                 stderr=self.log, start_new_session=True, **more)
+        self.children.append(child)
+        return child
+
+    def chat(self, **more):
+        chat = Chat(self.args.chat, self.env, self.log, **more)
+        self.children.append(chat.child)
+        return chat
+
+    def dbus(self, path, interface, method, *values, bus='session'):
+        return subprocess.run(
+            ['dbus-send', f'--{bus}', '--print-reply', f'--dest={interface}', path, f'{interface}.{method}', *values],
+            env=self.env, capture_output=True, text=True).stdout
+
+    def signal(self, path, interface, name, *values, bus='session'):
+        subprocess.run(['dbus-send', f'--{bus}', '--type=signal', path, f'{interface}.{name}', *values],
+                       env=self.env, check=True)
+
+    def check(self, name, good, detail=''):
+        self.checks.append(bool(good))
+        print(f'{"ok  " if good else "FAIL"} {name}{": " + str(detail) if detail != "" else ""}', flush=True)
+        return good
+
+    def shot(self, name):
+        subprocess.run(['import', '-window', 'root', str(self.args.out / f'{name}.png')], env=self.env,
+                       timeout=20, stderr=self.log)
+
+    def managed(self):
+        """The windows the window manager has framed, as xwininfo lists them.
+        The one over the game is not among them."""
+        tree = subprocess.run(['xwininfo', '-root', '-tree'], env=self.env, capture_output=True, text=True).stdout
+        return '\n'.join(line for line in tree.splitlines() if line.startswith(' ' * 8))
+
+    def press(self, x, y):
+        """A click with the real mouse."""
+        from Xlib import X, display
+        from Xlib.ext import xtest
+        screen = display.Display(self.env['DISPLAY'])
+        for kind, detail in ((X.MotionNotify, 0), (X.ButtonPress, 1), (X.ButtonRelease, 1)):
+            xtest.fake_input(screen, kind, detail=detail, x=x, y=y)
+            screen.sync()
+            time.sleep(.05)
+        screen.close()
+
+    def left(self):
+        """Processes of a chat that has ended."""
+        found = subprocess.run(['pgrep', '-af', 'WebKit|ferestre-chat'], capture_output=True, text=True).stdout
+        running = {str(child.pid) for child in self.children if child.poll() is None}
+        return [line for line in found.splitlines() if 'python' not in line] if not running & {
+            line.split()[0] for line in found.splitlines()} else []
+
+    def kill_page(self):
+        """Kills the pages' own processes."""
+        return subprocess.run(['pkill', '-KILL', '-f', 'WebKitWebProcess']).returncode == 0
+
+    def finish(self):
+        for child in reversed(self.children):
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    # Pages.
+
+    def page(self, body, site='discord', path='/app'):
+        host = {'discord': 'discord.com', 'xbox': 'www.xbox.com'}.get(site, site)
+        self.sites.pages[host, '/play' if (site, path) == ('xbox', '/app') else path] = body
+
+    def said(self, what, timeout=8.0):
+        return until(f'the page to say {what}', lambda: self.sites.heard(what), timeout)[-1]
+
+
+# A closing tag as it is would end the script it is in.
+BLOB = "URL.createObjectURL(new Blob(['<script>parent.postMessage(\"ran blob\",\"*\")<\\/script>'],{type:'text/html'}))"
+DATA = "'data:text/html,<script>parent.postMessage(\"ran data\",\"*\")<\\/script>'"
+EVIL = 'https://evil.example/x'
+
+
+def rules(world):
+    check, sites = world.check, world.sites
+
+    # The window going somewhere, without a click.
+    away = {
+        'another address': f"location.href='{EVIL}'",
+        'a redirect': f"location.href='/redirect?to={EVIL}'",
+        'two redirects': f"location.href='/redirect?to=/redirect?to={EVIL}'",
+        'a redirect by way of the sign-in host': f"location.href='https://login.live.com/redirect?to={EVIL}'",
+        'the same host without encryption': "location.href='http://discord.com/plain'",
+        'another port': "location.href='https://discord.com:8443/'",
+        'a data: address': f'location.href={DATA}',
+        'a blob: address': f'location.href={BLOB}',
+        'a file: address': "location.href='file:///etc/passwd'",
+        'a refresh header': f"document.head.innerHTML+='<meta http-equiv=refresh content=\"0;url={EVIL}\">'",
+        'a form': f"const f=document.createElement('form');f.method='post';f.action='{EVIL}';"
+                  'document.body.append(f);f.submit()',
+        'an address for frames only': "location.href='https://newassets.hcaptcha.com/top'",
+        'a mail address': "location.href='mailto:a@evil.example'",
+        'another program': "location.href='steam://run/1'",
+    }
+    chat = world.chat()
+    world.page('<p>first')
+    chat.open('discord')
+    time.sleep(1.5)
+    for name, act in away.items():
+        world.page(f"<body><script>onload=async()=>{{await sleep(100);{act};await sleep(700);"
+                   f"say('still',{json.dumps(name)})}}</script>")
+        start = len(sites.asked)
+        chat.send('nav', key='lb')
+        chat.send('nav', key='rb')
+        chat.click(110, 25)  # The tab of the site that is open: back to the start.
+        try:
+            until(name, lambda: name in sites.heard('still'), 6)
+            stays = True
+        except TimeoutError:
+            stays = False
+        check(f'the window does not go to {name}', stays and not sites.requests('evil.example', start),
+              '' if stays else f'gone, {sites.asked[start:]}')
+    plain = [path for host, path, _ in sites.asked if path == '/plain']
+    check('nothing was asked for without encryption', not plain, plain)
+    check('nothing went to the browser without a click', not world.browser.read_text(), world.browser.read_text())
+
+    # Frames.
+    frames = {
+        'another address': f"'{EVIL}'",
+        'a redirect': f"'/redirect?to={EVIL}'",
+        'a data: address': DATA,
+        'a blob: address': BLOB,
+        'a file: address': "'file:///etc/passwd'",
+        'the same host without encryption': "'http://discord.com/plain'",
+    }
+    script = "const got={};let now='';onmessage=e=>got[now]=String(e.data);const names=" + json.dumps(list(frames)) \
+        + ';const urls=[' + ','.join(frames.values()) + '];' + '''
+        onload=async()=>{
+            const put=async(name,url)=>{now=name;const f=document.createElement('iframe');f.src=url;
+                document.body.append(f);await sleep(500);f.remove()};
+            for(let i=0;i<names.length;i++)await put(names[i],urls[i]);
+            await put('allowed','https://newassets.hcaptcha.com/frame');
+            say('frames',got)}'''
+    world.page(f'<body><script>{script}</script>')
+    start = len(sites.asked)
+    chat.click(110, 25)
+    got = world.said('frames', 15)
+    for name in frames:
+        check(f'a frame does not show {name}', name not in got, got.get(name, ''))
+    check('a frame shows an address allowed there', got.get('allowed') == 'ran newassets.hcaptcha.com', got)
+    check('no frame reached the other address', not sites.requests('evil.example', start))
+
+    # Windows and links. The whole page is one button.
+    world.page("<body><script>onload=()=>say('unasked',String(window.open('/popup')))</script>")
+    chat.click(110, 25)
+    check('no window opens without a click', world.said('unasked') == 'null')
+    opened = {
+        f"window.open('{EVIL}')": [EVIL],
+        f"window.open('{EVIL}');window.open('{EVIL}2')": [EVIL],
+        "window.open('mailto:a@evil.example')": [],
+        f'window.open({DATA})': [],
+        f'window.open({BLOB})': [],
+        "window.open('file:///etc/passwd')": [],
+        f"const w=window.open('about:blank');setTimeout(()=>{{if(w)w.location='{EVIL}'}},200)": [],
+        f"window.open('/redirect?to={EVIL}')": [],
+        f"const a=document.createElement('a');a.href='{EVIL}';a.click()": [EVIL],
+        f"const a=document.createElement('a');a.href='{EVIL}';a.target='_blank';a.rel='noopener';a.click()": [EVIL],
+        "const a=document.createElement('a');a.href='steam://run/1';a.click()": [],
+    }
+    for number, (act, want) in enumerate(opened.items()):
+        world.browser.write_text('')
+        start = len(sites.asked)
+        world.page(f"<body><button id=all onclick=\"say('clicked{number}',1)\"></button><script>"
+                   f"all.addEventListener('click',()=>{{{act}}});say('up{number}',1)</script>")
+        time.sleep(1.1)
+        for _ in range(3):
+            chat.send('nav', key='b')
+        chat.click(110, 25)
+        world.said(f'up{number}')
+        time.sleep(.3)
+        chat.click()
+        world.said(f'clicked{number}')
+        time.sleep(.9)
+        got = world.browser.read_text().split()
+        check(f'after a click, {act[:70]}', got == want and not sites.requests('evil.example', start), got)
+
+    world.page("<body><button id=all onclick=\"window.open('/popup')\"></button><script>say('p',1)</script>")
+    world.page("<body><p>popup<script>say('popup',!!window.opener)</script>", path='/popup')
+    chat.send('nav', key='b')
+    chat.click(110, 25)
+    world.said('p')
+    time.sleep(.3)
+    chat.click()
+    check('the site opens a window of its own after a click', world.said('popup') is True)
+    world.shot('popup')
+    before = len(chat.drain())
+    chat.send('nav', key='b')
+    time.sleep(.5)
+    asked = [event for event in chat.drain()[before:] if event['event'] == 'close-request']
+    chat.send('nav', key='b')
+    chat.wait('close-request')
+    check('B closes that window first, and then asks the bar', not asked)
+
+    # Downloads.
+    for name, act in {'a download link': "a.href='/app';a.download='a.html'", 'an attachment': "a.href='/attached'",
+                      'a file WebKit cannot show': "a.href='/binary'",
+                      'a blob to save': f"a.href={BLOB};a.download='b.html'"}.items():
+        world.page(f"<body><button id=all></button><script>all.onclick=async()=>{{const a=document.createElement('a');"
+                   f"{act};a.click();await sleep(700);say('kept',{json.dumps(name)})}};say('up',{json.dumps(name)})</script>")
+        chat.click(110, 25)
+        until(name, lambda: name in sites.heard('up'))
+        time.sleep(.3)
+        chat.click()
+        until(name, lambda: name in sites.heard('kept'))
+        files = [str(p) for p in world.home.rglob('*') if p.suffix in ('.html', '.txt')
+                 or p.name.startswith(('attached', 'binary')) or 'Download' in p.name]
+        check(f'{name} saves nothing', not files, files)
+
+    # Permissions.
+    world.page('''<body><iframe allow="microphone; camera; display-capture" src="https://newassets.hcaptcha.com/ask">
+        </iframe><script>
+        onmessage=e=>say('frame-microphone',e.data);
+        const ask=async f=>{try{await f();return 'given'}catch(e){return e.name||String(e.code)}};
+        onload=async()=>{const m=navigator.mediaDevices, out={};
+        out.camera=await ask(()=>m.getUserMedia({video:true}));
+        out.both=await ask(()=>m.getUserMedia({video:true,audio:true}));
+        out.place=await ask(()=>new Promise((y,n)=>navigator.geolocation.getCurrentPosition(y,n)));
+        out.notices=await Notification.requestPermission();
+        out.handlers=Object.keys((window.webkit||{}).messageHandlers||{}).length;
+        out.agent=navigator.userAgent;
+        say('permissions',out)}</script>
+        <button id=all onclick="ask(()=>navigator.mediaDevices.getDisplayMedia({video:true}))
+            .then(r=>say('screen',r))"></button>''')
+    world.page('''<script>navigator.mediaDevices.getUserMedia({audio:true}).then(()=>'given',e=>e.name)
+        .then(r=>parent.postMessage(r,'*'))</script>''', 'newassets.hcaptcha.com', '/ask')
+    chat.click(110, 25)
+    got = world.said('permissions', 20)
+    for name in ('camera', 'both', 'place'):
+        check(f'refused: {name}', got[name] not in ('given',), got[name])
+    check('refused: notifications', got['notices'] != 'granted', got['notices'])
+    check('no channel from the page to Ferestre', got['handlers'] == 0)
+    check('the user agent is WebKitGTK\'s own', 'Safari/' in got['agent'] and 'Chrome' not in got['agent'], got['agent'])
+    frame = world.said('frame-microphone')
+    check('a frame of another address gets no microphone', frame == 'NotAllowedError', frame)
+    chat.click()
+    got = world.said('screen')
+    check('refused: the screen', got != 'given', got)
+    world.shot('permissions')
+
+    # Typing with the controller.
+    world.page('''<body><input id=all style="opacity:1;width:100%"><script>
+        all.onkeydown=e=>{if(e.key=='Enter')say('typed',all.value)};say('field',1)</script>''')
+    chat.click(110, 25)
+    world.said('field')
+    time.sleep(.3)
+    chat.drain()
+    chat.click()
+    check('a text field asks for the keyboard', chat.wait('want-keyboard', 3)['on'] is True)
+    chat.send('text', text='Bună, 世界x\b\n')
+    check('typed text and Enter reach the page', world.said('typed') == 'Bună, 世界', sites.heard('typed'))
+    world.page('<body style="height:3000px"><script>onscroll=()=>say("scrolled",1);say("tall",1)</script>')
+    chat.click(110, 25)
+    world.said('tall')
+    chat.click()
+    check('elsewhere it goes away again', chat.wait('want-keyboard', 3)['on'] is False)
+    chat.send('nav', key='down')
+    check('down scrolls the page', world.said('scrolled') == 1)
+    check('bad commands are answered', (chat.child.stdin.write('nonsense\n'), chat.child.stdin.flush(),
+                                        chat.wait('error', code='bad-command'))[2])
+
+    # Storage.
+    state = world.home / '.local/state/ferestre/chat'
+    world.page("<body><script>say('cookies-a',document.cookie);localStorage.x='anna'</script>")
+    chat.click(110, 25)
+    check('a page has its cookies', 'seen=' in world.said('cookies-a'))
+    chat.send('nav', key='lb')
+    time.sleep(1)
+    modes = {str(p.relative_to(state)): oct(p.stat().st_mode & 0o777) for p in [state, *state.rglob('*')]}
+    check('only this user can read the storage', all(int(mode, 8) & 0o077 == 0 for mode in modes.values()),
+          {name: mode for name, mode in modes.items() if int(mode, 8) & 0o077})
+    check('each site has its own', (state / ANNA / 'discord').is_dir() and (state / ANNA / 'xbox').is_dir())
+    forget = [str(world.args.chat), '--forget-player', ANNA]
+    check('a Player in use is not deleted', subprocess.run(forget, env=world.env, stderr=world.log).returncode == 3
+          and (state / ANNA).is_dir())
+    second = world.chat(hello=False)
+    second.send('hello', version=1, player=ANNA, display='x11')
+    check('a second chat for the same Player says no', 'already open' in second.wait('unavailable')['reason'])
+    ben = world.chat(player=BEN)
+    world.page("<body><script>say('cookies-b',[document.cookie,String(localStorage.x)])</script>")
+    sent = len(sites.asked)
+    ben.open('discord')
+    world.said('cookies-b')
+    sent = [headers.get('Cookie') for host, path, headers in sites.asked[sent:] if (host, path) == ('discord.com', '/app')]
+    check('another Player starts without them', sent == [None] and world.sites.heard('cookies-b')[-1][1] == 'undefined',
+          [sent, sites.heard('cookies-b')])
+    check('it ends when told to', chat.quit() == 0 and ben.quit() == 0)
+    again = world.chat()
+    world.page("<body><script>say('cookies-c',String(localStorage.x))</script>")
+    sent = len(sites.asked)
+    again.open('discord')
+    kept = world.said('cookies-c')
+    sent = [headers.get('Cookie') for host, path, headers in sites.asked[sent:] if (host, path) == ('discord.com', '/app')]
+    check('the first Player is still signed in next time', sent and sent[0] and kept == 'anna', [sent, kept])
+    again.child.stdin.close()
+    check('it ends with the bar', again.child.wait(10) == 0)
+    check('deleting a Player', subprocess.run(forget, env=world.env).returncode == 0 and not (state / ANNA).exists()
+          and (state / BEN).is_dir())
+    stray = [str(p.relative_to(world.home)) for p in world.home.rglob('*') if p.is_file()
+             and state not in p.parents and p.name not in ('fake.desktop', 'mimeapps.list', 'mimeinfo.cache')]
+    # What libraries keep for themselves, whatever program uses them.
+    shared = ('.cache/openbox', '.cache/mesa_shader_cache', '.cache/gstreamer-1.0', '.cache/fontconfig')
+    stray = [name for name in stray if not name.startswith(shared)]
+    check('nothing is kept outside the storage', not stray, stray)
+    for bad in ({'version': 2, 'player': ANNA}, {'version': 1, 'player': '../x'}):
+        chat = world.chat(hello=False)
+        chat.send('hello', display='x11', **bad)
+        check(f'refused at hello: {bad}', chat.wait('unavailable')['reason'] and chat.child.wait(5) == 1)
+
+
+class Sound:
+    """A private PipeWire: two microphones that hear a tone each, and the
+    speakers, whose sound is recorded all the time."""
+
+    RATE = 16000
+
+    def __init__(self, world):
+        self.world, self.voices = world, {}
+        for name in ('pipewire', 'wireplumber', 'pipewire-pulse'):
+            world.spawn([name])
+        until('PipeWire', lambda: self.pactl('info', check=False), 15)
+        time.sleep(1)
+        self.pactl('load-module', 'module-null-sink', 'sink_name=speakers')
+        for number, tone in ((1, 440), (2, 620)):
+            self.pactl('load-module', 'module-null-sink', f'sink_name=voice{number}')
+            self.pactl('load-module', 'module-remap-source', f'master=voice{number}.monitor',
+                       f'source_name=microphone{number}', f'source_properties=device.description=Microphone{number}')
+            self.speak(number, tone)
+        # WirePlumber takes this only once it has started up.
+        for kind, name in (('sink', 'speakers'), ('source', 'microphone1')):
+            until(f'the default {kind}', lambda: self.pactl(f'set-default-{kind}', name, check=False) is not None
+                  and self.pactl(f'get-default-{kind}', check=False).strip() == name, 20)
+        self.record = world.runtime / 'speakers.raw'
+        self.record.touch()
+        with self.record.open('wb') as file:
+            world.children.append(subprocess.Popen(
+                ['parec', '--device=speakers.monitor', f'--rate={self.RATE}', '--channels=1', '--format=s16le',
+                 '--latency-msec=20'], env=world.env, stdout=file, stderr=world.log, start_new_session=True))
+        until('the recording', lambda: self.record.stat().st_size, 10)
+
+    def speak(self, number, tone):
+        """Changes what a microphone hears from now on."""
+        if number in self.voices:
+            os.killpg(self.voices.pop(number).pid, signal.SIGKILL)
+        wave = self.world.runtime / f'tone{tone}.raw'
+        if not wave.exists():
+            t = np.arange(self.RATE * 400)
+            wave.write_bytes((np.sin(t * tone * 2 * np.pi / self.RATE) * 9000).astype('<i2').tobytes())
+        self.voices[number] = self.world.spawn(
+            ['pacat', '--playback', f'--device=voice{number}', f'--rate={self.RATE}', '--channels=1',
+             '--format=s16le', '--latency-msec=20', str(wave)])
+
+    def course(self, tone, start, seconds):
+        """The level of a tone in each tenth of a second. Sound that breaks
+        off, as on a busy machine, has a little of every pitch. So a tone only
+        counts where it is three times as loud as the pitches beside it."""
+        time.sleep(seconds)
+        size, found = self.RATE // 10 * 2, []
+        for at in range(start, self.mark() - size, size):
+            level, *beside = (self.level(pitch, at, at + size) or 0 for pitch in (tone, tone - 55, tone + 55))
+            found.append(round(level) if level > 3 * max(beside) else 0)
+        return found
+
+    def pactl(self, *args, check=True):
+        done = subprocess.run(['pactl', *args], env=self.world.env, capture_output=True, text=True)
+        if check and done.returncode:
+            raise RuntimeError(f'pactl {args}: {done.stderr}')
+        return done.stdout
+
+    def streams(self):
+        """The recording streams of the chat: their mute."""
+        found = json.loads(self.pactl('-f', 'json', 'list', 'source-outputs') or '[]')
+        return [stream['mute'] for stream in found if 'WebKit' in json.dumps(stream['properties'])]
+
+    def mark(self):
+        return self.record.stat().st_size // 2 * 2
+
+    def level(self, tone, start, end=None):
+        """The greatest amplitude of a tone in any tenth of a second, where
+        9000 is what a microphone hears."""
+        data = np.frombuffer(self.record.read_bytes()[start:end], '<i2').astype(float)
+        size = self.RATE // 10
+        data = data[:len(data) // size * size].reshape(-1, size)
+        wave = np.exp(-2j * np.pi * tone * np.arange(size) / self.RATE)
+        return round(float(np.abs(data @ wave).max() * 2 / size), 1) if len(data) else None
+
+    def hear(self, tone, seconds=1.5):
+        start = self.mark()
+        time.sleep(seconds)
+        return self.level(tone, start)
+
+    def loud(self, tone, timeout=6):
+        """Waits for a tone. Its level, or 0."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            level = self.hear(tone, .4)
+            if level and level > 500:
+                return level
+        return 0
+
+
+# A call to itself. The second connection is the other end: it plays what it
+# gets, together with 1000 Hz for a voice that comes in.
+CALL = """<body><button id=all></button><script>
+let sender, stream, away;
+const listen = async wanted => {
+    const old = stream;
+    stream = await navigator.mediaDevices.getUserMedia({audio: wanted || true});
+    if (sender) await sender.replaceTrack(stream.getAudioTracks()[0]);
+    if (old) old.getTracks().forEach(track => track.stop());
+};
+const call = async () => {
+    const here = new RTCPeerConnection(), there = new RTCPeerConnection();
+    here.onicecandidate = e => e.candidate && there.addIceCandidate(e.candidate);
+    there.onicecandidate = e => e.candidate && here.addIceCandidate(e.candidate);
+    there.ontrack = e => { const a = new Audio(); a.srcObject = new MediaStream([e.track]);
+        document.body.append(a); a.play().catch(x => say('error', 'play ' + x)); };
+    sender = here.addTrack(stream.getAudioTracks()[0], stream);
+    await here.setLocalDescription(await here.createOffer());
+    await there.setRemoteDescription(here.localDescription);
+    await there.setLocalDescription(await there.createAnswer());
+    await here.setRemoteDescription(there.localDescription);
+};
+const incoming = async () => {
+    const context = new AudioContext(), voice = context.createOscillator(), low = context.createGain();
+    voice.frequency.value = 1000; low.gain.value = .2;
+    voice.connect(low).connect(context.destination); voice.start(); await context.resume();
+};
+let step = 0;
+all.onclick = async () => {
+    try {
+        if (step == 0) { await listen(); step = 1; say('asked', 'given'); await call(); say('call', 1); }
+        else if (step == 1) { await listen(); await incoming(); step = 2; say('again', 1); }
+        else {
+            const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind == 'audioinput');
+            const other = devices.find(d => d.label.includes('Microphone2'));
+            await listen({deviceId: {exact: other.deviceId}}); say('other', other.label);
+        }
+    } catch (e) { say(step ? 'error' : 'asked', e.name + (step ? ' ' + e.message : '')) }
+};
+say('ready', location.host);
+</script>"""
+# A busy machine makes other sound crackle, which has a little of every pitch.
+SILENT, QUIET, LOUD = 3, 100, 500
+
+
+def call(world):
+    check, sites = world.check, world.sites
+    world.sound = sound = Sound(world)
+    notifier = Notifier(world, 'actions', 'body', 'persistence')
+    chat = world.chat()
+    if not chat.ready['voice']:
+        # What a system without WebRTC says; the rest cannot be tested on it.
+        check('it says why there are no calls', chat.ready['voice_reason'], chat.ready['voice_reason'])
+        return no_webrtc(world, chat, notifier)
+    world.page(CALL)
+    chat.open('discord')
+    world.said('ready')
+    time.sleep(.5)
+
+    # The question.
+    chat.click()
+    time.sleep(1)
+    world.shot('question')
+    check('the page waits for an answer', not sites.heard('asked') and not sound.streams())
+    chat.send('nav', key='a')
+    check('no is what A means at first', world.said('asked') == 'NotAllowedError', sites.heard('asked'))
+    chat.click()
+    time.sleep(1)
+    chat.send('nav', key='left')
+    chat.send('nav', key='a')
+    event = chat.wait('call')
+    check('a yes starts the call', event == {'event': 'call', 'site': 'discord', 'state': 'active', 'muted': False}, event)
+    world.said('call')
+    level = sound.loud(440)
+    check('the other end hears the microphone', level > LOUD, level)
+    check('the sound server has one recording stream', sound.streams() == [False], sound.streams())
+    up = until('the notification', notifier.up)
+    check('a notification with Mute and Hang up stays up', up[3] == ['mute', 'Mute', 'hangup', 'Hang up']
+          and up[5] == 0 and up[4].get('resident') is True, up)
+    world.shot('call')
+
+    # Mute.
+    pitches = iter(range(700, 5000, 130))
+
+    def silent(name, microphone=1, meanwhile=None):
+        """From here on the voice has a pitch it never had before. Any of that
+        at the other end was said after the mute. What was said before it still
+        arrives, on a busy machine a second or more later."""
+        tone, start = next(pitches), sound.mark()
+        sound.speak(microphone, tone)
+        if meanwhile:
+            meanwhile()
+        course = sound.course(tone, start, 4)
+        check(f'{name}: nothing said after it gets through', max(course) < QUIET, course)
+        streams = sound.streams()
+        check(f'{name}: no open stream in the sound server', all(streams), streams)
+        return tone
+
+    chat.send('mute', on=True)
+    chat.wait('call', muted=True)
+    (world.args.out / 'streams.json').write_text(sound.pactl('-f', 'json', 'list'))
+    silent('muted')
+    tone = silent('the page asked for the microphone again', 1, chat.click)
+    world.said('again')
+    check('muted: a voice that comes in is heard', sound.hear(1000) > LOUD)
+    check('it still says muted', not [e for e in chat.drain() if e['event'] == 'call'][-1:] == []
+          and [e for e in chat.drain() if e['event'] == 'call'][-1]['muted'] is True)
+    chat.send('mute', on=False)
+    chat.wait('call', muted=False)
+    began = time.monotonic()
+    check('unmuted: heard again', sound.loud(tone, 20) > LOUD, f'after {time.monotonic() - began:.1f} s')
+    check('unmuted in the sound server', sound.streams() and not any(sound.streams()), sound.streams())
+    chat.click()
+    label = world.said('other')
+    level = sound.loud(620, 20)
+    time.sleep(1)
+    check('the page can choose another microphone', level > LOUD and sound.loud(tone, 1) == 0, [label, level])
+
+    # Hidden, with the notification only.
+    chat.send('hide')
+    time.sleep(6)
+    check('hidden: both directions go on', sound.hear(620) > LOUD and sound.hear(1000) > LOUD)
+    notifier.press('mute')
+    chat.wait('call', muted=True)
+    tone = silent('Mute on the notification', 2)
+    check('it offers Unmute now', until('it', lambda: notifier.up()[3][1] == 'Unmute'))
+    notifier.press('mute')
+    chat.wait('call', muted=False)
+    check('Unmute on the notification', sound.loud(tone, 20) > LOUD)
+
+    # Locking.
+    for name, *what in (
+            ('logind', '/org/freedesktop/login1/session/_31', 'org.freedesktop.login1.Session', 'Lock'),
+            ('going to sleep', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'PrepareForSleep', 'boolean:true'),
+            ('the desktop', '/org/freedesktop/ScreenSaver', 'org.freedesktop.ScreenSaver', 'ActiveChanged', 'boolean:true'),
+            ('the bar', None)):
+        if what[0]:
+            world.signal(*what, bus='session' if 'ScreenSaver' in what[1] else 'system')
+        else:
+            chat.send('lock')
+        try:
+            chat.wait('call', 3, muted=True)
+            tone = silent(f'locked by {name}', 2)
+        except TimeoutError as error:
+            check(f'locked by {name}: muted', False, error)
+        chat.send('mute', on=False)
+        chat.wait('call', muted=False)
+    check('heard again after that', sound.loud(tone, 20) > LOUD)
+
+    # Without a game, and without notifications.
+    small = lambda: re.search(r'"Ferestre chat": \("ferestre-chat".*?(\d+)x(\d+)\+-?\d+\+-?\d+ +\+(-?\d+)\+(-?\d+)', world.managed())
+    check('no small window yet', not small())
+    chat.send('game-gone')
+    place = until('the small window', small)
+    until('the notification to go', lambda: notifier.up() is None)
+    check('with the game gone a small window takes over', True, place.groups())
+    time.sleep(.5)
+    world.shot('small-window')
+    width, height, x, y = map(int, place.groups())
+    world.press(x + width // 4, y + height - 30)
+    chat.wait('call', muted=True)
+    tone = silent('Mute in the small window', 2)
+    world.press(x + width // 4, y + height - 30)
+    chat.wait('call', muted=False)
+    chat.send('show')
+    until('the notification again', notifier.up)
+    time.sleep(.5)
+    check('a new game brings the notification back', not small())
+    bell = notifier.up()[1]
+    count = len(notifier.rows()) + 1
+    world.dbus('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'TestDismiss', f'uint32:{bell}')
+    until('the notification to return', lambda: len(notifier.rows()) > count, 4)
+    check('a dismissed notification comes back', True)
+    notifier.stop()
+    until('the small window', small)
+    check('without a notification service the small window is there', True)
+    notifier = Notifier(world, 'body')
+    time.sleep(1.5)
+    check('nor does one without buttons do', small() and not notifier.up())
+    notifier.stop()
+    notifier = Notifier(world, 'actions', 'body')
+    until('the notification', notifier.up)
+    time.sleep(.5)
+    check('one with buttons is used again', not small())
+
+    # The end.
+    notifier.press('hangup')
+    event = chat.wait('call', state='none')
+    check('Hang up on the notification ends the call', event['site'] is None)
+    time.sleep(1)
+    check('nothing is recorded or heard any more', not sound.streams() and sound.hear(tone) < SILENT
+          and sound.hear(1000) < SILENT, sound.streams())
+    check('the notification is gone', notifier.up() is None)
+    chat.send('show')
+    chat.send('focus')
+    time.sleep(2)
+
+    # The answer is kept, for this Player and address only.
+    def start(chat, site='discord'):
+        host = 'discord.com' if site == 'discord' else 'www.xbox.com'
+        before = sites.heard('ready').count(host)
+        for _ in range(2):  # Once to go there, once to load it again.
+            chat.click(110 if site == 'discord' else 35, 25)
+            time.sleep(1)
+        until('the page', lambda: sites.heard('ready').count(host) > before)
+        time.sleep(.5)
+        chat.click()
+
+    start(chat)
+    try:
+        chat.wait('call', 5, state='active')
+        check('the same Player is not asked again', True)
+    except TimeoutError as error:
+        check('the same Player is not asked again', False, error)
+    chat.send('mute', on=True)
+    chat.wait('call', muted=True)
+    chat.send('hangup')
+    chat.wait('call', state='none')
+    time.sleep(2)  # The site opens again.
+    world.page(CALL, 'xbox')
+    count = len(sites.heard('asked'))
+    start(chat, 'xbox')
+    time.sleep(1.5)
+    check('the other site is asked about', len(sites.heard('asked')) == count and not sound.streams())
+    chat.send('hide')
+    until('a no', lambda: len(sites.heard('asked')) > count)
+    check('hiding the window answers no', sites.heard('asked')[-1] == 'NotAllowedError')
+    sound.speak(1, 440)
+    ben = world.chat(player=BEN)
+    count = len(sites.heard('asked'))
+    before = len(sites.heard('ready'))
+    ben.open('discord')
+    until('the page', lambda: len(sites.heard('ready')) > before)
+    time.sleep(.5)
+    ben.click()
+    time.sleep(1.5)
+    check('another Player is asked', len(sites.heard('asked')) == count and not sound.streams())
+    ben.send('nav', key='left')
+    ben.send('nav', key='a')
+    ben.wait('call', state='active')
+    check('a mute from an earlier call is not kept', sound.loud(440) > LOUD and sound.streams() == [False], sound.streams())
+
+    # A crash, with a call on.
+    until('the notification', notifier.up)
+    view = subprocess.check_output(['pgrep', '-P', str(ben.child.pid), '-f', 'chat-view'], text=True).split()[0]
+    os.kill(int(view), signal.SIGABRT)
+    ben.wait('call', state='none')
+    ben.wait('error', code='crashed')
+    time.sleep(1)
+    check('a crash ends the call', not sound.streams() and sound.hear(440) < SILENT, sound.streams())
+    check('and takes the notification with it', notifier.up() is None)
+    check('no process is left', not world.left(), world.left())
+
+    chat.send('show')
+    chat.send('focus')
+    start(chat)
+    chat.wait('call', state='active')
+    check('a page that crashes ends the call', world.kill_page() and chat.wait('call', state='none')
+          and chat.wait('error', code='page-crashed'))
+    chat.click(110, 25)
+    time.sleep(1.5)
+    chat.click()
+    chat.wait('call', state='active')
+    until('the notification', notifier.up)
+    chat.quit()
+    time.sleep(.5)
+    check('quitting ends the call', not sound.streams() and notifier.up() is None and not world.left(), world.left())
+
+
+def no_webrtc(world, chat, notifier):
+    """Mute and hang up still have to hold for a page that sends the sound on
+    in some other way."""
+    check, sound, sites = world.check, world.sound, world.sites
+    world.page("""<body><button id=all></button><script>all.onclick = async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        const context = new AudioContext({sampleRate: 16000}), tap = context.createScriptProcessor(4096, 1, 1);
+        tap.onaudioprocess = e => fetch('/sound', {method: 'POST',
+            body: Int16Array.from(e.inputBuffer.getChannelData(0), v => v * 32767).buffer});
+        context.createMediaStreamSource(stream).connect(tap).connect(context.destination); await context.resume();
+        }; say('ready', 1)</script>""")
+    chat.open('discord')
+    world.said('ready')
+    time.sleep(.5)
+    chat.click()
+    time.sleep(1)
+    chat.send('nav', key='left')
+    chat.send('nav', key='a')
+    chat.wait('call', state='active')
+
+    def arriving(seconds=2.5):
+        with sites.lock:
+            sites.sound.clear()
+        time.sleep(seconds)
+        with sites.lock:
+            data = np.frombuffer(bytes(sites.sound), '<i2')
+        return len(data), int(np.abs(data).max()) if len(data) else 0
+
+    time.sleep(1)
+    got = arriving()
+    check('the server hears the microphone', got[1] > LOUD, got)
+    chat.send('mute', on=True)
+    chat.wait('call', muted=True)
+    time.sleep(1)
+    got = arriving()
+    check('muted: the server hears nothing', got[1] <= SILENT, got)
+    check('muted in the sound server too', sound.streams() == [True], sound.streams())
+    chat.send('mute', on=False)
+    chat.wait('call', muted=False)
+    time.sleep(1)
+    check('unmuted: heard again', arriving()[1] > LOUD)
+    until('the notification', notifier.up)
+    chat.send('hangup')
+    chat.wait('call', state='none')
+    time.sleep(1)
+    check('hung up: nothing arrives and nothing is recorded', arriving()[0] == 0 and not sound.streams())
+    check('it ends when told to', chat.quit() == 0 and not world.left(), world.left())
+
+
+MODES = {'rules': rules, 'call': call}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=sorted(MODES))
+    parser.add_argument('--chat', type=Path, required=True)
+    parser.add_argument('--certificates', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    world = World(args)
+    try:
+        MODES[args.mode](world)
+    except (TimeoutError, RuntimeError, OSError) as error:
+        world.check('the run', False, repr(error))
+        world.shot('failed')
+    finally:
+        world.finish()
+    failed = world.checks.count(False)
+    print(f'{len(world.checks) - failed} of {len(world.checks)} checks passed')
+    sys.exit(bool(failed))
+
+
+if __name__ == '__main__':
+    main()

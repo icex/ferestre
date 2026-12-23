@@ -1,0 +1,47 @@
+# A workspace of its own: this is GTK 3, which WebKitGTK 4.1 needs, and Cargo
+# does not take the GTK 3 and GTK 4 crates into one workspace (both link
+# glib-2.0).
+[workspace]
+
+[package]
+name = "ferestre-chat"
+description = "Ferestre's in-game bar: the chat window"
+version = "0.1.37"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/icex/ferestre"
+
+[features]
+default = ["view"]
+# The window itself. Without it only what needs no GTK is built.
+view = ["dep:futures-channel", "dep:futures-util", "dep:gtk", "dep:gdkx11", "dep:webkit2gtk", "dep:webkit2gtk-sys", "dep:x11-dl"]
+
+[lib]
+name = "ferestre_chat"
+path = "src/lib.rs"
+
+# What the bar starts. It links to neither GTK nor WebKit, so it can say that
+# they are missing.
+[[bin]]
+name = "ferestre-chat"
+path = "src/main.rs"
+
+[[bin]]
+name = "ferestre-chat-view"
+path = "src/view/main.rs"
+required-features = ["view"]
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-channel = { version = "0.3", optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
+# The versions the Xodus client's sign-in window uses.
+gtk = { version = "0.18", features = ["v3_24"], optional = true }
+gdkx11 = { version = "0.18", optional = true }
+webkit2gtk = { version = "2.0", features = ["v2_40"], optional = true }
+webkit2gtk-sys = { version = "2.0", features = ["v2_40"], optional = true }
+x11-dl = { version = "2.21", optional = true }

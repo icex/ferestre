@@ -1,0 +1,185 @@
+//! Ferestre's chat window, for the in-game bar.
+//!
+//! The bar starts `ferestre-chat` with no arguments and talks to it in JSON
+//! lines (see `protocol`). This program checks that the libraries are there,
+//! starts `ferestre-chat-view` beside it, which has the window, and stays to
+//! clean up if that crashes.
+//!
+//! `ferestre-chat --forget-player ID` deletes what the chat keeps for a
+//! Player. It exits with 0 when nothing is left, and with 3 if that Player's
+//! chat is open.
+
+use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, Stdio};
+
+use anyhow::{bail, Context, Result};
+use ferestre_chat::protocol::{send, CallState, Event};
+use ferestre_chat::storage::{self, Forgotten};
+
+/// What the window links to. Looking for them in a process of its own keeps
+/// this one small.
+const LIBRARIES: [(&std::ffi::CStr, &str); 2] = [
+    (c"libgtk-3.so.0", "GTK 3"),
+    (c"libwebkit2gtk-4.1.so.0", "WebKitGTK 4.1"),
+];
+
+fn missing() -> Vec<&'static str> {
+    LIBRARIES
+        .iter()
+        .filter(|(file, _)| unsafe { libc::dlopen(file.as_ptr(), libc::RTLD_LAZY) }.is_null())
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+fn check_libraries() -> Result<()> {
+    let found = Command::new(std::env::current_exe()?)
+        .arg("--check-libraries")
+        .stdin(Stdio::null())
+        .output()?;
+    let missing = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+    if !missing.is_empty() {
+        bail!("{missing} is not installed, and the chat needs it");
+    }
+    if !found.status.success() {
+        bail!("the libraries the chat needs do not load");
+    }
+    Ok(())
+}
+
+fn pipe() -> Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// Runs the window to its end. Returns this program's exit code.
+fn run() -> Result<i32> {
+    check_libraries()?;
+    let view = std::env::current_exe()?.with_file_name("ferestre-chat-view");
+    let (notices, theirs) = pipe()?;
+    let fd = theirs.as_raw_fd();
+    let mut command = Command::new(&view);
+    command.env(ferestre_chat::NOTICE_FD_VAR, fd.to_string());
+    unsafe {
+        command.pre_exec(move || {
+            // Its end of the pipe, and no window without this program.
+            if libc::fcntl(fd, libc::F_SETFD, 0) == -1
+                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("{} does not start", view.display()))?;
+    drop(theirs);
+    let status = child.wait()?;
+    if status.success() {
+        return Ok(0);
+    }
+    if let Some(code) = status.code().filter(|code| *code != 101) {
+        // It has said why itself.
+        return Ok(code);
+    }
+    // A crash, or a panic. The page's own processes end with their window, and
+    // with them the call. Only the notification is left.
+    if let Some(id) = last_notice(notices) {
+        let _ = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.Notifications",
+            ])
+            .args(["--object-path", "/org/freedesktop/Notifications"])
+            .args([
+                "--method",
+                "org.freedesktop.Notifications.CloseNotification",
+            ])
+            .arg(id.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    send(&Event::Call {
+        site: None,
+        state: CallState::None,
+        muted: false,
+    });
+    send(&Event::Error {
+        code: "crashed",
+        detail: status.signal().map(|signal| format!("signal {signal}")),
+    });
+    Ok(1)
+}
+
+/// The number of the notification that is up: the last line written, where 0
+/// means that there is none.
+fn last_notice(pipe: OwnedFd) -> Option<u32> {
+    // WebKit's processes may still have the other end for a moment.
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut said = Vec::new();
+    let _ = std::fs::File::from(pipe).read_to_end(&mut said);
+    notice_in(&String::from_utf8_lossy(&said))
+}
+
+fn notice_in(said: &str) -> Option<u32> {
+    let id = said.lines().last()?.parse().ok()?;
+    (id != 0).then_some(id)
+}
+
+fn forget(player: &str) -> i32 {
+    match storage::root().and_then(|root| storage::forget(&root, Some(player))) {
+        Ok(Forgotten::Deleted | Forgotten::NothingThere) => 0,
+        Ok(Forgotten::InUse) => {
+            eprintln!("The chat of this Player is open");
+            3
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            1
+        }
+    }
+}
+
+fn main() {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let code = match arguments[..] {
+        [] => run().unwrap_or_else(|error| {
+            send(&Event::Unavailable {
+                reason: ferestre_chat::protocol::sentence(&error),
+            });
+            1
+        }),
+        ["--check-libraries"] => {
+            println!("{}", missing().join(" and "));
+            0
+        }
+        ["--forget-player", player] => forget(player),
+        _ => {
+            eprintln!("usage: ferestre-chat [--forget-player ID]");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_notice_counts() {
+        assert_eq!(notice_in("4\n7\n"), Some(7));
+        assert_eq!(notice_in("4\n0\n"), None);
+        assert_eq!(notice_in(""), None);
+    }
+}
