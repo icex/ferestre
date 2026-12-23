@@ -30,7 +30,8 @@ cargo build --release --locked --manifest-path crates/ferestre-chat/Cargo.toml
 
 It needs at run time: WebKitGTK 4.1; on Wayland desktops with layer-shell the
 **GTK 3** `libgtk-layer-shell.so.0` (`FERESTRE_GTK3_LAYER_SHELL_LIBRARY` names another
-file), which is not the library the bar uses; `bwrap` (Bubblewrap) and
+file, and `ferestre` names the package's copy there on a system without the
+library), which is not the library the bar uses; `bwrap` (Bubblewrap) and
 `xdg-dbus-proxy` for WebKit's sandbox; `pactl`; a PulseAudio socket for calls,
 which PipeWire has with `pipewire-pulse`; and `gdbus` to remove a notification
 after a crash.

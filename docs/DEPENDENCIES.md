@@ -3,7 +3,9 @@
 The [README's quick start](../README.md#1-install-the-system-packages) has one
 command per distribution that installs all of these at once. This page explains
 what each one is for. `ferestre doctor` checks every one of them and names the
-package to install for anything missing.
+package to install for anything missing. The exception is the
+[in-game bar](#the-in-game-bar-optional), which Ferestre and every launch do
+without.
 
 ## libadwaita and GTK 4 for the window
 
@@ -155,12 +157,37 @@ set, Steam's copy or these compatibility packages are required for its
 libav-based decoding. Set `XODUS_STEAM_DIR` if your Steam install is somewhere
 Ferestre does not look.
 
-## libpulse for the in-game bar's volume
+## The in-game bar (optional)
 
-The bar sets a game's volume through `libpulse.so.0`, which it loads when it
-starts. Wine plays its sound through the same library, so a desktop with sound
-in games has it. The AppImage does not bundle it. Without it the bar says that
-the volume is unavailable, and everything else works.
+The [in-game bar](IN-GAME-BAR.md) uses the same GTK 4 as the window, and its
+[chat](CHAT.md) the same WebKitGTK as the sign-in. What else they use is loaded
+when they start, or looked for on `PATH`. Whatever is missing, Ferestre opens
+and games start as before. `ferestre doctor` does not check any of this.
+
+| | Used for | Without it |
+|---|---|---|
+| `libgtk4-layer-shell.so.0` | the bar over a Wayland game, on desktops with layer-shell such as KDE Plasma and Sway | the bar goes through XWayland; on Sway there is no bar, and Settings says why |
+| `libgtk-layer-shell.so.0` | the same for the chat, which is on GTK 3 | no chat where the bar uses layer-shell |
+| `libpulse.so.0` | a game's volume. Wine plays its sound through it, so a desktop with sound in games has it | the bar says that the volume is unavailable |
+| `bwrap` and `xdg-dbus-proxy` | the sandbox of the chat's pages. Distributions install both with WebKitGTK | no chat |
+| `pactl` | noticing that a site ended a call, and showing a mute in the desktop's mixer | a call stays on screen until you hang up; muting works |
+| GStreamer's good and bad plugins and libnice, with a WebKitGTK that has WebRTC | calls | the chat has messages only |
+
+**The AppImage and the release archive carry a copy of the two layer-shell
+libraries**, because not every distribution has both. It is used only where the
+system has none: a distribution keeps its own in step with its GTK. The copies
+are in `usr/lib/ferestre/layer-shell`, unmodified, with their licences and the
+addresses of their source. To use another file, name it in
+`FERESTRE_LAYER_SHELL_LIBRARY` (GTK 4) or `FERESTRE_GTK3_LAYER_SHELL_LIBRARY`
+(GTK 3). Nothing else in the table is bundled.
+
+| Distribution | Layer-shell libraries | `pactl` | For calls |
+|---|---|---|---|
+| Ubuntu 24.04 | only `libgtk-layer-shell0` | `pulseaudio-utils` | its WebKitGTK has no WebRTC |
+| Ubuntu 26.04 | `libgtk4-layer-shell0 libgtk-layer-shell0` | `pulseaudio-utils` | its WebKitGTK has no WebRTC |
+| Fedora | `gtk4-layer-shell gtk-layer-shell` | `pulseaudio-utils` | `gstreamer1-plugins-bad-free libnice-gstreamer1` |
+| Arch / CachyOS | `gtk4-layer-shell gtk-layer-shell` | `libpulse` | `gst-plugins-good gst-plugins-bad libnice` |
+| openSUSE Tumbleweed | `libgtk4-layer-shell0 libgtk-layer-shell0` | `pulseaudio-utils` | |
 
 ## SDL2 for PlayStation controllers
 

@@ -6,12 +6,13 @@ each under its own licence. Which applies depends on the directory.
 
 MIT (see LICENSE)
 -----------------
-  .github/   docs/      notes/      scripts/      tests/      titles/
-  tools/
+  .github/   crates/    docs/       native/       notes/      packaging/
+  scripts/   tests/     titles/     tools/
 
-  Original work: the debugging and automation tooling, the test suites, the
-  build and launch scripts, and the written notes. Reuse, modify and fork
-  freely; attribution is the only condition.
+  Original work: the launcher with its window and in-game bar, the debugging
+  and automation tooling, the test suites, the build and launch scripts, and
+  the written notes. Reuse, modify and fork freely; attribution is the only
+  condition.
 
   tests/ and tools/ include a few Wine headers when they are built. That does
   not change their licence, but you need a Wine source tree to build them.
@@ -92,6 +93,17 @@ DLSSNR-AMD package (released as dlssnr-<version>, not in this tree)
   this repository: the model is extracted on the person's machine from their
   own nvngx_dlssnr.dll, whose download URL, if any, comes only from their own
   settings.
+
+Layer-shell libraries (in the AppImage and the release archive, not in this tree)
+---------------------------------------------------------------------------------
+  https://github.com/wmww/gtk4-layer-shell           MIT
+  https://github.com/wmww/gtk-layer-shell            LGPL-3.0-or-later, parts MIT
+
+  packaging/layer-shell/build.sh builds both, unmodified, from the commits it
+  names. They are shared libraries of their own in usr/lib/ferestre/layer-shell,
+  beside their licence texts and SOURCES.txt, which says where the source of
+  each is. The in-game bar loads them only where the system has none, and a
+  person can name another copy (docs/DEPENDENCIES.md).
 
 Trademarks
 ----------

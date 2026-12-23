@@ -37,7 +37,10 @@ bindsym Mod4+Shift+g exec /home/me/Ferestre.AppImage bar toggle
 ## Where it works
 
 - Settings says why when it cannot be used: a Gamescope session, a desktop with
-  neither layer-shell nor XWayland, or a missing gtk4-layer-shell library.
+  neither layer-shell nor XWayland, a missing gtk4-layer-shell library, or a
+  package of Ferestre that comes without the bar.
+- What it needs from your system, and what happens without it, is in
+  [DEPENDENCIES.md](DEPENDENCIES.md#the-in-game-bar-optional).
 - Games started with Steam's overlay kept do not get the bar.
 - With a runtime that cannot hold the controller back from the game
   (`input.bar-suppress`), the controller opens the bar and you use it with the
@@ -45,7 +48,8 @@ bindsym Mod4+Shift+g exec /home/me/Ferestre.AppImage bar toggle
   launch still runs in the game's prefix. Ferestre waits a few seconds for it
   and never ends it.
 - The frame rate comes from a small Vulkan layer. It is not loaded into games
-  with anti-cheat, and your own Vulkan layers stay as they are.
+  with anti-cheat, and your own Vulkan layers stay as they are. A 32-bit game
+  shows none where the package has only the 64-bit layer.
 
 ## If something is wrong
 

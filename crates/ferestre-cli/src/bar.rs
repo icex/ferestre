@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use ferestre_core::accounts::{Profiles, Selection};
 use ferestre_core::bar::launch::{Folder, Game, Prefix, Session};
 use ferestre_core::bar::start::{self as overlay_start, keep_overlay, Program};
-use ferestre_core::bar::{self, trigger, DIR_ENV};
+use ferestre_core::bar::{self, layer_shell, trigger, DIR_ENV};
 use ferestre_core::frames;
 use ferestre_core::launch;
 use ferestre_core::paths::Paths;
@@ -283,6 +283,7 @@ pub fn cmd_overlay(file: Option<PathBuf>) -> Result<ExitCode> {
     let error = std::process::Command::new(&file)
         .env_clear()
         .envs(env)
+        .envs(layer_shell::environment(&paths))
         // systemd starts a user's services in the home folder.
         .current_dir("/")
         .exec();
