@@ -39,7 +39,8 @@ sys.path.insert(0, str(HERE))
 from PIL import Image
 
 # evdev codes, and the Windows virtual keys the game logs for them.
-KEYS = {'esc': 1, 'tab': 15, 'enter': 28, 'a': 30, 'space': 57, 'b': 48, 'c': 46, 'w': 17}
+KEYS = {'esc': 1, 'tab': 15, 'enter': 28, 'a': 30, 'space': 57, 'b': 48, 'c': 46, 'w': 17,
+        'left': 105}
 WIDTH, HEIGHT = 1280, 720
 # What must never reach the game while the panel is open.
 INPUT = ('key', 'char', 'button', 'raw-key', 'raw-button', 'async')
@@ -589,14 +590,15 @@ class Test:
 
     def picture(self, name, opened):
         image = self.session.shot(self.args.out / f'{name}.png')
-        x, y = self.to_pointer(opened['panel'])
-        # Below the buttons, where the panel is plain.
+        # Between the first button and the edge, where the bar is plain.
+        left, top, width, height = opened['panel']
+        x, y = self.to_pointer([left, top + height // 2, 8 * opened['scale'], 0])
         output = next(o for o in self.session.outputs if o[0] <= x < o[0] + o[2])
         scale = image.width / self.session.size[0]
         at = lambda px, py: image.getpixel((round(px * scale), round(py * scale)))
-        panel, beside = at(x, y + 40), at(output[0] + output[2] * .3, output[1] + output[3] * .5)
+        panel, beside = at(x, y), at(output[0] + output[2] * .3, output[1] + output[3] * .5)
         near = lambda a, b: all(abs(p - q) < 40 for p, q in zip(a, b))
-        return self.check(f'{name}: the panel is over the game', near(panel, (29, 32, 39))
+        return self.check(f'{name}: the panel is over the game', near(panel, (28, 28, 30))
                           and beside[0] > 120 and beside[1] < 40 and near(beside, (beside[0], 0, beside[0])),
                           f'panel {panel}, game {beside}')
 
@@ -637,8 +639,9 @@ class Test:
         if how == 'escape':
             self.tap('esc')
         elif how == 'enter':
-            # Tab goes from the last button round to Resume.
-            self.tap('tab')
+            # Performance, Audio, Session, and Resume at the start of the bar.
+            for _ in range(3):
+                self.tap('left')
             self.tap('enter')
         else:
             self.press()

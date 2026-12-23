@@ -71,6 +71,10 @@ pub fn output_of(window: Rect, outputs: &[Output]) -> Option<(Output, Rect)> {
         .max_by_key(|(_, part)| part.area())
 }
 
+/// Left, top, width and height of a part of a window.
+pub type Part = (i16, i16, u16, u16);
+
+#[derive(Clone)]
 pub struct GameWindow {
     pub id: Window,
     pub output: Output,
@@ -145,10 +149,16 @@ impl Lookup {
         Some(Duration::from_millis(millis.into()))
     }
 
-    /// The active window, if it belongs to the launch with this directory.
-    pub fn active_game(&self, bar_dir: &Path) -> Result<GameWindow> {
+    /// The process of the active window, and the window.
+    pub fn active_process(&self) -> Result<(Window, u32)> {
         let id = self.active()?.context("no X11 window is active")?;
         let pid = self.pid(id)?.context("the active window has no process")?;
+        Ok((id, pid))
+    }
+
+    /// The active window, if it belongs to the launch with this directory.
+    pub fn active_game(&self, bar_dir: &Path) -> Result<GameWindow> {
+        let (id, pid) = self.active_process()?;
         if !belongs_to(Path::new("/proc"), pid, bar_dir) {
             bail!("the active window is not this game's");
         }
@@ -221,6 +231,65 @@ impl Lookup {
     fn map_state(&self, window: Window) -> Option<MapState> {
         let cookie = self.conn.get_window_attributes(window).ok()?;
         Some(cookie.reply().ok()?.map_state)
+    }
+
+    /// Cuts a window down to these parts, in its own pixels, or makes it whole
+    /// again. Without a compositor nothing is translucent, and this is what
+    /// keeps the game in sight between the widgets.
+    pub fn cut(&self, window: Window, parts: Option<&[Part]>) -> Result<()> {
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        match parts {
+            Some(parts) => {
+                let parts: Vec<_> = parts
+                    .iter()
+                    .map(|&(x, y, width, height)| Rectangle {
+                        x,
+                        y,
+                        width,
+                        height,
+                    })
+                    .collect();
+                self.conn.shape_rectangles(
+                    SO::SET,
+                    SK::BOUNDING,
+                    ClipOrdering::UNSORTED,
+                    window,
+                    0,
+                    0,
+                    &parts,
+                )?
+            }
+            None => self
+                .conn
+                .shape_mask(SO::SET, SK::BOUNDING, window, 0, 0, x11rb::NONE)?,
+        }
+        .ignore_error();
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    /// Puts one of our windows just over the game's, and so never over a screen
+    /// locker, which is over both.
+    pub fn stack_over(&self, window: Window, game: Window) -> Result<()> {
+        // The window manager may have put the game in a frame.
+        let mut top = game;
+        loop {
+            let parent = self.conn.query_tree(top)?.reply()?.parent;
+            if parent == self.root || parent == x11rb::NONE {
+                break;
+            }
+            top = parent;
+        }
+        let order = self.conn.query_tree(self.root)?.reply()?.children;
+        let at = |window| order.iter().position(|other| *other == window);
+        if at(window) < at(top) {
+            let over = ConfigureWindowAux::new()
+                .sibling(top)
+                .stack_mode(StackMode::ABOVE);
+            self.conn.configure_window(window, &over)?.ignore_error();
+            self.conn.flush()?;
+        }
+        Ok(())
     }
 
     /// Whether the window is still there to go back to.

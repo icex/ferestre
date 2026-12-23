@@ -1,0 +1,1369 @@
+//! What is inside each widget. Each draws the state it is given, in full, and
+//! reports what the player does as an [`Act`].
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ferestre_core::frames::Reading;
+use gtk::prelude::*;
+use gtk::{accessible, glib};
+
+use crate::chat::{CallState, ToChat};
+use crate::draw::{icon, Graph, Icon, POINTS};
+use crate::layout::Kind;
+use crate::state::{
+    Achievement, AudioStatus, Friend, List, Listing, Request, SocialStatus, State, Stop,
+};
+use crate::ui::Later;
+
+/// Something the player did in the bar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Close(&'static str),
+    Request(Request),
+    /// Shows a widget, or closes it if it is there.
+    Toggle(Kind),
+    Pin(Kind),
+    /// Shows a widget.
+    Open(Kind),
+    ResetPlaces,
+    Menu,
+    /// Asks whether to stop the game.
+    AskStop,
+    FocusChat,
+    LeaveChat,
+    Chat(ToChat),
+    Later(Later),
+    Mute(bool),
+    HangUp,
+    RestartChat,
+}
+
+pub type Acts = Rc<dyn Fn(Act)>;
+
+/// Rows shown of a list. Past this it says how many more there are.
+const MAX_ROWS: usize = 200;
+
+// Pieces.
+
+pub fn name(widget: &impl IsA<gtk::Accessible>, text: &str) {
+    widget.update_property(&[accessible::Property::Label(text)]);
+}
+
+pub fn label(text: &str, class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes([class])
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build()
+}
+
+fn wrapped(text: &str, class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes([class])
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .build()
+}
+
+fn column(spacing: i32) -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Vertical, spacing)
+}
+
+fn row(spacing: i32) -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Horizontal, spacing)
+}
+
+pub fn action(text: &str, acts: &Acts, act: Act) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(text)
+        .css_classes(["action"])
+        .build();
+    let acts = acts.clone();
+    button.connect_clicked(move |_| acts(act.clone()));
+    button
+}
+
+pub fn icon_button(name_: &str, shape: &'static str, size: i32) -> (gtk::Button, Icon) {
+    let icon = icon(shape, size);
+    let button = gtk::Button::builder().child(&icon.area).build();
+    name(&button, name_);
+    (button, icon)
+}
+
+fn clear(place: &gtk::Box) {
+    while let Some(child) = place.first_child() {
+        place.remove(&child);
+    }
+}
+
+/// A widget with nothing to show, and why.
+fn message(shape: &'static str, title: &str, text: &str, button: Option<gtk::Button>) -> gtk::Box {
+    let page = column(6);
+    page.add_css_class("body");
+    page.set_valign(gtk::Align::Center);
+    page.set_vexpand(true);
+    let picture = icon(shape, 34);
+    picture.area.set_margin_bottom(4);
+    picture.area.set_opacity(0.8);
+    page.append(&picture.area);
+    for (text, class) in [(title, "strong"), (text, "quiet")] {
+        if text.is_empty() {
+            continue;
+        }
+        let line = wrapped(text, class);
+        line.set_justify(gtk::Justification::Center);
+        line.set_xalign(0.5);
+        line.set_halign(gtk::Align::Center);
+        line.set_max_width_chars(40);
+        page.append(&line);
+    }
+    if let Some(button) = button {
+        button.set_halign(gtk::Align::Center);
+        button.set_margin_top(8);
+        page.append(&button);
+    }
+    page
+}
+
+fn loading(what: &str) -> gtk::Box {
+    message("waiting", what, "", None)
+}
+
+fn time_text(seconds: u64) -> String {
+    match (seconds / 3600, seconds / 60 % 60) {
+        (0, 0) => "Less than a minute".into(),
+        (0, minutes) => format!("{minutes} min"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+fn ago(as_of: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs());
+    match now.saturating_sub(as_of) {
+        0..60 => "just now".into(),
+        seconds => format!("{} ago", time_text(seconds)),
+    }
+}
+
+// Session.
+
+pub struct Session {
+    pub root: gtk::Box,
+    game: gtk::Label,
+    time: gtk::Label,
+    player: gtk::Label,
+    buttons: gtk::Box,
+    stop: gtk::Button,
+    confirm: gtk::Box,
+    keep: gtk::Button,
+    note: gtk::Label,
+}
+
+impl Session {
+    pub fn new(acts: &Acts) -> Rc<Self> {
+        let root = column(10);
+        root.add_css_class("body");
+        let game = label("", "heading");
+        let facts = row(18);
+        let (time, player) = (label("", "strong"), label("", "strong"));
+        for (title, value) in [("PLAYED", &time), ("PLAYER", &player)] {
+            let part = column(2);
+            part.append(&label(title, "section"));
+            part.append(value);
+            facts.append(&part);
+        }
+        let note = wrapped("", "quiet");
+        let buttons = row(8);
+        buttons.set_homogeneous(true);
+        buttons.append(&action("Resume", acts, Act::Close("resume")));
+        let stop = gtk::Button::builder()
+            .label("Stop game")
+            .css_classes(["action"])
+            .build();
+        buttons.append(&stop);
+        let confirm = column(8);
+        confirm.append(&wrapped(
+            "Ask the game to close? What it has not saved may be lost.",
+            "quiet",
+        ));
+        let choice = row(8);
+        choice.set_homogeneous(true);
+        let keep = gtk::Button::builder()
+            .label("Keep playing")
+            .css_classes(["action"])
+            .build();
+        let close = gtk::Button::builder()
+            .label("Close the game")
+            .css_classes(["action", "danger"])
+            .build();
+        choice.append(&keep);
+        choice.append(&close);
+        confirm.append(&choice);
+        confirm.set_visible(false);
+        for part in [game.upcast_ref::<gtk::Widget>(), facts.upcast_ref()] {
+            root.append(part);
+        }
+        root.append(&note);
+        root.append(&buttons);
+        root.append(&confirm);
+        let session = Rc::new(Session {
+            root,
+            game,
+            time,
+            player,
+            buttons,
+            stop,
+            confirm,
+            keep,
+            note,
+        });
+        let on = |button: &gtk::Button, act: fn(&Session)| {
+            let session = Rc::downgrade(&session);
+            button.connect_clicked(move |_| {
+                if let Some(session) = session.upgrade() {
+                    act(&session);
+                }
+            });
+        };
+        on(&session.stop, Session::ask);
+        on(&session.keep, |session| {
+            session.stop_asking();
+        });
+        let (weak, acts) = (Rc::downgrade(&session), acts.clone());
+        close.connect_clicked(move |_| {
+            if let Some(session) = weak.upgrade() {
+                session.stop_asking();
+                session.note.set_label("Asking the game to close…");
+                session.note.set_visible(true);
+                session.stop.set_sensitive(false);
+                acts(Act::Request(Request::Stop));
+            }
+        });
+        session
+    }
+
+    pub fn ask(&self) {
+        if self.stop.is_sensitive() {
+            self.buttons.set_visible(false);
+            self.note.set_visible(false);
+            self.confirm.set_visible(true);
+            // The harmless one.
+            self.keep.grab_focus();
+        }
+    }
+
+    /// Back from the question. False if it was not asked.
+    pub fn stop_asking(&self) -> bool {
+        let asking = self.confirm.is_visible();
+        self.confirm.set_visible(false);
+        self.buttons.set_visible(true);
+        self.note.set_visible(!self.note.label().is_empty());
+        if asking {
+            self.stop.grab_focus();
+        }
+        asking
+    }
+
+    pub fn render(&self, state: &State) {
+        let Some(launch) = &state.launch else { return };
+        self.game.set_label(&launch.name);
+        self.game.set_tooltip_text(Some(&launch.name));
+        let player = match (&state.player_name, &launch.player) {
+            (Some(name), _) => name,
+            (None, Some(_)) => "Signed in",
+            (None, None) => "None",
+        };
+        self.player.set_label(player);
+        // Every way to say no, so that the button never just does nothing.
+        let (text, can) = match state.stop {
+            _ if !launch.can_stop => (
+                "Ferestre can't close this game. Use the game's menu.",
+                false,
+            ),
+            None => ("", true),
+            Some(Stop::Asked) => (
+                "The game was asked to close. It may be saving, or asking you something.",
+                true,
+            ),
+            Some(Stop::Nothing) => (
+                "The game did not take the request. Try again in a moment.",
+                true,
+            ),
+            Some(Stop::Unavailable) => (
+                "The game can't be told apart from another program, so nothing was closed.",
+                true,
+            ),
+            Some(Stop::Busy) => ("The game was asked already.", true),
+            Some(Stop::NoAnswer) => ("No answer yet. The game may still close.", true),
+            Some(Stop::Ended) => ("The game has ended.", false),
+        };
+        self.note.set_label(text);
+        self.note
+            .set_visible(!text.is_empty() && !self.confirm.is_visible());
+        self.stop.set_sensitive(can);
+    }
+
+    pub fn show_time(&self, played: Option<Duration>) {
+        let text = played.map_or_else(|| "Unknown".into(), |time| time_text(time.as_secs()));
+        self.time.set_label(&text);
+    }
+}
+
+// Audio.
+
+pub struct Audio {
+    pub root: gtk::Box,
+    page: gtk::Box,
+    game: gtk::Label,
+    percent: gtk::Label,
+    scale: gtk::Scale,
+    mute: gtk::Button,
+    mute_icon: Icon,
+    muted: Cell<bool>,
+    /// The state is being shown, not changed by the player.
+    showing: Cell<bool>,
+    /// Until when the player's own change counts for more than what the sound
+    /// server last said.
+    held: Cell<Option<std::time::Instant>>,
+}
+
+impl Audio {
+    pub fn new(acts: &Acts) -> Rc<Self> {
+        let root = column(0);
+        let page = column(4);
+        page.add_css_class("body");
+        page.append(&label("GAME VOLUME", "section"));
+        let top = row(8);
+        let game = label("", "strong");
+        game.set_hexpand(true);
+        let percent = label("", "strong");
+        top.append(&game);
+        top.append(&percent);
+        page.append(&top);
+        let line = row(10);
+        let (mute, mute_icon) = icon_button("Mute the game", "audio", 22);
+        mute.add_css_class("round");
+        mute.set_valign(gtk::Align::Center);
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 5.0);
+        scale.set_hexpand(true);
+        scale.set_draw_value(false);
+        name(&scale, "Game volume");
+        line.append(&mute);
+        line.append(&scale);
+        page.append(&line);
+        let audio = Rc::new(Audio {
+            root,
+            page,
+            game,
+            percent,
+            scale,
+            mute,
+            mute_icon,
+            muted: Cell::new(false),
+            showing: Cell::new(false),
+            held: Cell::new(None),
+        });
+        let (weak, send) = (Rc::downgrade(&audio), acts.clone());
+        audio.scale.connect_value_changed(move |scale| {
+            let Some(audio) = weak.upgrade() else { return };
+            audio.percent.set_label(&format!("{:.0}%", scale.value()));
+            if !audio.showing.get() {
+                audio.hold();
+                send(Act::Request(Request::SetVolume(
+                    scale.value().round() / 100.0,
+                )));
+            }
+        });
+        let (weak, send) = (Rc::downgrade(&audio), acts.clone());
+        audio.mute.connect_clicked(move |_| {
+            let Some(audio) = weak.upgrade() else { return };
+            audio.show_muted(!audio.muted.get());
+            audio.hold();
+            send(Act::Request(Request::SetMuted(audio.muted.get())));
+        });
+        audio
+    }
+
+    fn hold(&self) {
+        self.held.set(Some(std::time::Instant::now()));
+    }
+
+    fn show_muted(&self, muted: bool) {
+        self.muted.set(muted);
+        self.mute_icon.set(if muted { "muted" } else { "audio" });
+        let text = if muted {
+            "Unmute the game"
+        } else {
+            "Mute the game"
+        };
+        name(&self.mute, text);
+        self.mute.set_tooltip_text(Some(text));
+        if muted {
+            self.scale.add_css_class("off");
+        } else {
+            self.scale.remove_css_class("off");
+        }
+    }
+
+    pub fn render(&self, state: &State, acts: &Acts) {
+        let again = || {
+            Some(action(
+                "Try again",
+                acts,
+                Act::Request(Request::Refresh(List::Audio)),
+            ))
+        };
+        let page = match state.audio.as_ref().map(|audio| (&audio.status, audio)) {
+            Some((AudioStatus::Ready, audio)) => {
+                self.game
+                    .set_label(state.launch.as_ref().map_or("Game", |launch| &launch.name));
+                // Not under the player's hand.
+                if self
+                    .held
+                    .get()
+                    .is_none_or(|at| at.elapsed() > Duration::from_millis(800))
+                {
+                    self.showing.set(true);
+                    let percent = (audio.volume * 100.0).round();
+                    // Above its own level only if something set it there.
+                    self.scale
+                        .set_range(0.0, if percent > 100.0 { 150.0 } else { 100.0 });
+                    self.scale.set_value(percent);
+                    self.percent.set_label(&format!("{percent:.0}%"));
+                    self.showing.set(false);
+                    self.show_muted(audio.muted);
+                }
+                self.page.clone()
+            }
+            None => loading("Looking for the game's sound…"),
+            Some((AudioStatus::NoMatch, _)) => message(
+                "muted",
+                "The game is silent",
+                "Its volume shows here once it plays something.",
+                None,
+            ),
+            Some((AudioStatus::Ambiguous, _)) => message(
+                "warning",
+                "Can't tell which sound is the game's",
+                "Nothing is changed, so that no other program gets quieter.",
+                again(),
+            ),
+            Some((AudioStatus::Unavailable(why), _)) => message(
+                "warning",
+                "The sound can't be controlled",
+                if why.is_empty() {
+                    "PipeWire did not answer."
+                } else {
+                    why
+                },
+                again(),
+            ),
+        };
+        if self.root.first_child().as_ref() != Some(page.upcast_ref()) {
+            clear(&self.root);
+            self.root.append(&page);
+        }
+    }
+}
+
+// Performance.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rate {
+    pub fps: f64,
+    pub frame_ms: f64,
+    pub low_fps: f64,
+}
+
+/// Where the frame counter is at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Counted {
+    /// No counter in this game.
+    Missing,
+    Waiting,
+    Stopped,
+    Live(Rate),
+}
+
+impl From<Option<Reading>> for Counted {
+    fn from(reading: Option<Reading>) -> Self {
+        match reading {
+            None => Counted::Missing,
+            Some(Reading::Waiting) => Counted::Waiting,
+            Some(Reading::Stale { .. }) => Counted::Stopped,
+            Some(Reading::Live(stats)) => Counted::Live(Rate {
+                fps: stats.fps,
+                frame_ms: stats.frame_time.as_secs_f64() * 1000.0,
+                low_fps: stats.low_fps(),
+            }),
+        }
+    }
+}
+
+const STATS: [(&str, &str); 3] = [
+    ("FPS", "Frames per second"),
+    ("FRAME", "Time per frame"),
+    ("1% LOW", "The slowest frames, as a rate"),
+];
+
+fn stat_text(index: usize, rate: Rate) -> String {
+    match index {
+        0 => format!("{:.0}", rate.fps),
+        1 => format!("{:.1} ms", rate.frame_ms),
+        _ => format!("{:.0}", rate.low_fps),
+    }
+}
+
+fn stat_value(index: usize, rate: Rate) -> f64 {
+    [rate.fps, rate.frame_ms, rate.low_fps][index]
+}
+
+/// The top of the graph: a round number above everything in it.
+fn graph_top(highest: f64) -> f64 {
+    [
+        10.0, 20.0, 30.0, 40.0, 60.0, 80.0, 100.0, 120.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0,
+    ]
+    .into_iter()
+    .find(|top| *top >= highest * 1.05)
+    .unwrap_or_else(|| (highest * 1.05 / 500.0).ceil() * 500.0)
+}
+
+pub struct Performance {
+    pub root: gtk::Box,
+    /// What stays on screen when it is pinned.
+    pub counter: gtk::Box,
+    counter_fps: gtk::Label,
+    counter_time: gtk::Label,
+    page: gtk::Box,
+    stats: Vec<(gtk::Button, gtk::Label)>,
+    number: gtk::Label,
+    about: gtk::Label,
+    graph: Graph,
+    top: gtk::Label,
+    chosen: Cell<usize>,
+    history: RefCell<VecDeque<Option<Rate>>>,
+    now: Cell<Counted>,
+}
+
+impl Performance {
+    pub fn new() -> Rc<Self> {
+        let root = column(0);
+        let page = row(0);
+        let list = column(0);
+        list.set_margin_top(6);
+        let stats: Vec<_> = STATS
+            .iter()
+            .map(|(title, about)| {
+                let line = row(10);
+                let title = label(title, "strong");
+                title.set_hexpand(true);
+                let value = label("--", "value");
+                value.set_width_chars(7);
+                value.set_xalign(1.0);
+                line.append(&title);
+                line.append(&value);
+                let button = gtk::Button::builder()
+                    .child(&line)
+                    .css_classes(["stat"])
+                    .tooltip_text(*about)
+                    .build();
+                list.append(&button);
+                (button, value)
+            })
+            .collect();
+        page.append(&list);
+        let right = column(0);
+        right.set_hexpand(true);
+        right.set_margin_start(16);
+        right.set_margin_end(14);
+        right.set_margin_top(8);
+        right.set_margin_bottom(10);
+        let head = row(0);
+        let number = label("--", "number");
+        number.set_hexpand(true);
+        let top = label("", "note");
+        top.set_valign(gtk::Align::End);
+        head.append(&number);
+        head.append(&top);
+        let about = label("", "note");
+        let graph = Graph::new();
+        graph.area.set_margin_top(4);
+        name(&graph.area, "The last minute");
+        let foot = row(0);
+        let span = label("60 SECONDS", "note");
+        span.set_hexpand(true);
+        foot.append(&span);
+        foot.append(&label("0", "note"));
+        foot.set_margin_top(3);
+        right.append(&head);
+        right.append(&about);
+        right.append(&graph.area);
+        right.append(&foot);
+        page.append(&right);
+
+        let counter = row(12);
+        counter.add_css_class("panel");
+        counter.add_css_class("counter");
+        let (counter_fps, counter_time) = (label("", "value"), label("", "quiet"));
+        counter.append(&counter_fps);
+        counter.append(&counter_time);
+
+        let performance = Rc::new(Performance {
+            root,
+            counter,
+            counter_fps,
+            counter_time,
+            page,
+            stats,
+            number,
+            about,
+            graph,
+            top,
+            chosen: Cell::new(0),
+            history: RefCell::default(),
+            now: Cell::new(Counted::Missing),
+        });
+        for (index, (button, _)) in performance.stats.iter().enumerate() {
+            let weak = Rc::downgrade(&performance);
+            button.connect_clicked(move |_| {
+                if let Some(performance) = weak.upgrade() {
+                    performance.chosen.set(index);
+                    performance.render();
+                }
+            });
+        }
+        performance
+    }
+
+    /// For another game.
+    pub fn forget(&self) {
+        self.history.borrow_mut().clear();
+        self.now.set(Counted::Missing);
+    }
+
+    /// Half a second has passed.
+    pub fn add(&self, counted: Counted) {
+        let mut history = self.history.borrow_mut();
+        if history.len() == POINTS {
+            history.pop_front();
+        }
+        history.push_back(match counted {
+            Counted::Live(rate) => Some(rate),
+            _ => None,
+        });
+        drop(history);
+        self.now.set(counted);
+        self.render();
+    }
+
+    pub fn render(&self) {
+        let now = self.now.get();
+        let (fps, time) = match now {
+            Counted::Live(rate) => (
+                format!("{:.0} FPS", rate.fps),
+                format!("{:.1} ms", rate.frame_ms),
+            ),
+            _ => ("-- FPS".into(), String::new()),
+        };
+        self.counter_fps.set_label(&fps);
+        self.counter_time.set_label(&time);
+        self.counter_time.set_visible(!time.is_empty());
+        let page = match now {
+            Counted::Missing => message(
+                "performance",
+                "No frame counter for this game",
+                "It counts DirectX and Vulkan games, and stays out of games with anti-cheat.",
+                None,
+            ),
+            Counted::Waiting => loading("Waiting for the first frames…"),
+            Counted::Stopped | Counted::Live(_) => self.page.clone(),
+        };
+        if self.root.first_child().as_ref() != Some(page.upcast_ref()) {
+            clear(&self.root);
+            self.root.append(&page);
+        }
+        let chosen = self.chosen.get();
+        for (index, (button, value)) in self.stats.iter().enumerate() {
+            let text = match now {
+                Counted::Live(rate) => stat_text(index, rate),
+                _ => "--".into(),
+            };
+            value.set_label(&text);
+            name(button, &format!("{}: {text}", STATS[index].1));
+            if index == chosen {
+                button.add_css_class("on");
+                self.number.set_label(&text);
+            } else {
+                button.remove_css_class("on");
+            }
+        }
+        self.about.set_label(match now {
+            Counted::Stopped => "No new frames",
+            _ => STATS[chosen].1,
+        });
+        let history = self.history.borrow();
+        let values = || {
+            history
+                .iter()
+                .map(|rate| rate.map(|rate| stat_value(chosen, rate)))
+        };
+        let top = graph_top(values().flatten().fold(0.0, f64::max));
+        self.top.set_label(&format!("{top:.0}"));
+        self.graph.show(values(), top);
+    }
+}
+
+// The two lists.
+
+/// Why a list cannot be shown, and whether trying again can help.
+fn trouble(status: &SocialStatus, list: List) -> Option<(&'static str, String, String, bool)> {
+    let what = match list {
+        List::Friends => "Friends",
+        _ => "Achievements",
+    };
+    let (shape, title, text, again) = match status {
+        SocialStatus::Loading | SocialStatus::Ready => return None,
+        SocialStatus::Offline => (
+            "offline",
+            "Can't reach Xbox".into(),
+            "Check the connection. The game goes on without it.".into(),
+            true,
+        ),
+        SocialStatus::SignInNeeded => (
+            "account",
+            "Sign in to see this".into(),
+            "This Player's sign-in has ended. Sign in again in Ferestre's window.".into(),
+            false,
+        ),
+        SocialStatus::Refused => (
+            "lock",
+            format!("Xbox does not show {} here", what.to_lowercase()),
+            "The account's privacy or family settings may not allow it.".into(),
+            true,
+        ),
+        SocialStatus::TooOld => (
+            "update",
+            format!("{what} need a newer Xodus client"),
+            "Update it in Ferestre's settings.".into(),
+            false,
+        ),
+        SocialStatus::Throttled { retry_after_s } => (
+            "waiting",
+            "Xbox asks to wait".into(),
+            format!("It is tried again in {}.", {
+                let text = time_text(*retry_after_s);
+                if *retry_after_s < 60 {
+                    "less than a minute".into()
+                } else {
+                    text
+                }
+            }),
+            false,
+        ),
+    };
+    Some((shape, title, text, again))
+}
+
+/// A list with a heading, or what stands in its place.
+struct Page {
+    root: gtk::Box,
+    list: List,
+}
+
+impl Page {
+    fn new(list: List) -> Self {
+        Page {
+            root: column(0),
+            list,
+        }
+    }
+
+    fn show<T>(
+        &self,
+        listing: &Listing<T>,
+        acts: &Acts,
+        empty: (&'static str, &str, &str),
+        head: impl FnOnce(&gtk::Box),
+        rows: impl FnOnce(&gtk::Box),
+    ) {
+        let focused = self.focused_row();
+        let scrolled = self.scroll().map(|scroll| scroll.vadjustment().value());
+        clear(&self.root);
+        let again = || action("Try again", acts, Act::Request(Request::Refresh(self.list)));
+        let mut trouble = trouble(&listing.status, self.list);
+        if let (Some(trouble), Some(text)) = (&mut trouble, &listing.message) {
+            trouble.2.clone_from(text);
+        }
+        if listing.items.is_empty() {
+            let page = match trouble {
+                Some((shape, title, text, can)) => message(shape, &title, &text, can.then(again)),
+                None if listing.status == SocialStatus::Loading => loading("Loading…"),
+                None => message(empty.0, empty.1, empty.2, None),
+            };
+            self.root.append(&page);
+            return;
+        }
+        let top = column(6);
+        top.set_margin_top(12);
+        top.set_margin_bottom(10);
+        top.set_margin_start(16);
+        top.set_margin_end(16);
+        head(&top);
+        if trouble.is_some() || listing.stale {
+            let why = trouble.map_or_else(|| "Not up to date".into(), |(_, title, _, _)| title);
+            let when = listing
+                .as_of
+                .map_or(String::new(), |at| format!(" · from {}", ago(at)));
+            top.append(&wrapped(&format!("{why}{when}"), "note"));
+        }
+        self.root.append(&top);
+        let line = gtk::Box::builder().css_classes(["line"]).build();
+        self.root.append(&line);
+        let list = column(0);
+        list.set_margin_start(6);
+        list.set_margin_end(6);
+        list.set_margin_top(4);
+        list.set_margin_bottom(6);
+        rows(&list);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&list)
+            .focusable(false)
+            .build();
+        self.root.append(&scroll);
+        // An update must not take the player's place in the list.
+        if let Some(value) = scrolled {
+            let adjustment = scroll.vadjustment();
+            glib::idle_add_local_once(move || adjustment.set_value(value));
+        }
+        if let Some(index) = focused {
+            let row = list
+                .observe_children()
+                .item(index)
+                .and_downcast::<gtk::Widget>();
+            if let Some(row) = row {
+                row.grab_focus();
+            }
+        }
+    }
+
+    fn scroll(&self) -> Option<gtk::ScrolledWindow> {
+        self.root.last_child().and_downcast()
+    }
+
+    fn focused_row(&self) -> Option<u32> {
+        let list = self
+            .scroll()?
+            .child()?
+            .first_child()
+            .and_downcast::<gtk::Box>()?;
+        list.observe_children()
+            .iter::<glib::Object>()
+            .position(|child| {
+                child
+                    .ok()
+                    .and_downcast::<gtk::Widget>()
+                    .is_some_and(|child| child.has_focus())
+            })
+            .map(|index| index as u32)
+    }
+}
+
+/// One line of a list. It takes the focus so that a controller can scroll.
+fn list_row(accessible: &str) -> gtk::Box {
+    let line = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .css_classes(["row"])
+        .focusable(true)
+        .accessible_role(gtk::AccessibleRole::ListItem)
+        .build();
+    name(&line, accessible);
+    line
+}
+
+fn more(list: &gtk::Box, count: usize) {
+    if count > MAX_ROWS {
+        let rest = label(&format!("And {} more", count - MAX_ROWS), "note");
+        rest.set_margin_start(10);
+        rest.set_margin_top(6);
+        rest.set_margin_bottom(6);
+        list.append(&rest);
+    }
+}
+
+pub struct Achievements(Page);
+
+impl Achievements {
+    pub fn new() -> Self {
+        Achievements(Page::new(List::Achievements))
+    }
+
+    pub fn root(&self) -> &gtk::Box {
+        &self.0.root
+    }
+
+    pub fn render(&self, state: &State, acts: &Acts) {
+        if state
+            .launch
+            .as_ref()
+            .is_some_and(|launch| launch.title_id.is_none())
+        {
+            clear(&self.0.root);
+            self.0.root.append(&message(
+                "achievements",
+                "Xbox games only",
+                "This game does not say which Xbox title it is.",
+                None,
+            ));
+            return;
+        }
+        let listing = &state.achievements;
+        let items = &listing.items;
+        let done = items.iter().filter(|item| item.unlocked);
+        let earned: u64 = done.clone().map(|item| item.gamerscore).sum();
+        let possible: u64 = items.iter().map(|item| item.gamerscore).sum();
+        let done = done.count();
+        let empty = (
+            "achievements",
+            "No achievements",
+            "This game does not have any.",
+        );
+        self.0.show(
+            listing,
+            acts,
+            empty,
+            |top| {
+                let line = row(8);
+                let count = label(&format!("{done} of {} unlocked", items.len()), "strong");
+                count.set_hexpand(true);
+                line.append(&count);
+                line.append(&label(
+                    &format!("{earned} / {possible} Gamerscore"),
+                    "quiet",
+                ));
+                top.append(&line);
+                top.append(&bar(done as f64 / items.len() as f64));
+            },
+            |list| {
+                // Nearest to done first, then the locked ones, then the rest.
+                let mut sorted: Vec<_> = items.iter().collect();
+                sorted.sort_by_key(|item| {
+                    let percent = item.progress.as_ref().map_or(0, |p| p.percent.min(100));
+                    (item.unlocked, item.secret, 100 - percent)
+                });
+                for item in sorted.into_iter().take(MAX_ROWS) {
+                    list.append(&achievement_row(item));
+                }
+                more(list, items.len());
+            },
+        );
+    }
+}
+
+fn bar(share: f64) -> gtk::ProgressBar {
+    gtk::ProgressBar::builder()
+        .fraction(share.clamp(0.0, 1.0))
+        .css_classes(["thin"])
+        .valign(gtk::Align::Center)
+        .hexpand(true)
+        .build()
+}
+
+fn achievement_title(item: &Achievement) -> &str {
+    match &item.name {
+        Some(name) => name,
+        None if item.secret => "Secret achievement",
+        None => "Achievement",
+    }
+}
+
+fn achievement_row(item: &Achievement) -> gtk::Box {
+    let title = achievement_title(item);
+    let state = if item.unlocked { "unlocked" } else { "locked" };
+    let line = list_row(&format!("{title}, {state}, {} Gamerscore", item.gamerscore));
+    line.append(&badge(item));
+    let text = column(2);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    text.append(&label(title, "strong"));
+    let about = item.description.as_deref().unwrap_or(if item.secret {
+        "Keep playing to find out"
+    } else {
+        ""
+    });
+    if !about.is_empty() {
+        let about = wrapped(about, "quiet");
+        about.set_lines(2);
+        about.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.append(&about);
+    }
+    if let Some(progress) = item.progress.as_ref().filter(|_| !item.unlocked) {
+        let part = row(8);
+        part.append(&bar(progress.percent as f64 / 100.0));
+        part.append(&label(&format!("{}%", progress.percent), "note"));
+        text.append(&part);
+    }
+    line.append(&text);
+    let score = label(&item.gamerscore.to_string(), "strong");
+    score.set_valign(gtk::Align::Center);
+    line.append(&score);
+    line
+}
+
+fn badge(item: &Achievement) -> gtk::Box {
+    let face = gtk::Box::builder()
+        .css_classes(["face"])
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .build();
+    let shape = match item {
+        item if item.unlocked => "check",
+        item if item.secret => "lock",
+        _ => "achievements",
+    };
+    if item.unlocked {
+        face.add_css_class("done");
+    }
+    let picture = icon(shape, 20).area;
+    picture.set_hexpand(true);
+    face.append(&picture);
+    // Only the picture inside it, and not the badge in its row.
+    face.set_hexpand(false);
+    face
+}
+
+/// What appears when one unlocks.
+pub fn unlock_notice(item: &Achievement) -> gtk::Box {
+    let line = row(14);
+    line.add_css_class("panel");
+    line.add_css_class("notice");
+    line.append(&badge(item));
+    let text = column(1);
+    text.append(&label("Achievement unlocked", "quiet"));
+    let title = label(
+        &format!(
+            "{} · {} Gamerscore",
+            achievement_title(item),
+            item.gamerscore
+        ),
+        "strong",
+    );
+    title.set_max_width_chars(44);
+    text.append(&title);
+    line.append(&text);
+    line
+}
+
+pub struct Friends(Page);
+
+impl Friends {
+    pub fn new() -> Self {
+        Friends(Page::new(List::Friends))
+    }
+
+    pub fn root(&self) -> &gtk::Box {
+        &self.0.root
+    }
+
+    pub fn render(&self, state: &State, acts: &Acts) {
+        let items = &state.friends.items;
+        let (online, others): (Vec<_>, Vec<_>) = items.iter().partition(|f| is_online(f));
+        let empty = (
+            "friends",
+            "No friends on the list yet",
+            "Add some in the Xbox app or on its site.",
+        );
+        self.0.show(
+            &state.friends,
+            acts,
+            empty,
+            |top| {
+                let text = format!("{} of {} online", online.len(), items.len());
+                top.append(&label(&text, "strong"));
+            },
+            |list| {
+                let mut left = MAX_ROWS;
+                for (title, group) in [("ONLINE", &online), ("NOT ONLINE", &others)] {
+                    if group.is_empty() || left == 0 {
+                        continue;
+                    }
+                    let head = label(&format!("{title} ({})", group.len()), "section");
+                    head.set_margin_start(10);
+                    head.set_margin_top(8);
+                    head.set_margin_bottom(4);
+                    list.append(&head);
+                    for friend in group.iter().take(left) {
+                        list.append(&friend_row(friend));
+                    }
+                    left = left.saturating_sub(group.len());
+                }
+                more(list, items.len());
+            },
+        );
+    }
+}
+
+fn is_online(friend: &Friend) -> bool {
+    friend
+        .state
+        .as_deref()
+        .is_some_and(|state| !state.eq_ignore_ascii_case("offline"))
+}
+
+fn friend_row(friend: &Friend) -> gtk::Box {
+    let playing = friend.playing.first();
+    let about = match (friend.state.as_deref(), playing) {
+        (None, _) => "Status not shared".to_string(),
+        (Some(_), Some(playing)) => {
+            let game = playing.name.as_deref().unwrap_or("Playing");
+            match playing.rich_presence.as_deref() {
+                Some(more) if !more.is_empty() && more != game => format!("{game} · {more}"),
+                _ => game.to_string(),
+            }
+        }
+        (Some(state), None) => state.to_string(),
+    };
+    let line = list_row(&format!("{}, {about}", friend.gamertag));
+    let online = is_online(friend);
+    let face = gtk::Overlay::new();
+    let letter = friend.gamertag.chars().next().unwrap_or('?');
+    let initial = label(&letter.to_uppercase().to_string(), "face");
+    initial.set_xalign(0.5);
+    face.set_child(Some(&initial));
+    face.set_valign(gtk::Align::Center);
+    let dot = gtk::Box::builder()
+        .css_classes(["dot"])
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .build();
+    if online {
+        dot.add_css_class("online");
+    }
+    face.add_overlay(&dot);
+    line.append(&face);
+    let text = column(1);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    text.append(&label(&friend.gamertag, "strong"));
+    text.append(&label(&about, "quiet"));
+    line.append(&text);
+    line
+}
+
+// Chat.
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ChatPhase {
+    #[default]
+    Off,
+    Starting,
+    Ready,
+    /// It said why, or did not start.
+    Unavailable(String),
+    Crashed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Call {
+    pub state: CallState,
+    pub site: String,
+    pub muted: bool,
+}
+
+/// The frame around the chat's own window, and the controls of a call.
+pub struct ChatRoom {
+    pub root: gtk::Box,
+    /// The chat's window goes over this.
+    pub hole: gtk::Box,
+    strip: gtk::Box,
+}
+
+pub fn call_text(call: &Call) -> String {
+    let site = match call.site.as_str() {
+        "" => "Call".to_string(),
+        site => {
+            let mut letters = site.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).collect()
+        }
+    };
+    match (call.state, call.muted) {
+        (CallState::Ringing, _) => format!("{site}: ringing"),
+        (_, true) => format!("{site}: on a call, muted"),
+        _ => format!("{site}: on a call"),
+    }
+}
+
+/// Mute and hang up, for the bar and the chat.
+pub fn call_buttons(call: &Call, acts: &Acts, class: &str) -> [gtk::Button; 2] {
+    let (muted, hang_up) = (call.muted, "Hang up");
+    let text = if muted {
+        "Turn the microphone on"
+    } else {
+        "Mute the microphone"
+    };
+    let (mute, _) = icon_button(text, if muted { "mic-off" } else { "mic" }, 22);
+    let (end, _) = icon_button(hang_up, "hang-up", 22);
+    if muted {
+        mute.add_css_class("on");
+    }
+    for (button, text, act) in [
+        (&mute, text, Act::Mute(!muted)),
+        (&end, hang_up, Act::HangUp),
+    ] {
+        button.add_css_class(class);
+        button.set_tooltip_text(Some(text));
+        let acts = acts.clone();
+        button.connect_clicked(move |_| acts(act.clone()));
+    }
+    end.add_css_class("bad");
+    [mute, end]
+}
+
+impl ChatRoom {
+    pub fn new() -> Self {
+        let root = column(0);
+        let hole = column(0);
+        hole.set_vexpand(true);
+        let strip = row(8);
+        strip.set_visible(false);
+        strip.set_margin_start(16);
+        strip.set_margin_end(12);
+        strip.set_margin_top(8);
+        strip.set_margin_bottom(8);
+        root.append(&hole);
+        root.append(&strip);
+        ChatRoom { root, hole, strip }
+    }
+
+    pub fn render(&self, phase: &ChatPhase, call: &Call, acts: &Acts) {
+        clear(&self.hole);
+        let again = |text| Some(action(text, acts, Act::RestartChat));
+        match phase {
+            ChatPhase::Ready => {}
+            ChatPhase::Off | ChatPhase::Starting => {
+                self.hole.append(&loading("Starting the chat…"))
+            }
+            ChatPhase::Unavailable(why) => self.hole.append(&message(
+                "chat",
+                "Chat is not available",
+                why,
+                again("Try again"),
+            )),
+            ChatPhase::Crashed => self.hole.append(&message(
+                "warning",
+                "The chat stopped",
+                "The game and the rest of the bar are not affected. A call has ended.",
+                again("Start it again"),
+            )),
+        }
+        clear(&self.strip);
+        self.strip.set_visible(call.state != CallState::None);
+        let text = label(&call_text(call), "strong");
+        text.set_hexpand(true);
+        self.strip.append(&text);
+        for button in call_buttons(call, acts, "round") {
+            self.strip.append(&button);
+        }
+    }
+}
+
+// Settings.
+
+pub struct Settings {
+    pub root: gtk::Box,
+    counter: gtk::Button,
+    controller: gtk::Label,
+}
+
+impl Settings {
+    pub fn new(acts: &Acts) -> Self {
+        let root = column(12);
+        root.add_css_class("body");
+        let counter = action("", acts, Act::Pin(Kind::Performance));
+        let places = action("Put widgets back in place", acts, Act::ResetPlaces);
+        root.append(&label("ON SCREEN", "section"));
+        root.append(&counter);
+        root.append(&places);
+        let line = label("CONTROLLER", "section");
+        line.set_margin_top(6);
+        root.append(&line);
+        let controller = wrapped("", "quiet");
+        root.append(&controller);
+        root.append(&wrapped(
+            "The button and the shortcut that open the bar are in Ferestre's settings.",
+            "quiet",
+        ));
+        Settings {
+            root,
+            counter,
+            controller,
+        }
+    }
+
+    pub fn render(&self, counter: bool, controller: &str) {
+        self.counter.set_label(if counter {
+            "Hide the FPS counter while playing"
+        } else {
+            "Keep the FPS counter on screen"
+        });
+        self.controller.set_label(controller);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_read_well() {
+        assert_eq!(time_text(30), "Less than a minute");
+        assert_eq!(time_text(61), "1 min");
+        assert_eq!(time_text(3 * 3600 + 125), "3 h 2 min");
+    }
+
+    #[test]
+    fn the_graph_has_room_above_its_highest_value() {
+        assert_eq!(graph_top(0.0), 10.0);
+        assert_eq!(graph_top(60.0), 80.0);
+        assert_eq!(graph_top(144.0), 200.0);
+        assert_eq!(graph_top(980.0), 1500.0);
+    }
+
+    #[test]
+    fn every_trouble_says_something() {
+        for status in [
+            SocialStatus::Offline,
+            SocialStatus::SignInNeeded,
+            SocialStatus::Refused,
+            SocialStatus::TooOld,
+            SocialStatus::Throttled { retry_after_s: 90 },
+        ] {
+            for list in [List::Friends, List::Achievements] {
+                let (_, title, text, _) = trouble(&status, list).unwrap();
+                assert!(!title.is_empty() && !text.is_empty());
+            }
+        }
+        assert!(trouble(&SocialStatus::Ready, List::Friends).is_none());
+    }
+
+    #[test]
+    fn a_hidden_friend_is_not_called_offline() {
+        let friend = |state: Option<&str>| Friend {
+            state: state.map(Into::into),
+            ..Friend::default()
+        };
+        assert!(is_online(&friend(Some("Online"))) && is_online(&friend(Some("Away"))));
+        assert!(!is_online(&friend(Some("Offline"))) && !is_online(&friend(None)));
+    }
+}

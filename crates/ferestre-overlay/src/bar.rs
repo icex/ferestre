@@ -1,27 +1,37 @@
 //! The panel: opening it over the game, and closing it so that the game sees
 //! nothing of what closed it.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use ferestre_core::bar::overlay::Overlay;
+use ferestre_core::bar::{Launch, PAD_CAPABILITY};
+use ferestre_core::frames::Reader;
+use futures_util::StreamExt;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, glib, graphene};
 use serde_json::json;
 
-use crate::game::{GameWindow, Lookup, Rect};
+use crate::chat::{CallState, Chat, FromChat, Output, ToChat};
+use crate::game::{GameWindow, Lookup, Part, Rect};
 use crate::layer::LayerShell;
+use crate::layout::{Kind, Store};
 use crate::lock;
+use crate::pads::Pads;
+use crate::passive::{part_of, Passive, Screen};
 use crate::pause::PauseFile;
+use crate::state::{Achievement, Request, Sources, Update};
 use crate::sway::Sway;
+use crate::ui::{PadSupport, Ui};
+use crate::widgets::{unlock_notice, Act, Call, ChatPhase, Counted};
 use crate::x11::{Focus, Grabber};
-use crate::{emit, Options};
+use crate::{emit, theme, Options};
 
-const WIDTH: i32 = 360;
-const MARGIN: i32 = 16;
 /// How long the desktop gets to hand over the input before the panel gives up.
 /// The first time includes setting up the graphics driver.
 const INPUT_DEADLINE: Duration = Duration::from_secs(5);
@@ -36,20 +46,30 @@ const OPEN_LIFE: Duration = Duration::from_secs(2);
 /// On X11, how long the keyboard and mouse are kept from everything else with
 /// nobody using them. A screen locker on a timer needs them after that.
 const IDLE_LIMIT: Duration = Duration::from_secs(30);
-
-const CSS: &str = "
-window.bar { background: rgba(0, 0, 0, 0.35); }
-.bar-panel { background: #1d2027; color: #f2f3f5; border-radius: 14px; padding: 20px; }
-.bar-panel.square { border-radius: 0; }
-.bar-panel .bar-title { font-size: 1.4em; font-weight: bold; }
-.bar-panel button { background: #323743; color: #f2f3f5; border: none; box-shadow: none; padding: 10px; }
-.bar-panel button:hover { background: #414858; }
-.bar-panel button:focus { outline: 3px solid #7cc4ff; outline-offset: 1px; }
-";
+/// The page fades out for this long before the game gets its input back.
+const FADE: Duration = Duration::from_millis(110);
+const TICK: Duration = Duration::from_millis(100);
+/// How often the pads are read, and how far the chat's pointer goes in that
+/// time with the stick pushed all the way.
+const PAD_TICK: Duration = Duration::from_millis(8);
+const POINTER_STEP: f64 = 9.0;
+/// How often the pinned widgets look at the game and its frames.
+const PIN_TICK: Duration = Duration::from_millis(500);
+const NOTICE: Duration = Duration::from_secs(6);
+/// A launch says with this that its game minimizes itself without the focus.
+const KEEP_FOCUS_CAPABILITY: &str = "bar.keep-focus";
 
 pub enum Shell {
     Layer(LayerShell),
     X11(Box<Grabber>),
+}
+
+/// Which games there are to open over.
+pub enum Games {
+    /// The one of `--bar-dir`.
+    One(PathBuf),
+    /// Those registered with the login's overlay.
+    Registered(Arc<Overlay>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,16 +88,39 @@ enum Held {
     Touch,
 }
 
+/// What the bar needs of the launch it opened over.
+struct Opened {
+    launch: Launch,
+    dir: PathBuf,
+    pause: Option<PauseFile>,
+    frames: Option<Reader>,
+}
+
+/// The chat's program, and what it was last told.
+#[derive(Default)]
+struct ChatSide {
+    chat: Option<Chat>,
+    /// Counts the programs started: events of an earlier one do not count.
+    number: u32,
+    place: Option<[i32; 4]>,
+    /// Its window has the keyboard.
+    focused: bool,
+    /// The pointer is over its window, on X11.
+    pointer: bool,
+}
+
 pub struct Bar {
     shell: Shell,
     window: gtk::Window,
-    panel: gtk::Box,
-    buttons: Vec<gtk::Button>,
-    bar_dir: PathBuf,
-    keep_focus: bool,
+    pub ui: Rc<Ui>,
+    sources: Rc<dyn Sources>,
+    games: Games,
+    /// Set by `--input`: for every game.
+    always_keep_focus: bool,
+    keep_focus: Cell<bool>,
     lookup: Lookup,
     sway: Option<Sway>,
-    pause: Option<PauseFile>,
+    context: RefCell<Option<Opened>>,
     phase: Cell<Phase>,
     game: RefCell<Option<GameWindow>>,
     /// The window's place, in the coordinates the session's pointer uses, and
@@ -89,50 +132,52 @@ pub struct Bar {
     pointer: Cell<Option<(f64, f64)>>,
     held: RefCell<HashSet<Held>>,
     closing: Cell<Option<(&'static str, Instant)>>,
+    /// The page is fading out, and the bar closes after that.
+    fading: Cell<bool>,
+    /// Opened again while it was fading out.
+    reopen: Cell<bool>,
     /// Whether the panel has the X11 grabs.
     grabbed: Cell<bool>,
     /// The panel did not have the focus at the last look.
     unfocused: Cell<bool>,
+    ticks: Cell<u32>,
+    pads: RefCell<Option<Pads>>,
+    chat: RefCell<ChatSide>,
+    /// The window's parts, where it is cut to them.
+    cut: RefCell<Option<Vec<Part>>>,
+    pins: RefCell<Vec<Passive>>,
+    notice: RefCell<Option<Passive>>,
+    notices: RefCell<VecDeque<Achievement>>,
+    /// Another display method is needed for this game.
+    pub restart: OnceCell<Box<dyn Fn()>>,
 }
 
 impl Bar {
-    pub fn new(options: &Options, shell: Shell) -> Result<Rc<Self>> {
+    pub fn new(
+        options: &Options,
+        shell: Shell,
+        games: Games,
+        sources: Rc<dyn Sources>,
+    ) -> Result<Rc<Self>> {
         let lookup = Lookup::connect().context("no X11 display to find the game on")?;
-        let pause = PauseFile::open(&options.bar_dir);
-        if let Err(error) = &pause {
-            // The bar still works with a keyboard and mouse.
-            emit(json!({"event": "no-controller", "reason": format!("{error:#}")}));
-        }
-        let css = gtk::CssProvider::new();
-        css.load_from_data(CSS);
-        gtk::style_context_add_provider_for_display(
-            &gdk::Display::default().context("no display")?,
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        theme::install(&gdk::Display::default().context("no display")?);
+        let own: Rc<OnceCell<Weak<Bar>>> = Rc::default();
+        let to = own.clone();
+        let ui = Ui::new(
+            Store::open(options.layout.clone()),
+            Rc::new(move |act| {
+                if let Some(bar) = to.get().and_then(Weak::upgrade) {
+                    bar.act(act);
+                }
+            }),
         );
-
-        let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        panel.add_css_class("bar-panel");
-        panel.set_halign(gtk::Align::End);
-        let title = gtk::Label::builder()
-            .label(&options.title)
-            .css_classes(["bar-title"])
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .xalign(0.0)
-            .build();
-        panel.append(&title);
-        let buttons: Vec<_> = ["Resume", "Session", "Audio", "Performance"]
-            .map(gtk::Button::with_label)
-            .to_vec();
-        for button in &buttons {
-            panel.append(button);
-        }
         let window = gtk::Window::builder()
             .title("Ferestre bar")
             .decorated(false)
             .css_classes(["bar"])
-            .child(&panel)
+            .child(&ui.root)
             .build();
+        ui.follow_focus(&window);
         if let Shell::Layer(layer) = &shell {
             layer.prepare(&window);
         }
@@ -145,12 +190,13 @@ impl Bar {
             shell,
             sway,
             window,
-            panel,
-            buttons,
-            bar_dir: options.bar_dir.clone(),
-            keep_focus: options.keep_focus,
+            ui,
+            sources,
+            games,
+            always_keep_focus: options.keep_focus,
+            keep_focus: Cell::new(options.keep_focus),
             lookup,
-            pause: pause.ok(),
+            context: RefCell::new(None),
             phase: Cell::new(Phase::Closed),
             game: RefCell::new(None),
             origin: Cell::new((0, 0, 1)),
@@ -158,26 +204,68 @@ impl Bar {
             pointer: Cell::new(None),
             held: RefCell::default(),
             closing: Cell::new(None),
+            fading: Cell::new(false),
+            reopen: Cell::new(false),
             grabbed: Cell::new(false),
             unfocused: Cell::new(false),
+            ticks: Cell::new(0),
+            pads: RefCell::new(None),
+            chat: RefCell::default(),
+            cut: RefCell::new(None),
+            pins: RefCell::default(),
+            notice: RefCell::new(None),
+            notices: RefCell::default(),
+            restart: OnceCell::new(),
         });
+        let _ = own.set(Rc::downgrade(&bar));
+        if let Games::One(dir) = &bar.games {
+            let id = "0000000000000000".to_string();
+            let own = std::process::id();
+            let launch = Launch {
+                id,
+                pid: own,
+                start_time: ferestre_core::bar::start_time(Path::new("/proc"), own).unwrap_or(0),
+                name: options.title.clone(),
+                product_id: "TEST".into(),
+                title_id: None,
+                player: None,
+                capabilities: options.capabilities.clone(),
+                can_stop: false,
+            };
+            bar.enter(dir, launch);
+        }
         bar.connect();
         Ok(bar)
     }
 
-    fn connect(self: &Rc<Self>) {
-        for button in &self.buttons {
-            let bar = Rc::downgrade(self);
-            button.connect_clicked(move |button| {
-                let Some(bar) = bar.upgrade() else { return };
-                let label = button.label().unwrap_or_default();
-                if label == "Resume" {
-                    bar.request_close("resume");
-                } else {
-                    emit(json!({"event": "pressed", "button": label.as_str()}));
-                }
-            });
+    /// Makes this the launch the bar is about.
+    fn enter(&self, dir: &Path, launch: Launch) {
+        if let Some(context) = &mut *self.context.borrow_mut() {
+            if context.launch.id == launch.id {
+                context.launch = launch.clone();
+                drop(launch);
+                return;
+            }
         }
+        let pause = PauseFile::open(dir);
+        if let Err(error) = &pause {
+            // The bar still works with a keyboard and mouse.
+            emit(json!({"event": "no-controller", "reason": format!("{error:#}")}));
+        }
+        self.context.replace(Some(Opened {
+            launch: launch.clone(),
+            dir: dir.into(),
+            pause: pause.ok(),
+            frames: None,
+        }));
+        self.sources.launch(&launch);
+        self.ui.update(Update {
+            launch: Some(launch),
+            ..Update::default()
+        });
+    }
+
+    fn connect(self: &Rc<Self>) {
         let events = gtk::EventControllerLegacy::new();
         events.set_propagation_phase(gtk::PropagationPhase::Capture);
         let bar = Rc::downgrade(self);
@@ -190,7 +278,10 @@ impl Bar {
         let own_session = matches!(self.shell, Shell::X11(_)) && !self.lookup.nested;
         lock::watch(own_session, move || {
             if let Some(bar) = bar.upgrade() {
+                bar.tell_chat(ToChat::Lock);
                 bar.finish_close("locked");
+                // Nothing of the game over a lock screen.
+                bar.drop_pins();
             }
         });
         // The output went away, or the desktop closed the surface.
@@ -201,10 +292,81 @@ impl Bar {
             }
             glib::Propagation::Stop
         });
+        let bar = Rc::downgrade(self);
+        let _ = self.ui.changed.set(Box::new(move || {
+            // Once the page has been laid out.
+            let bar = bar.clone();
+            glib::timeout_add_local_once(Duration::from_millis(25), move || {
+                if let Some(bar) = bar.upgrade() {
+                    bar.follow_page();
+                }
+            });
+        }));
+    }
+
+    /// What the player did in the bar.
+    fn act(self: &Rc<Self>, act: Act) {
+        if self.closing.get().is_some() && !matches!(act, Act::Request(Request::Watch(..))) {
+            return;
+        }
+        if !matches!(
+            act,
+            Act::Menu | Act::Request(Request::Watch(..)) | Act::Later(_)
+        ) {
+            self.ui.close_menu();
+        }
+        match act {
+            Act::Close(reason) => self.request_close(reason),
+            Act::Request(request) => self.sources.request(request),
+            Act::Toggle(kind) => {
+                emit(json!({"event": "pressed", "button": kind.title()}));
+                self.leave_chat();
+                self.ui.toggle(kind);
+                self.start_chat_if_shown();
+            }
+            Act::Open(kind) => {
+                self.ui.show(kind);
+                self.start_chat_if_shown();
+            }
+            Act::Pin(kind) => self.ui.pin(kind),
+            Act::ResetPlaces => self.ui.reset_places(),
+            Act::Menu => self.ui.menu(),
+            Act::AskStop => self.ui.ask_stop(),
+            Act::Mute(on) => self.tell_chat(ToChat::Mute { on }),
+            Act::HangUp => self.tell_chat(ToChat::HangUp),
+            Act::RestartChat => {
+                self.chat.take();
+                self.set_chat_phase(ChatPhase::Off);
+                self.start_chat_if_shown();
+            }
+            Act::FocusChat => {
+                self.ui.set_in_chat(true);
+                self.tell_chat(ToChat::Focus { on: true });
+            }
+            Act::LeaveChat => self.leave_chat(),
+            Act::Chat(line) => self.tell_chat(line),
+            Act::Later(later) => {
+                later.run(&self.ui);
+                self.start_chat_if_shown();
+            }
+        }
+    }
+
+    /// News from the workers.
+    pub fn update(self: &Rc<Self>, mut update: Update) {
+        if let Some(achievement) = update.unlocked.take() {
+            self.notices.borrow_mut().push_back(achievement);
+            self.show_notice();
+        }
+        if let (Games::One(dir), Some(launch)) = (&self.games, &update.launch) {
+            // A test says which launch this is.
+            self.enter(dir, launch.clone());
+        }
+        self.ui.update(update);
     }
 
     pub fn toggle(self: &Rc<Self>) {
-        if self.phase.get() == Phase::Closed {
+        if self.phase.get() == Phase::Closed || self.fading.get() {
             self.open();
         } else {
             self.request_close("command");
@@ -213,6 +375,8 @@ impl Bar {
 
     pub fn open(self: &Rc<Self>) {
         if self.phase.get() != Phase::Closed {
+            // On its way out: the desktop has to put the game in front first.
+            self.reopen.set(self.fading.get());
             return;
         }
         if let Err(error) = self.try_open() {
@@ -220,69 +384,127 @@ impl Bar {
         }
     }
 
-    fn try_open(self: &Rc<Self>) -> Result<()> {
-        let game = self.lookup.active_game(&self.bar_dir)?;
-        match &self.shell {
-            Shell::Layer(layer) => {
+    /// The game in front, if it is one of ours.
+    fn find_game(&self) -> Result<(GameWindow, PathBuf, Launch)> {
+        match &self.games {
+            Games::One(dir) => {
+                let game = self.lookup.active_game(dir)?;
+                let launch = self.context.borrow().as_ref().map(|c| c.launch.clone());
+                Ok((game, dir.clone(), launch.context("no launch")?))
+            }
+            Games::Registered(overlay) => {
+                let (_, pid) = self.lookup.active_process()?;
+                let launch = overlay
+                    .launch_of(pid)
+                    .context("the active window is not a game Ferestre started")?;
+                let dir = overlay.folder(&launch.id).context("the game has ended")?;
+                Ok((self.lookup.active_game(&dir)?, dir, launch))
+            }
+        }
+    }
+
+    /// The game's output as GTK sees it, and the whole of it in GTK's pixels.
+    fn screen(&self, game: &GameWindow) -> Result<(Screen, Rect)> {
+        let (x, y, width, height) = match &self.shell {
+            Shell::Layer(_) => {
                 let monitor = monitor_named(&game.output.name)
                     .with_context(|| format!("no output is called {}", game.output.name))?;
                 let area = monitor.geometry();
+                let screen = Screen {
+                    monitor: Some(monitor),
+                    corner: (area.x(), area.y()),
+                    scale: 1,
+                };
                 let whole = Rect {
                     x: 0,
                     y: 0,
                     width: area.width(),
                     height: area.height(),
                 };
-                self.lay_out(whole, game.output.rect.convert(game.visible, whole), MARGIN);
-                layer.set_monitor(&self.window, &monitor);
-                self.origin.set((area.x(), area.y(), 1));
+                return Ok((screen, whole));
+            }
+            Shell::X11(_) => {
+                WidgetExt::realize(&self.window);
+                let output = game.output.rect;
+                (output.x, output.y, output.width, output.height)
+            }
+        };
+        let scale = self.window.scale_factor();
+        // Rounded up, so that no strip of the output is left out.
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: (width + scale - 1) / scale,
+            height: (height + scale - 1) / scale,
+        };
+        let screen = Screen {
+            monitor: None,
+            corner: (x, y),
+            scale,
+        };
+        Ok((screen, whole))
+    }
+
+    fn try_open(self: &Rc<Self>) -> Result<()> {
+        let (game, dir, launch) = self.find_game()?;
+        let keep_focus = self.always_keep_focus || self.wants_keep_focus(&launch);
+        if keep_focus && self.can_restart_for_focus() {
+            self.restart_for_focus();
+            bail!("starting again for a game that needs the focus");
+        }
+        self.keep_focus
+            .set(keep_focus && matches!(self.shell, Shell::X11(_)));
+        self.enter(&dir, launch);
+        self.drop_pins();
+        self.notice.take();
+        let (screen, whole) = self.screen(&game)?;
+        match &self.shell {
+            Shell::Layer(layer) => {
+                if let Some(monitor) = &screen.monitor {
+                    layer.set_monitor(&self.window, monitor);
+                }
+                layer.hold_keyboard(&self.window, true);
             }
             Shell::X11(grabber) => {
-                WidgetExt::realize(&self.window);
-                let scale = self.window.scale_factor();
-                // Without a compositor nothing is translucent, and a window
-                // over the whole output would hide the game. It is then only
-                // as large as the panel, and the pointer grab still catches
-                // clicks around it.
-                let (covered, margin) = if WidgetExt::display(&self.window).is_composited() {
-                    self.panel.remove_css_class("square");
-                    (game.output.rect, MARGIN)
-                } else {
-                    self.panel.add_css_class("square");
-                    let part = game.visible;
-                    let width = WIDTH.min(part.width / scale - 2 * MARGIN) * scale;
-                    let panel = Rect {
-                        x: part.x + part.width - width - MARGIN * scale,
-                        y: part.y + MARGIN * scale,
-                        width,
-                        height: part.height - 2 * MARGIN * scale,
-                    };
-                    (panel, 0)
-                };
-                // Rounded up, so that no strip of the output is left out.
-                let whole = Rect {
-                    x: 0,
-                    y: 0,
-                    width: (covered.width + scale - 1) / scale,
-                    height: (covered.height + scale - 1) / scale,
-                };
-                let visible = game.visible.intersect(covered).unwrap_or(covered);
-                self.lay_out(whole, covered.convert(visible, whole), margin);
                 self.window.set_default_size(whole.width, whole.height);
-                if !grabber.prepare(&self.window, covered.x, covered.y) {
-                    anyhow::bail!("this is not an X11 window");
+                if !grabber.prepare(&self.window, screen.corner.0, screen.corner.1) {
+                    bail!("this is not an X11 window");
                 }
-                self.origin.set((covered.x, covered.y, scale));
+                let see_through = WidgetExt::display(&self.window).is_composited();
+                if see_through {
+                    self.window.remove_css_class("square");
+                } else {
+                    self.window.add_css_class("square");
+                }
+                // Without a compositor nothing is translucent, and a window
+                // over the whole output would hide the game. It is then cut to
+                // its parts, and the pointer grab still catches clicks around
+                // them. Until it knows its parts it has none.
+                let parts = (!see_through).then(Vec::new);
+                if let Some(id) = grabber.id(&self.window) {
+                    self.lookup.cut(id, parts.as_deref())?;
+                }
+                self.cut.replace(parts);
             }
         }
+        self.origin
+            .set((screen.corner.0, screen.corner.1, screen.scale));
+        let support = self.pad_support();
+        let family = self.pads.borrow().as_ref().and_then(Pads::family);
+        self.ui.open(part_of(&game, whole), support, family);
         self.held.borrow_mut().clear();
         self.closing.set(None);
         self.unfocused.set(false);
+        self.fading.set(false);
+        self.reopen.set(false);
+        self.ticks.set(0);
         self.game.replace(Some(game));
         self.phase.set(Phase::Opening);
         self.pause(OPENING_LIFE);
-        self.buttons[0].grab_focus();
+        self.count_frames();
         self.window.present();
+        self.ui.focus_first();
+        self.fade(true);
 
         let bar = Rc::downgrade(self);
         let deadline = Instant::now() + INPUT_DEADLINE;
@@ -308,28 +530,89 @@ impl Bar {
         Ok(())
     }
 
-    /// Puts the panel along the right side of `part`, the game's piece of the
-    /// window.
-    fn lay_out(&self, whole: Rect, part: Rect, margin: i32) {
-        let panel = &self.panel;
-        panel.set_size_request(WIDTH.min(part.width - 2 * margin), part.height - 2 * margin);
-        panel.set_margin_top(part.y + margin);
-        panel.set_margin_end(whole.width - part.x - part.width + margin);
-        panel.set_margin_bottom(whole.height - part.y - part.height + margin);
+    fn pad_support(&self) -> PadSupport {
+        let context = self.context.borrow();
+        let paused = context
+            .as_ref()
+            .is_some_and(|c| c.pause.is_some() && c.launch.provides(PAD_CAPABILITY));
+        if !paused {
+            return PadSupport::OldRuntime;
+        }
+        let mut pads = self.pads.borrow_mut();
+        if pads.is_none() {
+            *pads = Pads::open();
+        }
+        if pads.is_some() {
+            PadSupport::Yes
+        } else {
+            PadSupport::NoLibrary
+        }
+    }
+
+    fn fade(&self, shown: bool) {
+        // Without a compositor the window is only its parts, and stays solid.
+        if shown {
+            self.window.add_css_class("dim");
+            self.ui.fade_in();
+        } else {
+            self.window.remove_css_class("dim");
+            self.ui.fade_out();
+        }
+    }
+
+    /// Games in exclusive fullscreen minimize themselves without the focus.
+    /// The launch says so, or it was seen to happen.
+    pub fn wants_keep_focus(&self, launch: &Launch) -> bool {
+        launch.provides(KEEP_FOCUS_CAPABILITY) || self.ui.needs_keep_focus(&launch.product_id)
+    }
+
+    /// Whether the other display method would do better: layer-shell always
+    /// takes the focus. On Sway neither works.
+    fn can_restart_for_focus(&self) -> bool {
+        matches!(self.shell, Shell::Layer(_)) && self.sway.is_none() && self.restart.get().is_some()
+    }
+
+    pub fn restart_for_focus(self: &Rc<Self>) {
+        if self.can_restart_for_focus()
+            && self.phase.get() == Phase::Closed
+            && self.ui.call.borrow().state == CallState::None
+        {
+            if let Some(restart) = self.restart.get() {
+                restart();
+            }
+        }
+    }
+
+    /// Reads the frame counter once.
+    fn count_frames(&self) {
+        let mut context = self.context.borrow_mut();
+        let reading = context.as_mut().and_then(|context| {
+            if context.frames.is_none() {
+                context.frames = Reader::open(&context.dir).ok();
+            }
+            context.frames.as_ref()?.read().ok()
+        });
+        drop(context);
+        self.ui.performance.add(Counted::from(reading));
     }
 
     fn has_input(&self) -> bool {
-        let drawn = self.window.is_mapped() && self.buttons[0].width() > 0;
+        let drawn = self.window.is_mapped() && self.ui.home_width() > 0;
+        if drawn {
+            self.cut_to_parts();
+        }
         drawn
             && match &self.shell {
                 Shell::Layer(_) => self.window.is_active(),
                 Shell::X11(grabber) => {
                     grabber.raise(&self.window);
-                    if !self.keep_focus && self.focus.get().is_none() {
+                    let keep_focus = self.keep_focus.get();
+                    if !keep_focus && self.focus.get().is_none() {
                         self.focus.set(grabber.take_focus(&self.window));
                     }
-                    let focused = self.keep_focus || self.focus.get().is_some();
-                    self.grabbed.set(focused && grabber.grab(&self.window));
+                    let focused = keep_focus || self.focus.get().is_some();
+                    self.grabbed
+                        .set(focused && grabber.grab(&self.window, true));
                     self.grabbed.get()
                 }
             }
@@ -340,6 +623,35 @@ impl Bar {
         if let Shell::X11(grabber) = &self.shell {
             self.pointer.set(grabber.pointer(&self.window));
         }
+        self.report_opened();
+        self.start_chat_if_shown();
+        self.follow_page();
+        if self.pads.borrow().is_some() {
+            let bar = Rc::downgrade(self);
+            glib::timeout_add_local(PAD_TICK, move || {
+                match bar.upgrade().filter(|bar| bar.phase.get() == Phase::Open) {
+                    Some(bar) => {
+                        bar.read_pads();
+                        glib::ControlFlow::Continue
+                    }
+                    None => glib::ControlFlow::Break,
+                }
+            });
+        }
+        let bar = Rc::downgrade(self);
+        glib::timeout_add_local(TICK, move || {
+            match bar.upgrade().filter(|bar| bar.phase.get() == Phase::Open) {
+                Some(bar) => {
+                    bar.tick();
+                    glib::ControlFlow::Continue
+                }
+                None => glib::ControlFlow::Break,
+            }
+        });
+    }
+
+    /// Says where everything is, in the coordinates the session's pointer uses.
+    fn report_opened(&self) {
         let (x, y, scale) = self.origin.get();
         let place = |widget: &gtk::Widget| {
             let bounds = widget.compute_bounds(&self.window)?;
@@ -351,13 +663,16 @@ impl Bar {
                 (bounds.height() * scale as f32) as i32,
             ])
         };
-        let buttons: serde_json::Map<_, _> = self
-            .buttons
+        let (home, buttons) = self.ui.home();
+        let buttons: serde_json::Map<_, _> = buttons
             .iter()
-            .map(|button| {
-                let label = button.label().unwrap_or_default().to_string();
-                (label, json!(place(button.upcast_ref())))
-            })
+            .map(|(name, button)| (name.to_string(), json!(place(button))))
+            .collect();
+        let widgets: serde_json::Map<_, _> = self
+            .ui
+            .visible()
+            .into_iter()
+            .map(|kind| (kind.title().into(), json!(place(&self.ui.frame(kind)))))
             .collect();
         let output = self
             .game
@@ -368,24 +683,419 @@ impl Bar {
             "event": "opened",
             "output": output,
             "scale": self.window.scale_factor(),
-            "panel": place(self.panel.upcast_ref()),
+            "panel": place(&home),
             "buttons": buttons,
+            "widgets": widgets,
         }));
-        let bar = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            match bar.upgrade().filter(|bar| bar.phase.get() == Phase::Open) {
-                Some(bar) => {
-                    bar.tick();
-                    glib::ControlFlow::Continue
+    }
+
+    fn read_pads(self: &Rc<Self>) {
+        let pointer = self.ui.is_in_chat();
+        let events = self.pads.borrow_mut().as_mut().map(|p| p.poll(pointer));
+        let Some(events) = events.filter(|_| self.closing.get().is_none()) else {
+            return;
+        };
+        for (family, press) in events.presses {
+            self.ui.press(family, press);
+            if self.closing.get().is_some() {
+                return;
+            }
+        }
+        if self.ui.is_in_chat() && events.stick != (0.0, 0.0) {
+            let (x, y) = events.stick;
+            self.tell_chat(ToChat::Pointer {
+                dx: x * POINTER_STEP,
+                dy: y * POINTER_STEP,
+            });
+        }
+    }
+
+    // The chat.
+
+    fn tell_chat(&self, line: ToChat) {
+        if let Some(chat) = &self.chat.borrow().chat {
+            chat.send(line);
+        }
+    }
+
+    fn output(&self) -> Option<Output> {
+        let (x, y, scale) = self.origin.get();
+        let name = self.game.borrow().as_ref()?.output.name.clone();
+        let (x, y) = (x / scale, y / scale);
+        Some(Output { name, x, y })
+    }
+
+    fn set_chat_phase(&self, phase: ChatPhase) {
+        self.ui.chat_phase.replace(phase);
+        self.ui.render_call();
+    }
+
+    /// It is a browser, so it is started only when somebody wants to see it.
+    fn start_chat_if_shown(self: &Rc<Self>) {
+        if *self.ui.chat_phase.borrow() != ChatPhase::Off
+            || !self.ui.visible().contains(&Kind::Chat)
+            || self.phase.get() == Phase::Closed
+        {
+            return;
+        }
+        let display = match &self.shell {
+            Shell::Layer(_) => "layer",
+            Shell::X11(_) => "x11",
+        };
+        let output = self.output();
+        let player = self
+            .context
+            .borrow()
+            .as_ref()
+            .and_then(|context| context.launch.player.clone());
+        match Chat::start(player, display, output) {
+            Ok((chat, mut events)) => {
+                let mut side = self.chat.borrow_mut();
+                let number = side.number + 1;
+                *side = ChatSide {
+                    chat: Some(chat),
+                    number,
+                    ..ChatSide::default()
+                };
+                drop(side);
+                self.set_chat_phase(ChatPhase::Starting);
+                let bar = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    while let Some(event) = events.next().await {
+                        let Some(bar) = bar.upgrade() else { return };
+                        if bar.chat.borrow().number != number {
+                            return;
+                        }
+                        bar.chat_says(event);
+                    }
+                });
+            }
+            Err(error) => {
+                let text = if error.kind() == std::io::ErrorKind::NotFound {
+                    "Ferestre's chat program is not installed.".to_string()
+                } else {
+                    format!("It did not start: {error}.")
+                };
+                self.set_chat_phase(ChatPhase::Unavailable(text));
+            }
+        }
+    }
+
+    fn chat_says(self: &Rc<Self>, event: FromChat) {
+        match event {
+            FromChat::Ready => self.set_chat_phase(ChatPhase::Ready),
+            FromChat::Unavailable { reason } => {
+                self.leave_chat();
+                self.set_chat_phase(ChatPhase::Unavailable(reason));
+            }
+            FromChat::Focused if self.phase.get() == Phase::Open => {
+                self.chat.borrow_mut().focused = true;
+                match &self.shell {
+                    Shell::Layer(layer) => layer.hold_keyboard(&self.window, false),
+                    Shell::X11(grabber) => {
+                        // Its keys go to the window with the focus from now on.
+                        grabber.ungrab(&self.window);
+                        self.grabbed.set(false);
+                    }
                 }
-                None => glib::ControlFlow::Break,
+                self.ui.set_in_chat(true);
+            }
+            FromChat::Focused => {}
+            FromChat::CloseRequest => {
+                self.leave_chat();
+                if self.ui.visible().contains(&Kind::Chat) {
+                    self.ui.toggle(Kind::Chat);
+                }
+            }
+            FromChat::Call { site, state, muted } => {
+                self.ui.call.replace(Call {
+                    state,
+                    site: site.unwrap_or_default(),
+                    muted,
+                });
+                self.ui.render_call();
+                self.end_chat_without_game();
+            }
+            FromChat::WantKeyboard { on } => self.ui.want_keyboard(on),
+            FromChat::Error { code } => {
+                emit(json!({"event": "chat-error", "code": code}));
+            }
+            FromChat::Ended => {
+                self.leave_chat();
+                self.ui.call.take();
+                if let Some(chat) = self.chat.take().chat {
+                    chat.quit(false);
+                }
+                // One that said why it cannot work has said more than this.
+                if !matches!(
+                    *self.ui.chat_phase.borrow(),
+                    ChatPhase::Unavailable(_) | ChatPhase::Off
+                ) {
+                    self.set_chat_phase(ChatPhase::Crashed);
+                } else {
+                    self.ui.render_call();
+                }
+            }
+        }
+        self.follow_page();
+    }
+
+    /// The input comes back from the chat's window.
+    fn leave_chat(&self) {
+        let was = {
+            let mut chat = self.chat.borrow_mut();
+            chat.pointer = false;
+            std::mem::take(&mut chat.focused)
+        };
+        if was {
+            self.tell_chat(ToChat::Focus { on: false });
+        }
+        if was && self.phase.get() == Phase::Open {
+            match &self.shell {
+                Shell::Layer(layer) => layer.hold_keyboard(&self.window, true),
+                Shell::X11(grabber) => {
+                    if !self.keep_focus.get() {
+                        grabber.take_focus(&self.window);
+                    }
+                    self.grabbed.set(grabber.grab(&self.window, true));
+                }
+            }
+            // The desktop may need a moment.
+            self.unfocused.set(false);
+        }
+        self.ui.set_in_chat(false);
+    }
+
+    /// The chat stays for a call, and goes with the last game otherwise.
+    fn end_chat_without_game(&self) {
+        let no_game = self.context.borrow().is_none();
+        if no_game && self.ui.call.borrow().state == CallState::None {
+            let side = self.chat.take();
+            self.chat.borrow_mut().number = side.number + 1;
+            if let Some(chat) = side.chat {
+                chat.quit(false);
+            }
+            self.set_chat_phase(ChatPhase::Off);
+        }
+    }
+
+    /// The launch the bar was last about has ended.
+    pub fn launches_changed(self: &Rc<Self>) {
+        let Games::Registered(overlay) = &self.games else {
+            return;
+        };
+        let launches = overlay.launches();
+        let id = self.context.borrow().as_ref().map(|c| c.launch.id.clone());
+        if id.is_some_and(|id| launches.iter().all(|launch| launch.id != id)) {
+            self.finish_close("game-gone");
+            self.drop_pins();
+            self.notices.borrow_mut().clear();
+            self.notice.take();
+            self.context.take();
+            if launches.is_empty() {
+                self.tell_chat(ToChat::GameGone);
+                self.end_chat_without_game();
+            }
+        }
+        if launches.iter().any(|launch| self.wants_keep_focus(launch)) {
+            self.restart_for_focus();
+        }
+    }
+
+    /// Whether no game is left, and no call either.
+    pub fn is_without_games(&self) -> bool {
+        matches!(&self.games, Games::Registered(overlay) if overlay.launches().is_empty())
+            && self.ui.call.borrow().state == CallState::None
+    }
+
+    /// What depends on where the page's parts are.
+    fn follow_page(&self) {
+        if self.phase.get() == Phase::Closed {
+            return;
+        }
+        self.cut_to_parts();
+        let place = self
+            .ui
+            .chat_place()
+            .filter(|_| self.phase.get() == Phase::Open && !self.fading.get())
+            .map(|place| {
+                let whole = |value: f32| value.round() as i32;
+                [
+                    whole(place.x()),
+                    whole(place.y()),
+                    whole(place.width()),
+                    whole(place.height()),
+                ]
+            });
+        let before = std::mem::replace(&mut self.chat.borrow_mut().place, place);
+        if before == place {
+            return;
+        }
+        match place {
+            Some([x, y, width, height]) => {
+                let output = self.output();
+                self.tell_chat(ToChat::Place {
+                    x,
+                    y,
+                    width,
+                    height,
+                    output,
+                });
+                if before.is_none() {
+                    self.tell_chat(ToChat::Show);
+                }
+            }
+            None => {
+                self.tell_chat(ToChat::Hide);
+                self.leave_chat();
+            }
+        }
+    }
+
+    /// Without a compositor: the window is only where its parts are.
+    fn cut_to_parts(&self) {
+        let (Shell::X11(grabber), Some(before)) = (&self.shell, &mut *self.cut.borrow_mut()) else {
+            return;
+        };
+        let scale = self.origin.get().2 as f32;
+        let parts: Vec<_> = self
+            .ui
+            .rects()
+            .iter()
+            .map(|part| {
+                (
+                    (part.x() * scale) as i16,
+                    (part.y() * scale) as i16,
+                    (part.width() * scale).ceil() as u16,
+                    (part.height() * scale).ceil() as u16,
+                )
+            })
+            .collect();
+        if *before != parts {
+            if let Some(id) = grabber.id(&self.window) {
+                let _ = self.lookup.cut(id, Some(&parts));
+            }
+            *before = parts;
+        }
+    }
+
+    // What stays while the bar is closed.
+
+    fn drop_pins(&self) {
+        self.pins.borrow_mut().clear();
+        self.ui.give_back_pins();
+    }
+
+    /// Leaves the pinned widgets on screen, and watches the game for them.
+    /// With nothing pinned nothing is left running.
+    fn show_pins(self: &Rc<Self>, game: GameWindow) {
+        let Ok((screen, _)) = self.screen(&game) else {
+            return;
+        };
+        self.drop_pins();
+        let pins: Vec<_> = self
+            .ui
+            .take_pins()
+            .into_iter()
+            .map(|(_, widget, at)| Passive::show(&self.shell, &screen, &widget, at))
+            .collect();
+        if pins.is_empty() {
+            return;
+        }
+        self.pins.replace(pins);
+        let bar = Rc::downgrade(self);
+        let id = game.id;
+        glib::timeout_add_local(PIN_TICK, move || {
+            let Some(bar) = bar
+                .upgrade()
+                .filter(|bar| bar.phase.get() == Phase::Closed && !bar.pins.borrow().is_empty())
+            else {
+                return glib::ControlFlow::Break;
+            };
+            if !bar.lookup.exists(id) {
+                bar.drop_pins();
+                return glib::ControlFlow::Break;
+            }
+            // Only over the game, and not over what the player went to.
+            let shown = bar.lookup.active_client() == Some(id) && bar.lookup.is_shown(id);
+            for pin in &*bar.pins.borrow() {
+                pin.set_shown(shown);
+                if let (true, Shell::X11(grabber)) = (shown, &bar.shell) {
+                    if let Some(pin) = grabber.id(pin.window()) {
+                        let _ = bar.lookup.stack_over(pin, id);
+                    }
+                }
+            }
+            if shown {
+                bar.count_frames();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// The next notice, if none is on screen. It is not kept for later when the
+    /// game is not in front: the list has it.
+    fn show_notice(self: &Rc<Self>) {
+        if self.notice.borrow().is_some() {
+            return;
+        }
+        let Some(achievement) = self.notices.borrow_mut().pop_front() else {
+            return;
+        };
+        let open = self.phase.get() != Phase::Closed;
+        let game = if open {
+            self.game.borrow().clone()
+        } else {
+            self.find_game().ok().map(|(game, ..)| game)
+        };
+        let Some((game, Ok((screen, whole)))) = game.map(|game| {
+            let screen = self.screen(&game);
+            (game, screen)
+        }) else {
+            self.notices.borrow_mut().clear();
+            return;
+        };
+        let area = part_of(&game, whole);
+        let notice = unlock_notice(&achievement);
+        // Measured with the look it will have.
+        let probe = gtk::Window::builder()
+            .css_classes(["passive"])
+            .child(&notice)
+            .build();
+        let (_, width, ..) = notice.measure(gtk::Orientation::Horizontal, -1);
+        let (_, height, ..) = notice.measure(gtk::Orientation::Vertical, width);
+        probe.set_child(gtk::Widget::NONE);
+        probe.destroy();
+        let width = width.min(area.width - 32);
+        let at = Rect {
+            x: area.x + (area.width - width) / 2,
+            y: area.y + area.height - height - if open { 90 } else { 56 },
+            width,
+            height,
+        };
+        let shown = Passive::show(&self.shell, &screen, notice.upcast_ref(), at);
+        self.notice.replace(Some(shown));
+        emit(json!({"event": "notice", "id": achievement.id}));
+        let bar = Rc::downgrade(self);
+        glib::timeout_add_local_once(NOTICE, move || {
+            if let Some(bar) = bar.upgrade() {
+                bar.notice.take();
+                bar.show_notice();
             }
         });
     }
 
     fn pause(&self, at_most: Duration) {
-        if let Some(pause) = &self.pause {
+        let context = self.context.borrow();
+        if let Some(pause) = context.as_ref().and_then(|c| c.pause.as_ref()) {
             pause.pause(at_most);
+        }
+    }
+
+    fn resume(&self) {
+        let context = self.context.borrow();
+        if let Some(pause) = context.as_ref().and_then(|c| c.pause.as_ref()) {
+            pause.resume();
         }
     }
 
@@ -404,7 +1114,11 @@ impl Bar {
 
     /// Whether the open panel has lost the focus. This is how switching to a
     /// native Wayland window shows, which X11 does not know.
+    /// The chat's window having it is not that.
     fn lost_focus(&self) -> bool {
+        if self.chat.borrow().focused {
+            return false;
+        }
         match &self.shell {
             Shell::Layer(_) => !self.window.is_active(),
             Shell::X11(grabber) => self.focus.get().is_some() && !grabber.has_focus(&self.window),
@@ -416,32 +1130,78 @@ impl Bar {
     fn mind_grabs(&self, grabber: &Grabber) -> Option<&'static str> {
         // A Wayland compositor locks the screen whatever XWayland's programs do.
         let idle = !self.lookup.nested && self.lookup.idle().is_some_and(|idle| idle > IDLE_LIMIT);
-        if idle && self.keep_focus {
+        if idle && self.keep_focus.get() {
             // The game has the focus, and would get the next key.
             return Some("idle");
         }
+        let keyboard = !self.chat.borrow().focused;
+        let over_chat = grabber
+            .pointer(&self.window)
+            .is_some_and(|at| self.is_over_chat(at));
+        if self.chat.borrow().place.is_some() && over_chat {
+            // Clicks there are the chat's. Everything else on this output is
+            // under this window or that one.
+            self.let_pointer_out(grabber);
+            return None;
+        }
+        self.chat.borrow_mut().pointer = false;
         if idle {
             if self.grabbed.replace(false) {
                 grabber.ungrab(&self.window);
             }
         } else if !self.grabbed.get() {
-            self.grabbed.set(grabber.grab(&self.window));
+            self.grabbed.set(grabber.grab(&self.window, keyboard));
             if !self.grabbed.get() {
                 return Some("locked");
             }
         }
-        if self.grabbed.get() {
+        // The chat's window is over this one.
+        if self.grabbed.get() && self.chat.borrow().place.is_none() {
             // Not over a screen locker.
             grabber.raise(&self.window);
         }
         None
     }
 
+    /// A place in X11 pixels, against the chat's window.
+    fn is_over_chat(&self, (x, y): (f64, f64)) -> bool {
+        let (left, top, scale) = self.origin.get();
+        let Some([cx, cy, width, height]) = self.chat.borrow().place else {
+            return false;
+        };
+        let (x, y) = (
+            (x - f64::from(left)) / f64::from(scale) - f64::from(cx),
+            (y - f64::from(top)) / f64::from(scale) - f64::from(cy),
+        );
+        (0.0..f64::from(width)).contains(&x) && (0.0..f64::from(height)).contains(&y)
+    }
+
+    fn let_pointer_out(&self, grabber: &Grabber) {
+        if !std::mem::replace(&mut self.chat.borrow_mut().pointer, true) {
+            grabber.free_pointer(&self.window);
+            self.grabbed.set(false);
+        }
+    }
+
     fn tick(self: &Rc<Self>) {
         self.pause(OPEN_LIFE);
+        let ticks = self.ticks.get() + 1;
+        self.ticks.set(ticks);
+        if ticks.is_multiple_of(5) && self.ui.is_watched(Kind::Performance) {
+            self.count_frames();
+        }
+        if ticks.is_multiple_of(10) {
+            self.ui.show_clock();
+        }
+        self.follow_page();
         let game = self.game.borrow().as_ref().map(|game| game.id);
         if !game.is_some_and(|id| self.lookup.exists(id)) {
             return self.finish_close("game-gone");
+        }
+        if let Some(id) = game.filter(|_| self.is_learning()) {
+            if !self.lookup.is_shown(id) {
+                return self.learn_keep_focus();
+            }
         }
         // The focus alone can be away for a moment, so that takes two looks.
         let unfocused = self.lost_focus();
@@ -460,6 +1220,25 @@ impl Bar {
         }
     }
 
+    /// Whether to notice a game that minimizes itself.
+    fn is_learning(&self) -> bool {
+        matches!(self.games, Games::Registered(_)) && self.sway.is_none() && !self.keep_focus.get()
+    }
+
+    /// The game went away when the bar took the focus. The next time the bar
+    /// leaves the focus alone.
+    fn learn_keep_focus(self: &Rc<Self>) {
+        let product = self
+            .context
+            .borrow()
+            .as_ref()
+            .map(|context| context.launch.product_id.clone());
+        if let Some(product) = product {
+            self.ui.set_keep_focus(&product);
+        }
+        self.finish_close("minimized");
+    }
+
     /// Watches everything that reaches the window, before its buttons do.
     fn event(self: &Rc<Self>, event: &gdk::Event) -> glib::Propagation {
         let down = matches!(
@@ -473,6 +1252,16 @@ impl Bar {
         } else if event.is::<gdk::TouchEvent>() {
             Held::Touch
         } else {
+            if let (Shell::X11(grabber), Some((x, y))) = (&self.shell, event.position()) {
+                let (left, top, scale) = self.origin.get();
+                let on_screen = (
+                    f64::from(left) + x * f64::from(scale),
+                    f64::from(top) + y * f64::from(scale),
+                );
+                if self.phase.get() == Phase::Open && self.is_over_chat(on_screen) {
+                    self.let_pointer_out(grabber);
+                }
+            }
             // Focus changes among them: GTK has to see those to know that the
             // window is active.
             return glib::Propagation::Proceed;
@@ -483,12 +1272,19 @@ impl Bar {
         if event.event_type() == gdk::EventType::TouchUpdate {
             return glib::Propagation::Proceed;
         }
-        if down {
-            let key = event.downcast_ref::<gdk::KeyEvent>();
-            match key.map(|key| key.keyval()) {
-                Some(gdk::Key::Escape) => self.request_close_after("escape"),
-                None if !self.is_inside(event) => self.request_close_after("outside"),
-                _ => {}
+        let mut own = false;
+        if down && self.closing.get().is_none() {
+            if let Some(key) = event.downcast_ref::<gdk::KeyEvent>() {
+                own = self.ui.key(key.keyval(), key.modifier_state());
+                if !own && key.keyval() == gdk::Key::Escape {
+                    self.request_close_after("escape");
+                }
+            } else {
+                // The player is back from the chat's window.
+                self.leave_chat();
+                if !self.is_inside(event) {
+                    self.request_close_after("outside");
+                }
             }
         }
         if down {
@@ -497,7 +1293,11 @@ impl Bar {
             self.held.borrow_mut().remove(&held);
         }
         if self.closing.get().is_none() {
-            return glib::Propagation::Proceed;
+            return if own {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            };
         }
         self.close_if_released();
         glib::Propagation::Stop
@@ -508,12 +1308,11 @@ impl Bar {
             return false;
         };
         let (left, top) = self.window.surface_transform();
-        self.panel.compute_bounds(&self.window).is_some_and(|area| {
-            area.contains_point(&gtk::graphene::Point::new(
-                (x - left) as f32,
-                (y - top) as f32,
-            ))
-        })
+        let point = graphene::Point::new((x - left) as f32, (y - top) as f32);
+        self.ui
+            .rects()
+            .iter()
+            .any(|part| part.contains_point(&point))
     }
 
     fn request_close_after(&self, reason: &'static str) {
@@ -540,10 +1339,17 @@ impl Bar {
         let Some((reason, _)) = self.closing.get() else {
             return;
         };
-        if self.held.borrow().is_empty() {
-            // Not from inside the event that is being handled.
+        if self.held.borrow().is_empty() && !self.fading.replace(true) {
+            // The input stays here until the page is gone.
+            self.fade(false);
+            self.follow_page();
             let bar = self.clone();
-            glib::idle_add_local_once(move || bar.finish_close(reason));
+            glib::timeout_add_local_once(FADE, move || {
+                // It may have closed for another reason since.
+                if bar.fading.get() {
+                    bar.finish_close(reason);
+                }
+            });
         }
     }
 
@@ -552,6 +1358,8 @@ impl Bar {
         if phase == Phase::Closed {
             return;
         }
+        let reopen = self.reopen.take();
+        self.fading.set(false);
         // The player is somewhere else already, or a screen locker is about to
         // take over. Either way the focus is not the panel's to give.
         let leave = matches!(reason, "switched" | "locked")
@@ -570,15 +1378,31 @@ impl Bar {
             }
         }
         self.window.set_visible(false);
-        if let Some(pause) = &self.pause {
-            pause.resume();
+        self.resume();
+        self.pads.take();
+        if self.chat.borrow_mut().place.take().is_some() {
+            self.tell_chat(ToChat::Hide);
         }
+        self.chat.borrow_mut().focused = false;
+        self.fade(false);
+        self.ui.closed();
         WidgetExt::display(&self.window).flush();
         emit(json!({"event": "closed", "reason": reason}));
-        let Some(game) = self.game.take().filter(|_| !leave) else {
+        let game = self.game.take();
+        if let Some(game) = game
+            .clone()
+            .filter(|_| !matches!(reason, "locked" | "quit" | "game-gone") && !reopen)
+        {
+            self.show_pins(game);
+        }
+        let Some(game) = game.filter(|_| !leave) else {
             return;
         };
-        if matches!(self.shell, Shell::X11(_)) && !self.keep_focus {
+        if reopen {
+            let bar = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(60), move || bar.open());
+        }
+        if matches!(self.shell, Shell::X11(_)) && !self.keep_focus.get() {
             // The game's connection to X11 is another one than GTK's.
             WidgetExt::display(&self.window).sync();
             let _ = self.lookup.offer_focus(game.id);
@@ -621,6 +1445,11 @@ impl Bar {
     /// Lets go of everything at once, for the end of the process.
     pub fn shut_down(self: &Rc<Self>) {
         self.finish_close("quit");
+        self.drop_pins();
+        self.notice.take();
+        if let Some(chat) = self.chat.take().chat {
+            chat.quit(true);
+        }
         WidgetExt::display(&self.window).flush();
     }
 }

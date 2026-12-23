@@ -100,6 +100,11 @@ impl Grabber {
         true
     }
 
+    /// The window's number, for another connection.
+    pub fn id(&self, window: &gtk::Window) -> Option<u32> {
+        target(window).and_then(|target| target.window.try_into().ok())
+    }
+
     pub fn raise(&self, window: &gtk::Window) {
         if let Some(target) = target(window) {
             unsafe {
@@ -147,7 +152,7 @@ impl Grabber {
     /// Grabs what is not grabbed yet. Asking again for a grab already held is
     /// allowed, so this can be repeated until it returns true. It stays false
     /// while a screen locker has them.
-    pub fn grab(&self, window: &gtk::Window) -> bool {
+    pub fn grab(&self, window: &gtk::Window, keyboard_too: bool) -> bool {
         let Some(target) = target(window) else {
             return false;
         };
@@ -167,8 +172,18 @@ impl Grabber {
             xinput2::XI_TouchUpdate,
             xinput2::XI_TouchEnd,
         ];
-        self.grab_device(&target, target.keyboard, &keyboard)
+        (!keyboard_too || self.grab_device(&target, target.keyboard, &keyboard))
             && self.grab_device(&target, target.pointer, &pointer)
+    }
+
+    /// Lets the pointer into another program's window.
+    pub fn free_pointer(&self, window: &gtk::Window) {
+        if let Some(target) = target(window) {
+            unsafe {
+                (self.xi.XIUngrabDevice)(target.display, target.pointer, xlib::CurrentTime);
+                (self.xlib.XFlush)(target.display);
+            }
+        }
     }
 
     fn grab_device(&self, target: &Target, device: c_int, events: &[c_int]) -> bool {
