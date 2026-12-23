@@ -93,6 +93,8 @@ pub enum FromChat {
         reason: String,
     },
     Focused,
+    /// Another program took the keyboard from its window.
+    Blurred,
     CloseRequest,
     Call {
         #[serde(default)]
@@ -269,6 +271,7 @@ mod tests {
             "not json\n",
             "{\"event\":\"call\",\"site\":\"discord\",\"state\":\"active\",\"muted\":true}\n",
             "{\"event\":\"want-keyboard\",\"on\":true}\n",
+            "{\"event\":\"blurred\"}\n",
             "{\"event\":\"focused\"}",
         );
         read_lines(text.as_bytes(), &send);
@@ -284,6 +287,7 @@ mod tests {
             })
         );
         assert_eq!(next(), Some(FromChat::WantKeyboard { on: true }));
+        assert_eq!(next(), Some(FromChat::Blurred));
         assert_eq!(next(), None, "half a line is not a line");
     }
 }

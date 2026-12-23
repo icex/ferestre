@@ -185,8 +185,14 @@ the bar received. It also runs the login's own bar, without arguments, with two
 made-up launches, and a game that minimizes itself without the focus
 (`SESSION=kwin` runs the checks on KWin, where that takes a restart of the bar,
 and `SESSION=gnome` on GNOME Shell).
+The same checks lock the screen (`tests/overlay/fake_logind.py` on a private
+system bus, the X11 screen saver, and i3lock), go to another desktop or program
+with the bar or the chat open, change the Player during a call, show one
+controller twice as Steam Input does, and use the bar for more than half a
+minute with a controller alone.
 `idle` measures processor time and wake-ups of the closed bar for half a
-minute, with nothing pinned and with the counter. `shots` judges nothing; look
+minute, with nothing pinned, with the counter, and after opening the bar many
+times. `shots` judges nothing; look
 at the pictures in `/var/tmp/ferestre-overlay-test/out/shots`.
 
 ### README screenshots

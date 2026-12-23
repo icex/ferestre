@@ -862,8 +862,9 @@ class Test:
 
     def lock_signals(self):
         """The panel makes room when the screen is about to be locked."""
-        for name, *signal in (('the lock signal', 'Session', 'Lock'),
-                              ('going to sleep', 'Manager', 'PrepareForSleep', True)):
+        for name, end, *signal in (('the lock signal', ('Session', 'Unlock'), 'Session', 'Lock'),
+                                   ('going to sleep', ('Manager', 'PrepareForSleep', False),
+                                    'Manager', 'PrepareForSleep', True)):
             self.overlay.send('open')
             self.overlay.wait('opened')
             if values := signal[2:]:
@@ -879,6 +880,16 @@ class Test:
                 self.overlay.send('close')
             time.sleep(.5)
             self.back_in_game()
+            self.overlay.send('open')
+            try:
+                said = self.overlay.wait('opened', 1)
+                self.overlay.send('close')
+            except (RuntimeError, TimeoutError) as error:
+                said = str(error)
+            self.check(f'it stays closed after {name}', 'the screen is locked' in said, said)
+            # Without this it would be refused for good.
+            self.logind(*end)
+            time.sleep(.3)
 
     def back_in_game(self):
         """After a lock, the focus is left to the desktop."""

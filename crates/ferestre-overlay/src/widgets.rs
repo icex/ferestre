@@ -39,6 +39,10 @@ pub enum Act {
     Mute(bool),
     HangUp,
     RestartChat,
+    /// Ends the call of the other Player's chat, and starts this one's.
+    SwitchChat,
+    /// This game may lose the focus after all.
+    ForgetFocus,
 }
 
 pub type Acts = Rc<dyn Fn(Act)>;
@@ -159,6 +163,8 @@ fn ago(as_of: u64) -> String {
 
 pub struct Session {
     pub root: gtk::Box,
+    /// What comes and goes, and changes the height.
+    pub extra: [gtk::Widget; 3],
     game: gtk::Label,
     time: gtk::Label,
     player: gtk::Label,
@@ -218,6 +224,11 @@ impl Session {
         root.append(&confirm);
         let session = Rc::new(Session {
             root,
+            extra: [
+                note.clone().upcast(),
+                buttons.clone().upcast(),
+                confirm.clone().upcast(),
+            ],
             game,
             time,
             player,
@@ -1077,7 +1088,12 @@ impl Friends {
 
     pub fn render(&self, state: &State, acts: &Acts) {
         let items = &state.friends.items;
-        let (online, others): (Vec<_>, Vec<_>) = items.iter().partition(|f| is_online(f));
+        let group = |wanted| -> Vec<_> {
+            let theirs = items.iter().filter(|friend| presence(friend) == wanted);
+            theirs.collect()
+        };
+        let online = group(Presence::Online);
+        let (away, others) = (group(Presence::Away), group(Presence::NotOnline));
         let empty = (
             "friends",
             "No friends on the list yet",
@@ -1093,7 +1109,11 @@ impl Friends {
             },
             |list| {
                 let mut left = MAX_ROWS;
-                for (title, group) in [("ONLINE", &online), ("NOT ONLINE", &others)] {
+                for (title, group) in [
+                    ("ONLINE", &online),
+                    ("AWAY", &away),
+                    ("NOT ONLINE", &others),
+                ] {
                     if group.is_empty() || left == 0 {
                         continue;
                     }
@@ -1113,11 +1133,21 @@ impl Friends {
     }
 }
 
-fn is_online(friend: &Friend) -> bool {
-    friend
-        .state
-        .as_deref()
-        .is_some_and(|state| !state.eq_ignore_ascii_case("offline"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    Online,
+    /// Signed in, and not there.
+    Away,
+    /// Or not shared.
+    NotOnline,
+}
+
+fn presence(friend: &Friend) -> Presence {
+    match friend.state.as_deref() {
+        Some(state) if state.eq_ignore_ascii_case("away") => Presence::Away,
+        Some(state) if !state.eq_ignore_ascii_case("offline") => Presence::Online,
+        _ => Presence::NotOnline,
+    }
 }
 
 fn friend_row(friend: &Friend) -> gtk::Box {
@@ -1133,8 +1163,14 @@ fn friend_row(friend: &Friend) -> gtk::Box {
         }
         (Some(state), None) => state.to_string(),
     };
-    let line = list_row(&format!("{}, {about}", friend.gamertag));
-    let online = is_online(friend);
+    let presence = presence(friend);
+    // The dot says it too, but only to the eye.
+    let state = match (presence, playing) {
+        (Presence::Online, Some(_)) => ", online",
+        (Presence::Away, Some(_)) => ", away",
+        _ => "",
+    };
+    let line = list_row(&format!("{}{state}, {about}", friend.gamertag));
     let face = gtk::Overlay::new();
     let letter = friend.gamertag.chars().next().unwrap_or('?');
     let initial = label(&letter.to_uppercase().to_string(), "face");
@@ -1146,8 +1182,10 @@ fn friend_row(friend: &Friend) -> gtk::Box {
         .halign(gtk::Align::End)
         .valign(gtk::Align::End)
         .build();
-    if online {
-        dot.add_css_class("online");
+    match presence {
+        Presence::Online => dot.add_css_class("online"),
+        Presence::Away => dot.add_css_class("away"),
+        Presence::NotOnline => {}
     }
     face.add_overlay(&dot);
     line.append(&face);
@@ -1168,6 +1206,8 @@ pub enum ChatPhase {
     Off,
     Starting,
     Ready,
+    /// It is on a call for another Player than this game's.
+    OtherPlayer,
     /// It said why, or did not start.
     Unavailable(String),
     Crashed,
@@ -1250,6 +1290,12 @@ impl ChatRoom {
             ChatPhase::Off | ChatPhase::Starting => {
                 self.hole.append(&loading("Starting the chat…"))
             }
+            ChatPhase::OtherPlayer => self.hole.append(&message(
+                "account",
+                "You are on a call as another Player",
+                "This game has a Player of its own. Their chat can open once you hang up.",
+                Some(action("Hang up and open the chat", acts, Act::SwitchChat)),
+            )),
             ChatPhase::Unavailable(why) => self.hole.append(&message(
                 "chat",
                 "Chat is not available",
@@ -1280,6 +1326,8 @@ pub struct Settings {
     pub root: gtk::Box,
     counter: gtk::Button,
     controller: gtk::Label,
+    /// Only for a game that minimized itself.
+    focus: gtk::Box,
 }
 
 impl Settings {
@@ -1300,14 +1348,24 @@ impl Settings {
             "The button and the shortcut that open the bar are in Ferestre's settings.",
             "quiet",
         ));
+        let focus = column(8);
+        focus.append(&wrapped(
+            "This game minimized itself when the bar opened, so the bar now leaves the focus with it.",
+            "quiet",
+        ));
+        focus.append(&action("Forget this", acts, Act::ForgetFocus));
+        focus.set_visible(false);
+        root.append(&focus);
         Settings {
             root,
             counter,
             controller,
+            focus,
         }
     }
 
-    pub fn render(&self, counter: bool, controller: &str) {
+    pub fn render(&self, counter: bool, controller: &str, keeps_focus: bool) {
+        self.focus.set_visible(keeps_focus);
         self.counter.set_label(if counter {
             "Hide the FPS counter while playing"
         } else {
@@ -1354,12 +1412,18 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_friend_is_not_called_offline() {
+    fn only_those_who_are_there_count_as_online() {
         let friend = |state: Option<&str>| Friend {
             state: state.map(Into::into),
             ..Friend::default()
         };
-        assert!(is_online(&friend(Some("Online"))) && is_online(&friend(Some("Away"))));
-        assert!(!is_online(&friend(Some("Offline"))) && !is_online(&friend(None)));
+        for (state, wanted) in [
+            (Some("Online"), Presence::Online),
+            (Some("Away"), Presence::Away),
+            (Some("Offline"), Presence::NotOnline),
+            (None, Presence::NotOnline),
+        ] {
+            assert_eq!(presence(&friend(state)), wanted, "{state:?}");
+        }
     }
 }

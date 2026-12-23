@@ -19,7 +19,7 @@ import time
 
 import overlay_session as base
 from overlay_session import until
-from overlay_widgets import ACHIEVEMENTS, PADS, READY, Bar, now
+from overlay_widgets import ACHIEVEMENTS, HERE, PADS, READY, Bar, now
 
 PARTS = {'Ferestre bar', 'Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Chat', 'Settings'}
 WIDE = '{width}x{height}'
@@ -209,6 +209,15 @@ def names(rig):
     found = tree.names()
     want = {'Resume', 'Menu', 'Session', 'Chat', 'Settings', 'Close Friends', 'Game volume'}
     rig.check('a screen reader finds the parts', want <= found, want - found)
+    rig.close()
+    # Small headings are grey beside the white of what they are about.
+    opened = rig.open()
+    time.sleep(.5)
+    x, y, *_ = opened['widgets']['Session']
+    image = rig.shot('greys').convert('L')
+    brightest = lambda top, bottom: max(image.crop((x + 16, y + top, x + 110, y + bottom)).getdata())
+    title, heading = brightest(54, 72), brightest(86, 100)
+    rig.check('secondary text is grey', title > 235 and 120 < heading < 215, (title, heading))
     rig.close()
 
 
@@ -551,10 +560,335 @@ def chat(rig):
     rig.close()
 
 
+def to_chat(rig):
+    """Opens the bar with the chat in it, and goes into the chat."""
+    opened = rig.open()
+    if 'Chat' not in rig.now_open():
+        rig.tab('Chat')
+    until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
+    for _ in range(8):
+        rig.pad.press('rb')
+        if any(line['cmd'] == 'focus' for line in told(rig)):
+            break
+    time.sleep(.5)
+    return opened
+
+
+def told(rig):
+    """What the chat heard from the bar."""
+    return [line for line in rig.heard() if 'cmd' in line]
+
+
+def paused(folder):
+    return struct.unpack_from('<I', (folder / 'input').read_bytes(), 8)[0]
+
+
+def leaving(rig):
+    """The player goes from the chat to another program."""
+    if rig.args.session == 'kwin':
+        # One window over the other: without that the player sees no chat.
+        layout(rig)
+        rig.start()
+        to_chat(rig)
+        rig.pad.press('b')
+        time.sleep(.4)
+        place = [line for line in told(rig) if line['cmd'] == 'place'][-1]
+        middle = place['x'] + place['width'] // 2, place['y'] + place['height'] // 2
+        image = rig.shot('chat-over-bar')
+        rig.check('the chat is over the bar while the bar has the keyboard',
+                  same(image.getpixel(middle), (47, 49, 54), 2), image.getpixel(middle))
+    layout(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.start()
+    if rig.args.session == 'x11':
+        other = rig.scene('other', None)
+        rig.to_front('game')
+        go, active = lambda: rig.to_front('other'), lambda: True
+    else:
+        state = rig.runtime / 'wayland-window'
+        state.touch()
+        if rig.args.session == 'sway':
+            rig.session.workspace(2)
+        other = rig.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
+                                  GDK_BACKEND='wayland')
+        time.sleep(2)
+        rig.to_front('game')
+        go, active = rig.session.switch_native, lambda: state.read_text().split()[-1:] == ['True']
+    to_chat(rig)
+    rig.check('the chat has the keyboard', any(line == {'cmd': 'focus', 'on': True} for line in told(rig)), told(rig))
+    go()
+    try:
+        closed = rig.overlay.wait('closed', 3)
+        rig.check('going to another program from the chat closes the bar', closed['reason'] == 'switched', closed)
+    except TimeoutError as error:
+        rig.check('going to another program from the chat closes the bar', False, error)
+    rig.check('and gives the controller back', paused(rig.bar_dir) == 0)
+    (rig.chat / 'heard').write_text('')
+    rig.pad.press('a', 'down')
+    rig.check('nothing more is sent to the chat', not told(rig), told(rig))
+    rig.check('the other program keeps the focus', active())
+    os.killpg(other.pid, signal.SIGTERM)
+    time.sleep(.5)
+    rig.to_front('game')
+
+    # It can lose the keyboard before the bar knows to whom.
+    if rig.args.session != 'x11':
+        return
+    layout(rig)
+    rig.start()
+    to_chat(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.say(event='blurred')
+    rig.pad.press('a')
+    rig.pad.stick(.9, 0)
+    time.sleep(.1)
+    rig.pad.stick(0, 0)
+    sent = [line for line in told(rig) if line['cmd'] in ('click', 'nav', 'pointer', 'text')]
+    rig.check('a chat without the keyboard is not steered', not sent, sent)
+
+
+def players(rig):
+    """The chat belongs to a Player, and so do its sign-ins."""
+    tree = Tree()
+    layout(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.start()
+    to_chat(rig)
+    hellos = lambda: [line['player'] for line in told(rig) if line['cmd'] == 'hello']
+    rig.close()
+    rig.launch(id='00000000000000f1', player='p2', name='Second')
+    until('the first chat to end', lambda: told(rig)[-1]['cmd'] == 'quit', 3)
+    rig.open()
+    until('the second chat', lambda: len(hellos()) == 2 and told(rig)[-1]['cmd'] == 'show', 5)
+    rig.check('a game of another Player gets that one\'s chat', hellos() == ['p1', 'p2'], hellos())
+    # The same during a call.
+    rig.say(event='call', site='discord', state='active', muted=False)
+    rig.close()
+    (rig.chat / 'heard').write_text('')
+    rig.launch(id='00000000000000f2', player='p1', name='First')
+    rig.open()
+    found = tree.names()
+    rig.check('during a call it asks first', 'Hang up and open the chat' in found and 'Hang up' in found, found)
+    rig.check('and shows neither chat', not any(line['cmd'] in ('show', 'hello', 'hangup', 'quit') for line in told(rig)),
+              told(rig))
+    rig.shot('chat-other-player')
+    rig.launch(id='00000000000000f3', player='p2', name='Second')
+    time.sleep(.4)
+    rig.check('back in a game of the call\'s Player it is there again', told(rig)[-1]['cmd'] == 'show', told(rig))
+    rig.launch(id='00000000000000f4', player='p1', name='First')
+    time.sleep(.4)
+    (rig.chat / 'heard').write_text('')
+    for _ in range(12):
+        if tree.focus() == 'Hang up and open the chat':
+            break
+        rig.pad.press('rb')
+    rig.pad.press('a')
+    until('the other chat', lambda: hellos() and told(rig)[-1]['cmd'] == 'show', 5)
+    said = [line['cmd'] for line in told(rig)]
+    rig.check('Hang up ends the call, and the right chat opens', 'hangup' in said and 'quit' in said
+              and hellos() == ['p1'] and 'Hang up' not in tree.names(), told(rig))
+    rig.close()
+
+
+def again(rig):
+    """The chat says that it cannot work, and goes on running."""
+    tree = Tree()
+    layout(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.start()
+    to_chat(rig)
+    rig.pad.press('b')
+    rig.say(event='unavailable', reason='Not today.')
+    time.sleep(.3)
+    for _ in range(12):
+        if tree.focus() == 'Try again':
+            break
+        rig.pad.press('rb')
+    (rig.chat / 'heard').write_text('')
+    rig.pad.press('a')
+    time.sleep(1.5)
+    said = [line['cmd'] for line in told(rig)]
+    rig.check('Try again ends the old chat and starts one that stays', 'quit' in said and 'show' in said
+              and not any('stopped' in (name or '') for name in tree.names()), (said, tree.names()))
+    # The on-screen keyboard, put away while its text field is still in use.
+    for _ in range(8):
+        if any(line['cmd'] == 'focus' for line in told(rig)):
+            break
+        rig.pad.press('rb')
+    time.sleep(.4)
+    keys = lambda: 'Shift' in tree.names()
+    rig.say(event='want-keyboard', on=True)
+    time.sleep(.4)
+    shown = keys()
+    rig.pad.press('b')
+    time.sleep(.4)
+    rig.check('B puts the keyboard away', shown and not keys())
+    rig.pad.press('y')
+    time.sleep(.4)
+    rig.check('and Y brings it back at once', keys())
+    rig.pad.press('b')
+    time.sleep(.4)
+    rig.pad.press('a')
+    time.sleep(.9)
+    rig.check('as does a click in the text field', keys())
+    rig.pad.press('b')
+    time.sleep(.4)
+    rig.pad.press('a')
+    rig.say(event='want-keyboard', on=False)
+    time.sleep(.9)
+    rig.check('and not one beside it', not keys())
+    rig.close()
+
+
+def twice(rig):
+    """Steam Input shows the same controller a second time."""
+    tree = Tree()
+    layout(rig)
+    rig.start()
+    struct.pack_into('<i', rig.pad.map, 52, 2)
+    rig.open()
+    rig.pad.press('right')
+    rig.check('one press goes one step', tree.focus() == 'Session', tree.focus())
+    rig.pad.press('right')
+    rig.overlay.requests(clear=True)
+    rig.pad.press('rb', 'rb', 'a')
+    asked = [r for r in rig.overlay.requests() if isinstance(r, dict) and 'set-muted' in r]
+    rig.check('A mutes once', asked == [{'set-muted': True}], asked)
+    rig.close()
+
+
+def in_use(rig):
+    """X11 does not count a controller as somebody being there."""
+    if rig.args.session != 'x11':
+        return
+    layout(rig)
+    rig.start()
+    rig.launch(capabilities=[PADS, 'bar.keep-focus'])
+    rig.open()
+    end = time.monotonic() + 36
+    while time.monotonic() < end and not rig.overlay.is_closed():
+        rig.pad.press('right', 'left')
+        time.sleep(1)
+    rig.check('a bar used with a controller stays open', not rig.overlay.is_closed(), rig.overlay.seen[-2:])
+    closed = rig.overlay.wait('closed', 40)
+    rig.check('and closes when it is left alone', closed['reason'] == 'idle', closed)
+    rig.overlay.wait('focus')
+
+
+def locking(rig):
+    """Nothing of the bar over a lock screen, and the counter back after it."""
+    logind = subprocess.Popen([sys.executable, str(HERE / 'fake_logind.py')], env=rig.session.env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    rig.session.children.append(logind)
+    logind.stdout.readline()
+
+    def say(line):
+        logind.stdin.write(line + '\n')
+        logind.stdin.flush()
+        time.sleep(.5)
+
+    def refused(what):
+        rig.overlay.said().clear()
+        rig.overlay.send('open')
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end and not any(e['event'] in ('refused', 'opened') for e in rig.overlay.said()):
+            pass
+        said = [e for e in rig.overlay.seen if e['event'] in ('refused', 'opened')]
+        rig.check(f'it does not open {what}', len(said) == 1 and 'locked' in said[0].get('reason', ''), said)
+        rig.check(f'and leaves the controller alone {what}', paused(rig.bar_dir) == 0)
+
+    layout(rig)
+    rig.start()
+    plain = rig.shot('lock-before')
+    layout(rig, pinned=['performance'])
+    rig.start()
+    time.sleep(.5)
+    rig.open()
+    rig.close()
+    time.sleep(1)
+    height = rig.session.size[1]
+    spot = 60, height - 60
+    # The counter is the only thing there.
+    box = (28, height - 80, 224, height - 28)
+    counted = lambda image: sum(not same(a, b) for a, b in zip(image.crop(box).getdata(), plain.crop(box).getdata())) > 2000
+    shown = lambda name: counted(rig.shot(name))
+    rig.check('the counter is there', shown('lock-pinned'), spot)
+    ends = [('LockedHint true', 'LockedHint false'), ('PrepareForSleep true', 'PrepareForSleep false'),
+            ('Lock', 'Unlock')]
+    for start, end in ends:
+        say(start)
+        rig.check(f'the counter goes on {start}', not shown('lock-gone'))
+        rig.state(unlocked=ACHIEVEMENTS[1])
+        rig.check(f'no notice on {start}', not any(e['event'] == 'notice' for e in rig.overlay.said()))
+        refused(f'after {start}')
+        say(end)
+        time.sleep(1.2)
+        rig.check(f'the counter is back on {end}', shown('lock-back'))
+    # One that never says that it is over.
+    say('Lock')
+    time.sleep(4.5)
+    rig.check('a locker that says nothing more does not keep it away', shown('lock-late'))
+    rig.open()
+    rig.close()
+    if rig.args.session == 'x11':
+        time.sleep(1)
+        subprocess.run(['xset', 's', 'activate'], env=rig.session.env, check=True)
+        time.sleep(.7)
+        rig.check('the counter goes with the screen saver', not shown('lock-saver'))
+        subprocess.run(['xset', 's', 'reset'], env=rig.session.env, check=True)
+        time.sleep(2)
+        rig.check('and comes back after it', shown('lock-saver-over'))
+        # One that says nothing at all.
+        locker = rig.session.spawn(['i3lock', '--nofork', '--color', '00aa00'])
+        time.sleep(1.5)
+        refused('under i3lock')
+        rig.state(unlocked=ACHIEVEMENTS[1])
+        time.sleep(.5)
+        image = rig.shot('lock-i3lock')
+        width = rig.session.size[0]
+        spots = [spot, (width // 2, height - 80), (width // 2, 40), (width - 100, 100)]
+        rig.check('nothing of the bar is over i3lock', locker.poll() is None
+                  and {image.getpixel(at) for at in spots} == {(0, 170, 0)}, [image.getpixel(at) for at in spots])
+        locker.kill()
+        time.sleep(1.5)
+        # The pointer rests on the chat, and the locker comes by itself.
+        rig.to_front('game')
+        (rig.chat / 'heard').write_text('')
+        to_chat(rig)
+        # Back to the bar, so that it has the keyboard and the chat the pointer.
+        rig.pad.press('b')
+        time.sleep(.4)
+        place = [line for line in told(rig) if line['cmd'] == 'place'][-1]
+        rig.session.move(place['x'] + place['width'] // 2, place['y'] + place['height'] // 2)
+        time.sleep(33)
+        rig.shot('lock-over-chat-before')
+        rig.check('the bar is still open', not rig.overlay.is_closed(), rig.overlay.seen[-3:])
+        from Xlib import X, display
+        d = display.Display(rig.session.env['DISPLAY'])
+        taken = [d.screen().root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime),
+                 d.screen().root.grab_pointer(False, 0, X.GrabModeAsync, X.GrabModeAsync, 0, 0, X.CurrentTime)]
+        d.close()
+        rig.check('a locker can take the input while the pointer is over the chat', taken == [X.GrabSuccess] * 2, taken)
+        locker = rig.session.spawn(['i3lock', '--nofork', '--color', '00aa00'])
+        time.sleep(3)
+        image = rig.shot('lock-over-chat')
+        rig.check('i3lock can lock while the pointer is over the chat', locker.poll() is None
+                  and {image.getpixel(at) for at in spots} == {(0, 170, 0)}, [image.getpixel(at) for at in spots])
+        locker.kill()
+        rig.overlay.send('close')
+        time.sleep(1.5)
+        rig.to_front('game')
+        rig.open()
+        rig.check('it opens again after that', True)
+        rig.close()
+    logind.stdin.close()
+    logind.wait(5)
+
+
 class FakeLaunch:
     """What `ferestre run` is to the bar: the folder, and one connection."""
 
-    def __init__(self, rig, number, capabilities=(PADS,)):
+    def __init__(self, rig, number, capabilities=(PADS,), product=None, player='ab' * 16):
         self.id = f'{number:016x}'
         root = rig.runtime / 'ferestre' / 'bar'
         self.dir = root / self.id
@@ -569,7 +903,7 @@ class FakeLaunch:
         start = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
         self.entry = {
             'id': self.id, 'pid': os.getpid(), 'start_time': int(start), 'name': f'Game {number}',
-            'product_id': f'PRODUCT{number}', 'title_id': '5', 'player': 'ab' * 16,
+            'product_id': f'PRODUCT{product or number}', 'title_id': '5', 'player': player,
             'capabilities': list(capabilities), 'can_stop': True}
         self.connect()
         threading.Thread(target=self.read, daemon=True).start()
@@ -678,8 +1012,8 @@ def minimizing(rig):
     closed = bar.wait('closed')
     rig.check('it closes when the game minimizes itself', closed['reason'] == 'minimized', closed)
     time.sleep(1)
-    rig.check('and remembers the game', json.loads((state / 'ferestre/bar.json').read_text())['keep_focus']
-              == ['PRODUCT9'])
+    kept = lambda: [json.loads((state / 'ferestre/bar.json').read_text())[name] for name in ('keep_focus', 'minimized')]
+    rig.check('and remembers it for this launch', kept() == [[], {'PRODUCT9': launch.id}], kept())
     if bar.ready['backend'] == 'layer-shell':
         again = bar.wait('ready', 15)
         rig.check('it starts again with the other method', again['backend'] == 'x11', again)
@@ -703,18 +1037,180 @@ def minimizing(rig):
     leaks = [line for line in log(rig)[start:] if line.startswith(('key', 'button'))]
     rig.check('and gets no key or click', not leaks, leaks)
     rig.check('while the bar does', any(e['event'] == 'pressed' for e in bar.said()))
-    bar.send('close')
-    time.sleep(.5)
     rig.session.shot(rig.args.out / 'minimizing.png')
-    launch.end()
-    if bar.ready['backend'] == 'layer-shell':
+    first = bar.ready['backend']
+    # The player can take that back.
+    tree = Tree()
+    rig.tab('Settings')
+    time.sleep(.3)
+    for _ in range(12):
+        if tree.focus() == 'Forget this':
+            break
+        rig.key('ctrl', 'tab') if tree.where()[0] != 'Settings' else rig.key('down')
+    rig.shot('settings-forget')
+    rig.key('enter')
+    time.sleep(.3)
+    rig.check('Settings can forget it', kept() == [[], {}], (kept(), tree.where()))
+    bar.send('close')
+    bar.wait('closed')
+    if first == 'layer-shell':
         back = bar.wait('ready', 15)
-        rig.check('and goes back to the first method without that game', back['backend'] == 'layer-shell', back)
+        rig.check('and the bar goes back to the first method', back['backend'] == first, back)
+        until('the launch once more', lambda: len(launch.said) > 2, 5)
+    time.sleep(2)
+    # It does it in this launch and in the next one, which is no coincidence.
+    for number in (9, 10):
+        if number == 10:
+            launch.end()
+            os.killpg(rig.game.pid, signal.SIGTERM)
+            if first == 'layer-shell':
+                back = bar.wait('ready', 15)
+                rig.check('without that game too', back['backend'] == first, back)
+            launch = FakeLaunch(rig, 10, product=9)
+            until('the next launch', lambda: launch.said, 5)
+            rig.game = rig.scene('minimizing', launch.dir, FERESTRE_TEST_MINIMIZES='1')
+        else:
+            rig.to_front('minimizing')
+        bar.send('open')
+        closed = bar.wait('closed')
+        rig.check(f'it minimizes itself in launch {number}', closed['reason'] == 'minimized', closed)
+        if first == 'layer-shell':
+            bar.wait('ready', 15)
+            time.sleep(1)
+    rig.check('the second launch marks the game for good', kept() == [['PRODUCT9'], {}], kept())
+    launch.end()
+    if first == 'layer-shell':
+        bar.wait('ready', 15)
     bar.child.send_signal(signal.SIGTERM)
     bar.child.wait(5)
 
 
-CHECKS = (controller, names, keyboard, moving, outside, stop, pinned, notice, chat, service, minimizing)
+def desktops(rig):
+    """The player goes to another desktop, or minimizes the game. That is not
+    the game minimizing itself."""
+    if rig.args.session == 'sway':
+        return  # tests/overlay_session.py has its workspaces.
+    rig.stop()
+    try:
+        os.killpg(rig.game.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    state = rig.runtime / 'state-desktops'
+    env = dict(rig.session.env, FERESTRE_TEST_PAD=str(rig.runtime / 'pad'), LD_LIBRARY_PATH=str(rig.args.sdl),
+               XDG_STATE_HOME=str(state))
+    bar = Bar([str(rig.args.overlay)], env, rig.session)
+    launch = FakeLaunch(rig, 7)
+    until('the launch', lambda: launch.said, 5)
+    rig.game = rig.scene('ordinary', launch.dir)
+
+    def ask(kind, *data, window=None):
+        from Xlib import X, display, protocol
+        d = display.Display(rig.session.env['DISPLAY'])
+        root = d.screen().root
+        message = protocol.event.ClientMessage(window=window and d.create_resource_object('window', window) or root,
+                                               client_type=d.intern_atom(kind), data=(32, [*data, *[0] * (5 - len(data))]))
+        root.send_event(message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        d.sync()
+
+    def kwin(path, method, *values):
+        subprocess.run(['dbus-send', '--session', '--print-reply', '--dest=org.kde.KWin', path, method, *values],
+                       env=rig.session.env, stdout=subprocess.DEVNULL, check=True)
+
+    def desktop(number):
+        if rig.args.session == 'kwin':
+            kwin('/KWin', 'org.kde.KWin.setCurrentDesktop', f'int32:{number + 1}')
+        elif rig.args.session == 'gnome':
+            rig.key('super', 'pagedown' if number else 'pageup')
+        else:
+            ask('_NET_CURRENT_DESKTOP', number)
+
+    def minimize():
+        if rig.args.session == 'kwin':
+            script = rig.runtime / 'minimize.js'
+            script.write_text('workspace.windowList().forEach(w => { if (w.caption === "ordinary") w.minimized = true; });')
+            kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', f'string:{script}')
+            kwin('/Scripting', 'org.kde.kwin.Scripting.start')
+        elif rig.args.session == 'gnome':
+            # Its shortcut is for the window with the focus, which is the bar's.
+            rig.session.call('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell', 'Eval', '(s)',
+                             'global.get_window_actors().map(a => a.meta_window)'
+                             '.find(w => w.title === "ordinary").minimize()')
+        else:
+            from Xlib import display
+            d = display.Display(rig.session.env['DISPLAY'])
+            windows = d.screen().root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), 0).value
+            for window in windows:
+                if d.create_resource_object('window', window).get_wm_name() == 'ordinary':
+                    ask('WM_CHANGE_STATE', 3, window=window)
+
+    if rig.args.session == 'kwin':
+        kwin('/VirtualDesktopManager', 'org.kde.KWin.VirtualDesktopManager.createDesktop', 'uint32:1', 'string:Two')
+        time.sleep(1)
+    kept = lambda: json.loads((state / 'ferestre/bar.json').read_text()) if (state / 'ferestre/bar.json').exists() else {}
+    # At once, when a game that minimizes itself would do it too, and later.
+    for name, leave, wait in (('another desktop', lambda: desktop(1), .3), ('another desktop, later', lambda: desktop(1), 2.5),
+                              ('minimizing the game', minimize, 2.5)):
+        bar.said().clear()
+        bar.send('open')
+        bar.wait('opened')
+        time.sleep(wait)
+        leave()
+        try:
+            closed = bar.wait('closed', 2.5)
+            rig.check(f'{name} closes the bar', closed['reason'] == 'switched', closed)
+        except TimeoutError as error:
+            rig.check(f'{name} closes the bar', False, error)
+            bar.send('close')
+        rig.check(f'the controller is back after {name}', paused(launch.dir) == 0)
+        time.sleep(2)
+        rig.session.shot(rig.args.out / f'desktops-{wait}.png')
+        rig.check(f'the game is not marked for {name}', not kept().get('keep_focus') and not kept().get('minimized'), kept())
+        if leave is not minimize:
+            desktop(0)
+            time.sleep(1)
+        rig.to_front('ordinary')
+        time.sleep(.5)
+    launch.end()
+    bar.child.send_signal(signal.SIGTERM)
+    bar.child.wait(5)
+
+
+def two_players(rig):
+    """Two launches of two Players, in the login's own bar."""
+    rig.stop()
+    try:
+        os.killpg(rig.game.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    (rig.chat / 'heard').write_text('')
+    env = dict(rig.session.env, FERESTRE_TEST_PAD=str(rig.runtime / 'pad'), LD_LIBRARY_PATH=str(rig.args.sdl),
+               XDG_STATE_HOME=str(rig.runtime / 'state-players'), FERESTRE_CHAT=str(HERE / 'fake_chat.py'),
+               FERESTRE_TEST_CHAT=str(rig.chat), FERESTRE_TEST_CHAT_WINDOW=rig.args.session)
+    bar = rig.overlay = Bar([str(rig.args.overlay)], env, rig.session)
+    one, two = FakeLaunch(rig, 21, player='aa' * 16), FakeLaunch(rig, 22, player='bb' * 16)
+    until('the launches', lambda: one.said and two.said, 5)
+    rig.game = rig.scene('one', one.dir)
+    rig.open()
+    rig.tab('Chat')
+    until('the chat', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
+    rig.say(event='call', site='discord', state='active', muted=False)
+    rig.close()
+    one.end()
+    time.sleep(.5)
+    said = [line['cmd'] for line in told(rig)]
+    rig.check('a call goes on without its Player\'s game, and knows', said.count('game-gone') == 1 and 'quit' not in said, said)
+    rig.say(event='call', site=None, state='none', muted=False)
+    time.sleep(.3)
+    rig.check('and the chat ends with the call', told(rig)[-1]['cmd'] == 'quit', told(rig))
+    two.end()
+    rig.overlay = None
+    bar.child.send_signal(signal.SIGTERM)
+    bar.child.wait(5)
+
+
+# The last ones end the picture that stands for the game.
+CHECKS = (controller, twice, names, keyboard, moving, outside, stop, pinned, notice, chat, again, leaving, players,
+          in_use, locking, service, minimizing, desktops, two_players)
 
 
 def run(rig):

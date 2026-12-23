@@ -150,6 +150,13 @@ pub fn restart(bar: &Rc<Bar>, backend: Option<&str>) {
     std::process::exit(1);
 }
 
+/// The same as soon as the player said that a game does not need it after all.
+pub fn restart_if_unneeded(bar: &Rc<Bar>) {
+    if std::env::var_os(FOR_FOCUS_VAR).is_some() && !bar.has_use_for_x11() {
+        restart(bar, None);
+    }
+}
+
 /// Back to the usual display method once no game needs the other one.
 pub fn restart_when_idle(bar: &Rc<Bar>) {
     if std::env::var_os(FOR_FOCUS_VAR).is_some() && bar.is_without_games() {

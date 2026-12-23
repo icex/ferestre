@@ -25,7 +25,8 @@ window.bar.square { background: #1c1c1e; }
 .panel { background: rgba(38, 38, 40, 0.95); color: #f3f3f4; border-radius: 8px;
          border: 1px solid rgba(255, 255, 255, 0.13); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); }
 .square .panel { background: #262628; border-radius: 0; box-shadow: none; }
-.panel label { color: inherit; }
+/* Weaker than the rules that give some of the text its own colour. */
+label { color: inherit; }
 .home { background: rgba(28, 28, 30, 0.96); padding: 0 8px; }
 .home > .tabs { background: rgba(255, 255, 255, 0.055); }
 
@@ -63,7 +64,7 @@ window.bar.square { background: #1c1c1e; }
 .strong { font-weight: 600; }
 .quiet { color: #b9b9be; font-size: 13px; }
 .note { color: #b9b9be; font-size: 12px; }
-.section { color: #b9b9be; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; }
+.section { color: #b9b9be; font-size: 12px; letter-spacing: 0.4px; }
 .number { font-size: 30px; font-weight: 700; font-feature-settings: 'tnum'; }
 .good { color: @bar_accent; }
 .bad { color: #ff9d96; }
@@ -81,8 +82,8 @@ window.bar.square { background: #1c1c1e; }
 .panel scale { padding: 10px 2px; min-height: 22px; }
 .panel scale trough { background: #8a8a8f; min-height: 4px; border-radius: 2px; border: none; outline: none; }
 .panel scale highlight { margin: 0; background: @bar_accent; min-width: 0; min-height: 4px; border-radius: 2px; border: none; }
-.panel scale slider { background: @bar_accent; min-width: 16px; min-height: 16px; border-radius: 8px;
-                      margin: -7px; border: 3px solid #48484c; box-shadow: none; background-clip: border-box; }
+.panel scale slider { background: @bar_accent; min-width: 16px; min-height: 16px; border-radius: 11px;
+                      margin: -9px; border: 3px solid #48484c; box-shadow: none; background-clip: border-box; }
 .panel scale.off highlight { background: #a8a8ad; }
 .panel scale.off slider { background: #a8a8ad; }
 .panel scale:disabled { opacity: 0.45; }
@@ -100,6 +101,7 @@ window.bar.square { background: #1c1c1e; }
 .face.done { background: @bar_accent; color: #161617; }
 .dot { min-width: 10px; min-height: 10px; border-radius: 7px; background: #8a8a8f; border: 2px solid #262628; }
 .dot.online { background: #6ccb5f; }
+.dot.away { background: #f0b429; }
 progressbar.thin > trough, progressbar.thin > trough > progress { min-height: 4px; border-radius: 2px; border: none; }
 progressbar.thin > trough { background: rgba(255, 255, 255, 0.16); }
 progressbar.thin > trough > progress { background: @bar_accent; }

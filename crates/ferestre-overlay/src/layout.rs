@@ -67,9 +67,7 @@ impl Kind {
 
 pub const BAR_HEIGHT: i32 = 60;
 pub const BAR_TOP: i32 = 24;
-pub const MARGIN: i32 = 28;
 const GAP: i32 = 14;
-const WIDTH: i32 = 360;
 /// Left free at the bottom for the button hints.
 const HINTS: i32 = 56;
 
@@ -78,22 +76,45 @@ pub fn is_compact(area: Rect) -> bool {
     area.width < 1500 || area.height < 800
 }
 
-/// A widget's size on a screen of this size.
+fn is_large(area: Rect) -> bool {
+    area.width >= 1900 && area.height >= 1000
+}
+
+/// Between the widgets and the edge of the screen.
+pub fn margin(area: Rect) -> i32 {
+    if is_large(area) {
+        40
+    } else {
+        28
+    }
+}
+
+fn width(area: Rect) -> i32 {
+    if is_large(area) {
+        400
+    } else {
+        360
+    }
+}
+
+/// A widget's size on a screen of this size. Session and Audio get as much
+/// more as they need for what they have to say.
 pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
     let compact = is_compact(area);
-    let session = 232;
+    let (margin, width) = (margin(area), width(area));
+    let session = 190;
     // The two lists share what Session leaves of the right side.
-    let list = ((area.height - 2 * MARGIN - session - 2 * GAP) / 2).clamp(220, 420);
+    let list = ((area.height - 2 * margin - session - 2 * GAP) / 2).clamp(220, 420);
     let (width, height) = match kind {
-        Kind::Session => (WIDTH, session),
-        Kind::Audio => (WIDTH, 172),
-        Kind::Performance => (WIDTH, 236),
-        Kind::Achievements | Kind::Friends => (WIDTH, list),
+        Kind::Session => (width, session),
+        Kind::Audio => (width, 152),
+        Kind::Performance => (width, 236),
+        Kind::Achievements | Kind::Friends => (width, list),
         Kind::Chat => (440, 640),
-        Kind::Settings => (WIDTH, 300),
+        Kind::Settings => (width, 300),
     };
     if !compact {
-        return (width, height.min(area.height - 2 * MARGIN));
+        return (width, height.min(area.height - 2 * margin));
     }
     // Wider, as it is alone, and as tall as there is room for if it scrolls.
     let room = area.height - BAR_TOP - BAR_HEIGHT - GAP - HINTS;
@@ -101,28 +122,36 @@ pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
         Kind::Achievements | Kind::Friends | Kind::Chat => 560,
         _ => height,
     };
-    (480.min(area.width - 2 * MARGIN), height.min(room))
+    (480.min(area.width - 2 * margin), height.min(room))
 }
 
 /// Where a widget goes until the player moves it, from the area's corner.
 pub fn default_place(kind: Kind, area: Rect) -> (i32, i32) {
     let (width, height) = size(kind, area);
+    let margin = margin(area);
     if is_compact(area) {
         return ((area.width - width) / 2, BAR_TOP + BAR_HEIGHT + GAP);
     }
-    let right = area.width - MARGIN - width;
     let below = |kind| size(kind, area).1 + GAP;
+    let right = area.width - margin - width;
     match kind {
-        Kind::Audio => (MARGIN, MARGIN),
-        Kind::Performance => (MARGIN, area.height - MARGIN - height),
-        Kind::Session => (right, MARGIN),
-        Kind::Friends => (right, MARGIN + below(Kind::Session)),
-        Kind::Achievements => (right, MARGIN + below(Kind::Session) + below(Kind::Friends)),
+        Kind::Audio => (margin, margin),
+        Kind::Performance => (margin, area.height - margin - height),
+        Kind::Session => (right, margin),
+        Kind::Friends => (right, margin + below(Kind::Session)),
+        Kind::Achievements => (right, margin + below(Kind::Session) + below(Kind::Friends)),
         Kind::Chat => (
-            right - WIDTH - GAP,
+            // Left of the column on the right.
+            right - size(Kind::Session, area).0 - GAP,
             ((area.height - height) / 2).max(BAR_TOP + BAR_HEIGHT + GAP),
         ),
-        Kind::Settings => ((area.width - width) / 2, BAR_TOP + BAR_HEIGHT + GAP),
+        Kind::Settings => (
+            // Beside the chat, whose window would be over it.
+            ((area.width - width) / 2)
+                .min(default_place(Kind::Chat, area).0 - GAP - width)
+                .max(margin),
+            BAR_TOP + BAR_HEIGHT + GAP,
+        ),
     }
 }
 
@@ -196,6 +225,30 @@ pub struct Saved {
     pub pinned: BTreeSet<Kind>,
     /// Games that minimize themselves without the focus, by product.
     pub keep_focus: BTreeSet<String>,
+    /// Those that did it once, and in which launch.
+    pub minimized: BTreeMap<String, String>,
+}
+
+impl Saved {
+    /// A game went away as the bar took the focus. Once can be a coincidence,
+    /// so it counts for this launch only until it happens in another one.
+    pub fn saw_minimize(&mut self, product: &str, launch: &str) {
+        let before = self.minimized.insert(product.into(), launch.into());
+        if before.is_some_and(|before| before != launch) {
+            self.minimized.remove(product);
+            self.keep_focus.insert(product.into());
+        }
+    }
+
+    pub fn needs_keep_focus(&self, product: &str, launch: &str) -> bool {
+        self.keep_focus.contains(product)
+            || self.minimized.get(product).is_some_and(|id| id == launch)
+    }
+
+    pub fn forget_minimize(&mut self, product: &str) {
+        self.keep_focus.remove(product);
+        self.minimized.remove(product);
+    }
 }
 
 /// The remembered layout. A file that cannot be read or written only means
@@ -363,6 +416,33 @@ mod tests {
         std::fs::write(&path, b"{\"screens\": 3").unwrap();
         assert_eq!(Store::open(Some(path)).saved, Saved::default());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_game_is_marked_for_good_only_after_two_launches() {
+        let mut saved = Saved::default();
+        saved.saw_minimize("A", "1");
+        saved.saw_minimize("A", "1");
+        assert!(saved.needs_keep_focus("A", "1"));
+        assert!(!saved.needs_keep_focus("A", "2"));
+        assert!(saved.keep_focus.is_empty());
+        saved.saw_minimize("A", "2");
+        assert!(saved.needs_keep_focus("A", "3"));
+        assert!(!saved.needs_keep_focus("B", "2"));
+        saved.forget_minimize("A");
+        assert_eq!(saved, Saved::default());
+    }
+
+    #[test]
+    fn the_chats_window_does_not_cover_settings() {
+        for (width, height) in [(1500, 800), (1600, 900), (1920, 1080), (3440, 1440)] {
+            let area = area(width, height);
+            let right = default_place(Kind::Settings, area).0 + size(Kind::Settings, area).0;
+            assert!(
+                right < default_place(Kind::Chat, area).0,
+                "{width}x{height}"
+            );
+        }
     }
 
     #[test]

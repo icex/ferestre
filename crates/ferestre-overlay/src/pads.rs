@@ -92,13 +92,97 @@ impl Family {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Input {
     buttons: u32,
     x: i16,
     y: i16,
     left: i16,
     right: i16,
+}
+
+impl Input {
+    /// What is held on either of two pads.
+    fn or(self, other: Input) -> Input {
+        let length = |input: Input| f64::from(input.x).hypot(f64::from(input.y));
+        let further = if length(other) > length(self) {
+            other
+        } else {
+            self
+        };
+        Input {
+            buttons: self.buttons | other.buttons,
+            x: further.x,
+            y: further.y,
+            left: self.left.max(other.left),
+            right: self.right.max(other.right),
+        }
+    }
+}
+
+/// Steam Input shows a pad to other programs a second time, as a pad of its
+/// own. Its copy can name the buttons in another way.
+const STEAM: (u16, u16) = (0x28de, 0x11ff);
+/// How far apart the same press can come from the two.
+const COPY_DELAY: Duration = Duration::from_millis(60);
+
+/// One pad's part of what is held.
+#[derive(Clone, Copy)]
+struct Held {
+    family: Family,
+    is_copy: bool,
+    input: Input,
+}
+
+/// All pads as one, so that a press that two of them show counts once.
+#[derive(Default)]
+struct Joined {
+    mapper: Mapper,
+    /// When a button last went down, and whether on Steam's copy.
+    last: Option<(bool, Instant)>,
+}
+
+impl Joined {
+    /// What is down on a pad that was not there before is not a press.
+    fn add(&mut self, input: Input) {
+        let mapper = &mut self.mapper;
+        mapper.before |= input.buttons;
+        mapper.direction = mapper.direction.or(direction(input));
+    }
+
+    fn presses(&mut self, pads: &[Held], now: Instant) -> Vec<(Family, Press)> {
+        let joined = pads
+            .iter()
+            .fold(Input::default(), |all, pad| all.or(pad.input));
+        let before = self.mapper.before;
+        let presses = self.mapper.presses(joined, now);
+        presses
+            .into_iter()
+            .filter_map(|press| {
+                let button = BUTTONS.iter().find(|(_, other)| *other == press);
+                let shows = |pad: &&Held| match button {
+                    Some((button, _)) => pad.input.buttons & !before & (1 << button) != 0,
+                    None => direction(pad.input) == Some(press),
+                };
+                // The player holds the pad itself, not Steam's copy.
+                let pad = pads
+                    .iter()
+                    .filter(shows)
+                    .min_by_key(|pad| pad.is_copy)
+                    .or(pads.first())?;
+                if button.is_some() {
+                    let again = self.last.is_some_and(|(was_copy, at)| {
+                        was_copy != pad.is_copy && now.duration_since(at) < COPY_DELAY
+                    });
+                    if again {
+                        return None;
+                    }
+                    self.last = Some((pad.is_copy, now));
+                }
+                Some((pad.family, press))
+            })
+            .collect()
+    }
 }
 
 /// Turns what is held into presses, with a repeat for directions.
@@ -111,16 +195,6 @@ struct Mapper {
 }
 
 impl Mapper {
-    /// What is down when the bar opens is not a press in it.
-    fn new(input: Input) -> Self {
-        Mapper {
-            before: input.buttons,
-            direction: direction(input),
-            repeat: None,
-            repeats: 0,
-        }
-    }
-
     fn presses(&mut self, input: Input, now: Instant) -> Vec<Press> {
         let new = input.buttons & !self.before;
         let mut presses: Vec<_> = BUTTONS
@@ -222,18 +296,21 @@ sdl! {
     button = c"SDL_GameControllerGetButton": fn(Handle, c_int) -> u8;
     axis = c"SDL_GameControllerGetAxis": fn(Handle, c_int) -> i16;
     kind = c"SDL_GameControllerGetType": fn(Handle) -> c_int;
+    vendor = c"SDL_GameControllerGetVendor": fn(Handle) -> u16;
+    product = c"SDL_GameControllerGetProduct": fn(Handle) -> u16;
 }
 
 struct Pad {
     handle: Handle,
     family: Family,
-    mapper: Mapper,
+    is_copy: bool,
 }
 
 /// The open pads. Dropping it lets go of them and stops SDL.
 pub struct Pads {
     sdl: Sdl,
     pads: BTreeMap<c_int, Pad>,
+    joined: Joined,
 }
 
 impl Pads {
@@ -263,19 +340,20 @@ impl Pads {
         let mut pads = Pads {
             sdl,
             pads: BTreeMap::new(),
+            joined: Joined::default(),
         };
         pads.poll(false);
         Some(pads)
     }
 
     pub fn family(&self) -> Option<Family> {
-        self.pads.values().next().map(|pad| pad.family)
+        let pads = self.pads.values();
+        pads.min_by_key(|pad| pad.is_copy).map(|pad| pad.family)
     }
 
     /// Reads every pad. While the stick is a pointer it is not a direction too.
     pub fn poll(&mut self, pointer: bool) -> Events {
         let sdl = self.sdl;
-        let mut events = Events::default();
         let now = Instant::now();
         unsafe {
             (sdl.pump)();
@@ -303,34 +381,42 @@ impl Pads {
                     let pad = Pad {
                         handle,
                         family: Family::from_sdl_type((sdl.kind)(handle)),
-                        mapper: Mapper::new(read(&sdl, handle)),
+                        is_copy: ((sdl.vendor)(handle), (sdl.product)(handle)) == STEAM,
                     };
+                    self.joined.add(read(&sdl, handle));
                     self.pads.insert(id, pad);
                 }
             }
-            for pad in self.pads.values_mut() {
-                let input = read(&sdl, pad.handle);
-                let family = pad.family;
-                let steps = if pointer {
-                    Input {
-                        x: 0,
-                        y: 0,
-                        ..input
+        }
+        let held: Vec<_> = self
+            .pads
+            .values()
+            .map(|pad| Held {
+                family: pad.family,
+                is_copy: pad.is_copy,
+                input: unsafe { read(&sdl, pad.handle) },
+            })
+            .collect();
+        let pushed =
+            held.iter()
+                .map(|pad| stick(pad.input))
+                .fold((0.0, 0.0), |most: (f64, f64), one| {
+                    if one.0.hypot(one.1) > most.0.hypot(most.1) {
+                        one
+                    } else {
+                        most
                     }
-                } else {
-                    input
-                };
-                let presses = pad.mapper.presses(steps, now);
-                events
-                    .presses
-                    .extend(presses.into_iter().map(|press| (family, press)));
-                let pushed = stick(input);
-                if pushed.0.hypot(pushed.1) > events.stick.0.hypot(events.stick.1) {
-                    events.stick = pushed;
-                }
+                });
+        let mut steps = held;
+        if pointer {
+            for pad in &mut steps {
+                (pad.input.x, pad.input.y) = (0, 0);
             }
         }
-        events
+        Events {
+            presses: self.joined.presses(&steps, now),
+            stick: pushed,
+        }
     }
 }
 
@@ -375,16 +461,65 @@ mod tests {
     #[test]
     fn a_button_held_while_opening_is_not_a_press() {
         let now = Instant::now();
-        let mut mapper = Mapper::new(held(&[0, DOWN]));
-        assert_eq!(mapper.presses(held(&[0, DOWN]), now), []);
+        let mut joined = Joined::default();
+        joined.add(held(&[0, DOWN]));
+        let pad = |buttons: &[u32]| {
+            [Held {
+                family: Family::Xbox,
+                is_copy: false,
+                input: held(buttons),
+            }]
+        };
+        assert_eq!(joined.presses(&pad(&[0, DOWN]), now), []);
         assert_eq!(
-            mapper.presses(held(&[0, DOWN]), now + Duration::from_secs(2)),
+            joined.presses(&pad(&[0, DOWN]), now + Duration::from_secs(2)),
             [],
             "nor does it repeat"
         );
-        assert_eq!(mapper.presses(held(&[]), now), []);
-        assert_eq!(mapper.presses(held(&[0]), now), [Press::A]);
-        assert_eq!(mapper.presses(held(&[0]), now), []);
+        assert_eq!(joined.presses(&pad(&[]), now), []);
+        assert_eq!(joined.presses(&pad(&[0]), now), [(Family::Xbox, Press::A)]);
+        assert_eq!(joined.presses(&pad(&[0]), now), []);
+    }
+
+    #[test]
+    fn steams_copy_of_a_pad_does_not_press_twice() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let pads = |own: &[u32], copy: &[u32]| {
+            [
+                Held {
+                    family: Family::Xbox,
+                    is_copy: true,
+                    input: held(copy),
+                },
+                Held {
+                    family: Family::Nintendo,
+                    is_copy: false,
+                    input: held(own),
+                },
+            ]
+        };
+        let mut joined = Joined::default();
+        let own = |press| vec![(Family::Nintendo, press)];
+        assert_eq!(
+            joined.presses(&pads(&[RIGHT], &[]), at(0)),
+            own(Press::Right)
+        );
+        assert_eq!(joined.presses(&pads(&[RIGHT], &[RIGHT]), at(4)), []);
+        assert_eq!(joined.presses(&pads(&[], &[RIGHT]), at(90)), []);
+        assert_eq!(joined.presses(&pads(&[], &[]), at(94)), []);
+        // The copy calls the same button B.
+        assert_eq!(joined.presses(&pads(&[0], &[]), at(200)), own(Press::A));
+        assert_eq!(joined.presses(&pads(&[0], &[1]), at(208)), []);
+        assert_eq!(joined.presses(&pads(&[], &[]), at(300)), []);
+        // Quick presses on the pad itself all count.
+        assert_eq!(joined.presses(&pads(&[2], &[2]), at(310)), own(Press::X));
+        assert_eq!(joined.presses(&pads(&[], &[]), at(330)), []);
+        assert_eq!(joined.presses(&pads(&[3], &[3]), at(350)), own(Press::Y));
+        assert_eq!(joined.presses(&pads(&[], &[]), at(500)), []);
+        // Where only the copy says anything, it counts.
+        let copy = vec![(Family::Xbox, Press::B)];
+        assert_eq!(joined.presses(&pads(&[], &[1]), at(700)), copy);
     }
 
     #[test]

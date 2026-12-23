@@ -1,5 +1,6 @@
-/* One gamepad for tests/overlay_widgets.py: its buttons and axes are whatever
- * the file FERESTRE_TEST_PAD says. Built as libSDL2-2.0.so.0. */
+/* One gamepad, or the same one twice, for tests/overlay_widgets.py: its buttons and axes are whatever
+ * the file FERESTRE_TEST_PAD says. With `present` at 2 there is a second one
+ * that does the same, as with Steam Input. Built as libSDL2-2.0.so.0. */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@ struct pad {
     uint32_t polls; /* How often the bar has looked. */
 };
 static struct pad *pad;
+static char copies[2]; /* Their addresses are the handles. */
 
 int SDL_InitSubSystem(uint32_t flags)
 {
@@ -29,10 +31,12 @@ void SDL_PumpEvents(void) { pad->polls++; }
 int SDL_PollEvent(void *event) { (void)event; return 0; }
 int SDL_NumJoysticks(void) { return pad->present; }
 int SDL_JoystickGetDeviceInstanceID(int index) { return index + 1; }
-int SDL_IsGameController(int index) { return index == 0; }
-void *SDL_GameControllerOpen(int index) { (void)index; return pad; }
+int SDL_IsGameController(int index) { return index < 2; }
+void *SDL_GameControllerOpen(int index) { return &copies[index]; }
 void SDL_GameControllerClose(void *opened) { (void)opened; }
 int SDL_GameControllerGetAttached(void *opened) { (void)opened; return pad->present; }
 uint8_t SDL_GameControllerGetButton(void *opened, int button) { (void)opened; return pad->buttons[button]; }
 int16_t SDL_GameControllerGetAxis(void *opened, int axis) { (void)opened; return pad->axes[axis]; }
+uint16_t SDL_GameControllerGetVendor(void *opened) { return opened == &copies[1] ? 0x28de : 0x045e; }
+uint16_t SDL_GameControllerGetProduct(void *opened) { return opened == &copies[1] ? 0x11ff : 0x0b13; }
 int SDL_GameControllerGetType(void *opened) { (void)opened; return pad->type; }

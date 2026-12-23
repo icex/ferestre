@@ -87,6 +87,8 @@ pub struct Lookup {
     root: Window,
     active_window: Atom,
     client_list: Atom,
+    current_desktop: Atom,
+    desktop: Atom,
     wm_pid: Atom,
     wm_state: Atom,
     protocols: Atom,
@@ -104,12 +106,16 @@ impl Lookup {
         let (active_window, wm_pid) = (atom(b"_NET_ACTIVE_WINDOW")?, atom(b"_NET_WM_PID")?);
         let (protocols, take_focus) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_TAKE_FOCUS")?);
         let (wm_state, client_list) = (atom(b"WM_STATE")?, atom(b"_NET_CLIENT_LIST")?);
+        let current_desktop = atom(b"_NET_CURRENT_DESKTOP")?;
+        let desktop = atom(b"_NET_WM_DESKTOP")?;
         let nested = conn.query_extension(b"XWAYLAND")?.reply()?.present;
         Ok(Lookup {
             conn,
             root,
             active_window,
             client_list,
+            current_desktop,
+            desktop,
             wm_pid,
             wm_state,
             protocols,
@@ -140,6 +146,26 @@ impl Lookup {
             .ok()?;
         let known = reply.value32()?.any(|client| client == id);
         known.then_some(id)
+    }
+
+    fn number(&self, window: Window, name: Atom) -> Option<u32> {
+        let cookie = self
+            .conn
+            .get_property(false, window, name, AtomEnum::CARDINAL, 0, 1);
+        cookie.ok()?.reply().ok()?.value32()?.next()
+    }
+
+    /// The desktop on screen, if the window manager says.
+    pub fn current_desktop(&self) -> Option<u32> {
+        self.number(self.root, self.current_desktop)
+    }
+
+    /// Whether the window is on another desktop than this one. A window can be
+    /// on all of them.
+    pub fn is_on_another(&self, window: Window, desktop: u32) -> bool {
+        const ALL: u32 = u32::MAX;
+        self.number(window, self.desktop)
+            .is_some_and(|own| own != desktop && own != ALL)
     }
 
     /// How long the keyboard and mouse have been left alone.
@@ -268,18 +294,64 @@ impl Lookup {
         Ok(())
     }
 
-    /// Puts one of our windows just over the game's, and so never over a screen
-    /// locker, which is over both.
-    pub fn stack_over(&self, window: Window, game: Window) -> Result<()> {
-        // The window manager may have put the game in a frame.
-        let mut top = game;
+    /// The window manager may have put a window in a frame.
+    fn frame_of(&self, window: Window) -> Result<Window> {
+        let mut top = window;
         loop {
             let parent = self.conn.query_tree(top)?.reply()?.parent;
             if parent == self.root || parent == x11rb::NONE {
-                break;
+                return Ok(top);
             }
             top = parent;
         }
+    }
+
+    /// Whether a screen locker is over the game: another program's unmanaged
+    /// window hides all of it, and the keyboard is taken.
+    pub fn is_locked_over(&self, game: &GameWindow) -> bool {
+        self.is_covered(game).unwrap_or(false) && self.keyboard_is_taken().unwrap_or(false)
+    }
+
+    fn is_covered(&self, game: &GameWindow) -> Result<bool> {
+        let top = self.frame_of(game.id)?;
+        let order = self.conn.query_tree(self.root)?.reply()?.children;
+        let over = order.iter().rev().take_while(|window| **window != top);
+        for window in over.copied() {
+            // It can close at any time.
+            let Ok(about) = self.conn.get_window_attributes(window)?.reply() else {
+                continue;
+            };
+            let solid = about.override_redirect
+                && about.map_state == MapState::VIEWABLE
+                && about.class == WindowClass::INPUT_OUTPUT;
+            let hides = |rect: Rect| rect.intersect(game.visible) == Some(game.visible);
+            if !solid || !self.rect(window).is_ok_and(hides) {
+                continue;
+            }
+            // A compositor's own window belongs to the server.
+            let pid = self.pid(window).ok().flatten();
+            if pid.is_some_and(|pid| pid != std::process::id()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn keyboard_is_taken(&self) -> Result<bool> {
+        let (now, mode) = (x11rb::CURRENT_TIME, GrabMode::ASYNC);
+        let grab = self.conn.grab_keyboard(true, self.root, now, mode, mode)?;
+        let status = grab.reply()?.status;
+        if status == GrabStatus::SUCCESS {
+            self.conn.ungrab_keyboard(now)?;
+            self.conn.flush()?;
+        }
+        Ok(status == GrabStatus::ALREADY_GRABBED)
+    }
+
+    /// Puts one of our windows just over the game's, and so never over a screen
+    /// locker, which is over both.
+    pub fn stack_over(&self, window: Window, game: Window) -> Result<()> {
+        let top = self.frame_of(game)?;
         let order = self.conn.query_tree(self.root)?.reply()?.children;
         let at = |window| order.iter().position(|other| *other == window);
         if at(window) < at(top) {

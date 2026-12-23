@@ -34,7 +34,8 @@ import overlay_session as base
 from overlay_session import until
 
 HERE = Path(__file__).resolve().parent / 'overlay'
-KEYS = {'left': 105, 'right': 106, 'up': 103, 'down': 108, 'ctrl': 29, 'm': 50, 'pagedown': 109}
+KEYS = {'left': 105, 'right': 106, 'up': 103, 'down': 108, 'ctrl': 29, 'm': 50, 'pagedown': 109, 'pageup': 104,
+        'super': 125}
 base.KEYS.update(KEYS)
 PADS = 'input.bar-suppress'
 BUTTONS = {'a': 0, 'b': 1, 'x': 2, 'y': 3, 'view': 4, 'guide': 5, 'menu': 6, 'lb': 9, 'rb': 10,
@@ -483,13 +484,20 @@ def idle(rig):
 
     results = {}
     rig.frames.fps = 118
-    for name, pinned in (('nothing pinned', []), ('performance pinned', ['performance'])):
+    for name, pinned, times in (('nothing pinned', [], 1), ('performance pinned', ['performance'], 1),
+                                ('performance pinned, opened often', ['performance'], 12)):
         rig.stop()
         rig.layout.write_text(json.dumps({'screens': {}, 'pinned': pinned}))
         rig.start()
         rig.open()
         time.sleep(2)
         rig.close()
+        for _ in range(times - 1):
+            # Each before the last one's timer looks again.
+            rig.overlay.send('open')
+            rig.overlay.wait('opened')
+            rig.overlay.send('close')
+            rig.overlay.wait('closed')
         time.sleep(3)
         polls = rig.pad.polls()
         before = spent()
@@ -503,6 +511,8 @@ def idle(rig):
         print(name, results[name], flush=True)
     rig.check('the closed bar sleeps with nothing pinned', results['nothing pinned']['wakeups_per_s'] < 1
               and results['nothing pinned']['cpu_percent'] < .1, results['nothing pinned'])
+    once, often = (results[name]['wakeups_per_s'] for name in list(results)[1:])
+    rig.check('opening it often leaves nothing more running', often < once * 1.5 + 2, (once, often))
     rig.check('it does not read the controller', all(r['controller_reads'] == 0 for r in results.values()), results)
     return results
 

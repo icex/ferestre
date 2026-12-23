@@ -35,6 +35,13 @@ pub struct Grabber {
 /// The arrow in the standard cursor font.
 const XC_LEFT_PTR: u32 = 68;
 
+const KEYBOARD_EVENTS: [c_int; 4] = [
+    xinput2::XI_KeyPress,
+    xinput2::XI_KeyRelease,
+    xinput2::XI_FocusIn,
+    xinput2::XI_FocusOut,
+];
+
 struct Target {
     gdk: gdk4_x11::X11Display,
     display: *mut xlib::Display,
@@ -156,12 +163,6 @@ impl Grabber {
         let Some(target) = target(window) else {
             return false;
         };
-        let keyboard = [
-            xinput2::XI_KeyPress,
-            xinput2::XI_KeyRelease,
-            xinput2::XI_FocusIn,
-            xinput2::XI_FocusOut,
-        ];
         let pointer = [
             xinput2::XI_ButtonPress,
             xinput2::XI_ButtonRelease,
@@ -172,8 +173,13 @@ impl Grabber {
             xinput2::XI_TouchUpdate,
             xinput2::XI_TouchEnd,
         ];
-        (!keyboard_too || self.grab_device(&target, target.keyboard, &keyboard))
+        (!keyboard_too || self.grab_device(&target, target.keyboard, &KEYBOARD_EVENTS))
             && self.grab_device(&target, target.pointer, &pointer)
+    }
+
+    pub fn grab_keyboard(&self, window: &gtk::Window) -> bool {
+        target(window)
+            .is_some_and(|target| self.grab_device(&target, target.keyboard, &KEYBOARD_EVENTS))
     }
 
     /// Lets the pointer into another program's window.

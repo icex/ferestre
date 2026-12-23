@@ -13,7 +13,8 @@ use gtk::{cairo, gdk, glib};
 
 /// `M x y` and `L x y` lines, `C` a curve, `Z` closes; `O x y r` a circle, `D`
 /// a full one; `R x y w h r` a rounded box; `A x y r from to` an arc, in
-/// degrees; `F` fills what was drawn so far instead of drawing its outline.
+/// degrees; `F` fills what was drawn so far instead of drawing its outline; `T a`
+/// turns what follows by that many degrees.
 fn shape(name: &str) -> &'static str {
     match name {
         // The window of the application's icon.
@@ -55,10 +56,10 @@ fn shape(name: &str) -> &'static str {
              M 4 17 L 11.5 17 O 14 17 2.3 M 16.5 17 L 20 17"
         }
         "pin" => {
-            "M 9 4.5 L 15 4.5 M 10 4.5 L 10 10 L 7.5 13.5 L 16.5 13.5 L 14 10 L 14 4.5 \
+            "T 45 M 9 4.5 L 15 4.5 M 10 4.5 L 10 10 L 7.5 13.5 L 16.5 13.5 L 14 10 L 14 4.5 \
              M 12 13.5 L 12 19.5"
         }
-        "pinned" => "M 9 4 L 15 4 L 14.3 10 L 17 14 L 7 14 L 9.7 10 Z F M 12 13.5 L 12 20",
+        "pinned" => "T 45 M 9 4 L 15 4 L 14.3 10 L 17 14 L 7 14 L 9.7 10 Z F M 12 13.5 L 12 20",
         "close" => "M 7 7 L 17 17 M 17 7 L 7 17",
         "check" => "M 5.5 12.5 L 10 17 L 18.5 7.5",
         "lock" => "R 6 11 12 8.5 2 M 8.5 11 L 8.5 8 A 12 8 3.5 180 360 L 15.5 11",
@@ -105,6 +106,12 @@ fn trace(cr: &cairo::Context, shape: &str) {
             "L" => cr.line_to(n(), n()),
             "C" => cr.curve_to(n(), n(), n(), n(), n(), n()),
             "Z" => cr.close_path(),
+            // Turns the rest around the middle.
+            "T" => {
+                cr.translate(12.0, 12.0);
+                cr.rotate(n().to_radians());
+                cr.translate(-12.0, -12.0);
+            }
             "O" | "D" => {
                 line(cr);
                 cr.arc(n(), n(), n(), 0.0, 2.0 * PI);

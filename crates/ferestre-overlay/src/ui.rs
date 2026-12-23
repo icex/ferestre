@@ -177,6 +177,10 @@ pub struct Ui {
     moving: Cell<Option<(Kind, (i32, i32))>>,
     /// The chat's own window has the input.
     in_chat: Cell<bool>,
+    /// The chat has a text field that a keyboard would type into.
+    wants_keyboard: Cell<bool>,
+    /// The player closed the keyboard, although the chat still wants it.
+    put_away: Cell<bool>,
     pub chat_phase: RefCell<ChatPhase>,
     pub call: RefCell<Call>,
     /// The frames that are in windows of their own while the bar is closed.
@@ -331,6 +335,8 @@ impl Ui {
             pads: Cell::new(PadSupport::OldRuntime),
             moving: Cell::new(None),
             in_chat: Cell::new(false),
+            wants_keyboard: Cell::new(false),
+            put_away: Cell::new(false),
             chat_phase: RefCell::default(),
             call: RefCell::default(),
             away: RefCell::default(),
@@ -384,6 +390,15 @@ impl Ui {
                 }
             });
             frame.title_bar.add_controller(drag);
+        }
+        for part in &self.session.extra {
+            let ui = Rc::downgrade(self);
+            part.connect_visible_notify(move |_| {
+                // Friends makes room.
+                if let Some(ui) = ui.upgrade().filter(|ui| ui.shown.get()) {
+                    ui.apply();
+                }
+            });
         }
         let motion = gtk::EventControllerMotion::new();
         let ui = Rc::downgrade(self);
@@ -555,7 +570,7 @@ impl Ui {
     pub fn closed(&self) {
         self.shown.set(false);
         self.in_chat.set(false);
-        self.keyboard.show(false);
+        self.drop_keyboard();
         self.watch();
     }
 
@@ -569,9 +584,13 @@ impl Ui {
             }
             let shown = visible.contains(kind);
             if shown {
-                let (width, height) = layout::size(*kind, area);
+                let (width, mut height) = layout::size(*kind, area);
+                let (x, mut y) = self.place_of(*kind);
+                if *kind == Kind::Friends {
+                    let taken = self.taken_from_friends();
+                    (y, height) = (y + taken, height - taken);
+                }
                 frame.root.set_size_request(width, height);
-                let (x, y) = self.place_of(*kind);
                 self.root
                     .move_(&frame.root, f64::from(area.x + x), f64::from(area.y + y));
             }
@@ -587,6 +606,25 @@ impl Ui {
         self.place_keyboard();
         self.place_hints();
         self.tell_change();
+    }
+
+    /// Session is taller while it says or asks something. Friends, just under
+    /// it, gives it that much, if the player moved neither.
+    fn taken_from_friends(&self) -> i32 {
+        let area = self.area.get();
+        let at_home = |kind| self.place_of(kind) == layout::default_place(kind, area);
+        if layout::is_compact(area)
+            || !self.visible().contains(&Kind::Session)
+            || !at_home(Kind::Session)
+            || !at_home(Kind::Friends)
+        {
+            return 0;
+        }
+        let (width, height) = layout::size(Kind::Session, area);
+        let session = &self.frames[&Kind::Session].root;
+        session.set_size_request(width, height);
+        let needed = session.measure(gtk::Orientation::Vertical, width).0;
+        (needed - height).max(0)
     }
 
     fn centred(&self, widget: &impl IsA<gtk::Widget>) -> i32 {
@@ -715,6 +753,7 @@ impl Ui {
     /// Takes the pinned widgets off the page. Each comes with its place.
     pub fn take_pins(&self) -> Vec<(Kind, gtk::Widget, Rect)> {
         let area = self.area.get();
+        let margin = layout::margin(area);
         let mut pins = Vec::new();
         for kind in self.pinned() {
             let (width, height) = layout::size(kind, area);
@@ -730,14 +769,14 @@ impl Ui {
                 let (x, y) = layout::default_place(kind, wide);
                 (
                     if 2 * x > wide.width {
-                        area.width - layout::MARGIN - width
+                        area.width - margin - width
                     } else {
-                        layout::MARGIN
+                        margin
                     },
                     if 2 * y > wide.height {
-                        area.height - layout::MARGIN - height
+                        area.height - margin - height
                     } else {
-                        layout::MARGIN
+                        margin
                     },
                 )
             } else {
@@ -893,7 +932,11 @@ impl Ui {
                     .saved
                     .pinned
                     .contains(&Kind::Performance);
-                self.settings.render(counter, pads);
+                let keeps_focus = state
+                    .launch
+                    .as_ref()
+                    .is_some_and(|launch| self.needs_keep_focus(&launch.product_id, &launch.id));
+                self.settings.render(counter, pads, keeps_focus);
             }
         }
         let pinned = self.store.borrow().saved.pinned.contains(&kind);
@@ -1055,14 +1098,27 @@ impl Ui {
         self.apply();
     }
 
-    pub fn needs_keep_focus(&self, product: &str) -> bool {
-        self.store.borrow().saved.keep_focus.contains(product)
+    pub fn needs_keep_focus(&self, product: &str, launch: &str) -> bool {
+        self.store.borrow().saved.needs_keep_focus(product, launch)
     }
 
-    pub fn set_keep_focus(&self, product: &str) {
+    pub fn saw_minimize(&self, product: &str, launch: &str) {
         let mut store = self.store.borrow_mut();
-        store.saved.keep_focus.insert(product.into());
+        store.saved.saw_minimize(product, launch);
         store.save();
+    }
+
+    pub fn forget_minimize(&self, product: &str) {
+        {
+            let mut store = self.store.borrow_mut();
+            store.saved.forget_minimize(product);
+            store.save();
+        }
+        if self.region() == Some(Region::Widget(Kind::Settings)) {
+            // Its button goes away.
+            self.tabs[&Kind::Settings].grab_focus();
+        }
+        self.render(Kind::Settings);
     }
 
     /// Opens or closes the menu.
@@ -1212,9 +1268,13 @@ impl Ui {
 
     /// After the next layout.
     fn later(&self, act: impl Fn(&Ui) + 'static) {
+        self.after(Duration::from_millis(30), act);
+    }
+
+    fn after(&self, time: Duration, act: impl Fn(&Ui) + 'static) {
         let acts = self.acts.clone();
         let act: Rc<dyn Fn(&Ui)> = Rc::new(act);
-        glib::timeout_add_local_once(Duration::from_millis(30), move || {
+        glib::timeout_add_local_once(time, move || {
             acts(Act::Later(Later(act.clone())));
         });
     }
@@ -1338,6 +1398,9 @@ impl Ui {
     }
 
     fn hide_keyboard(&self) {
+        // The chat does not hear of this, and will not ask again for the same
+        // field: see bring_back_keyboard.
+        self.put_away.set(self.wants_keyboard.get());
         self.keyboard.show(false);
         self.render_hints();
         self.apply();
@@ -1346,8 +1409,34 @@ impl Ui {
         }
     }
 
+    /// Without going back to the chat: the bar closes, or the chat is gone.
+    pub fn drop_keyboard(&self) {
+        self.wants_keyboard.set(false);
+        self.put_away.set(false);
+        if self.keyboard.is_shown() {
+            self.keyboard.show(false);
+            if self.shown.get() {
+                self.tabs[&Kind::Chat].grab_focus();
+                self.render_hints();
+                self.apply();
+            }
+        }
+    }
+
+    /// Shows the keyboard that the player closed, if its text field is still
+    /// the one in use.
+    fn bring_back_keyboard(&self) -> bool {
+        let wanted = self.in_chat.get() && self.put_away.get() && self.wants_keyboard.get();
+        if wanted {
+            self.want_keyboard(true);
+        }
+        wanted
+    }
+
     /// The chat asks for a keyboard. A player with a real one has it.
     pub fn want_keyboard(&self, on: bool) {
+        self.wants_keyboard.set(on);
+        self.put_away.set(false);
         let on = on && matches!(self.hand.get(), Hand::Pad(_)) && self.shown.get();
         if on == self.keyboard.is_shown() {
             return;
@@ -1540,9 +1629,22 @@ impl Ui {
                 self.cycle(if press == Press::Lb { -1 } else { 1 });
                 self.in_chat.set(false);
             }
-            Press::A => (self.acts)(Act::Chat(ToChat::Click)),
+            Press::A => {
+                (self.acts)(Act::Chat(ToChat::Click));
+                if self.put_away.get() {
+                    // If that was in the text field again. The chat says so
+                    // within this time if it was not.
+                    self.after(Duration::from_millis(600), |ui| {
+                        ui.bring_back_keyboard();
+                    });
+                }
+            }
             Press::X => nav("x"),
-            Press::Y => nav("y"),
+            Press::Y => {
+                if !self.bring_back_keyboard() {
+                    nav("y");
+                }
+            }
             Press::Up | Press::PageUp => nav("up"),
             Press::Down | Press::PageDown => nav("down"),
             Press::Left => nav("left"),
@@ -1571,6 +1673,7 @@ impl Ui {
                 } else if self.in_chat.get() {
                     hints.push((vec!["L"], "Pointer"));
                     hints.push((vec![key(Press::A)], "Click"));
+                    hints.push((vec![key(Press::Y)], "Keyboard"));
                     hints.push((vec![key(Press::B)], "Leave the chat"));
                 } else if self.keyboard.is_shown() {
                     hints.push((vec![key(Press::A)], "Type"));
