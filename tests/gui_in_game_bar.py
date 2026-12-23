@@ -132,7 +132,7 @@ def main():
         s.check(not state.exists(), "no shortcut is asked for while it is off")
         s.click(node)
         until(lambda: "enabled = true" in saved(), "turning it on is kept")
-        until(lambda: state.exists() and json.loads(state.read_text())["keys"] == "Super+Shift+G",
+        until(lambda: state.exists() and json.loads(state.read_text())["x11"]["keys"] == "Super+Shift+G",
               "and the shortcut was tried and is free")
         window.close()
 
@@ -142,7 +142,7 @@ def main():
         window.close()
 
         print("with the desktop's shortcut service")
-        state.unlink()
+        # What X11 gave stays there, and is not shown for this service.
         settings.unlink()
         portal = subprocess.Popen(
             [sys.executable, Path(__file__).with_name("fake_shortcuts_portal.py"), home / "portal"],
@@ -162,7 +162,7 @@ def main():
         s.click_named(window.frame, "Set up…")
         window.shows("Meta+Shift+G")
         s.check(True, "the keys the desktop gave are shown")
-        s.check(json.loads(state.read_text())["keys"] == "Meta+Shift+G", "and kept")
+        s.check(json.loads(state.read_text())["portal:"]["keys"] == "Meta+Shift+G", "and kept")
         window.close()
 
         print("where it cannot work")

@@ -95,6 +95,7 @@ class Home(unittest.TestCase):
                     "XDG_CONFIG_HOME": str(home / "config"),
                     "XDG_STATE_HOME": str(home / "state"),
                     "XDG_RUNTIME_DIR": str(self.run_dir), "XODUS_REPO_DIR": str(REPO),
+                    "XDG_CURRENT_DESKTOP": "Test",
                     # A bus that is not there, and no pads.
                     "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home}/no-bus",
                     "SDL_JOYSTICK_DISABLE_UDEV": "1", "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT":
@@ -126,8 +127,21 @@ class Home(unittest.TestCase):
         return subprocess.run([BINARY, "bar", "toggle"], env=self.env, text=True,
                               capture_output=True, timeout=20)
 
-    def shortcut(self):
-        return json.loads(self.state.read_text()) if self.state.exists() else None
+    giver = "portal:Test"
+
+    def shortcut(self, giver=None):
+        """What Settings would show in this kind of session."""
+        states = json.loads(self.state.read_text()) if self.state.exists() else {}
+        return states.get(giver or self.giver)
+
+    def set_up(self, keys=None):
+        """What Settings does when a shortcut is applied."""
+        if keys:
+            self.settings.write_text(f'[in-game-bar]\nshortcut = "{keys}"\n')
+        done = subprocess.run([STAND_IN, "set-up"], env=self.env, text=True, capture_output=True,
+                              timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
     def until(self, check, seconds=15):
         deadline = time.monotonic() + seconds
@@ -220,9 +234,13 @@ class Portal(Home):
         path = self.portal_state / "calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def agreed(self):
+    def agreed(self, giver="portal:Test"):
         self.state.parent.mkdir(parents=True, exist_ok=True)
-        self.state.write_text('{"keys": "Meta+G"}')
+        self.state.write_text(json.dumps({giver: {"keys": "Meta+G", "problem": None}}))
+
+    def asked(self):
+        """How often the player was asked."""
+        return [call[0] for call in self.calls()].count("BindShortcuts")
 
     def test_each_press_of_the_desktops_shortcut_is_one_toggle(self):
         tell = self.portal()
@@ -260,6 +278,47 @@ class Portal(Home):
         tell(f"press {ID}")
         self.assertEqual(overlay.toggles(), ["shortcut"])
 
+    def test_a_yes_to_x11_or_to_another_desktop_is_not_one_to_this(self):
+        self.portal()
+        for giver in ("x11", "portal:Other"):
+            with self.subTest(giver=giver):
+                self.agreed(giver)
+                self.portal_state.joinpath("calls").unlink(missing_ok=True)
+                overlay = self.overlay()
+                self.until(lambda: "ListShortcuts" in [call[0] for call in self.calls()])
+                self.launch()
+                overlay.next("launches")
+                time.sleep(1)
+                self.assertEqual(self.asked(), 0)
+                self.assertIsNone(self.shortcut())
+                self.assertEqual(self.shortcut(giver)["keys"], "Meta+G")
+                overlay.close()
+
+    def test_a_refusal_is_said_and_not_asked_about_at_the_next_game(self):
+        self.agreed()
+        tell = self.portal()
+        tell("answer 1")
+        time.sleep(0.3)
+        for _ in range(2):
+            overlay = self.overlay()
+            self.launch()
+            overlay.next("launches")
+            time.sleep(1)
+            self.assertEqual(self.asked(), 1)
+            self.assertEqual(self.shortcut(),
+                             {"keys": None, "problem": "The shortcut was not allowed."})
+            overlay.close()
+
+    def test_what_is_agreed_to_in_settings_reaches_an_overlay_that_is_there(self):
+        tell = self.portal()
+        overlay = self.overlay()
+        self.until(lambda: "ListShortcuts" in [call[0] for call in self.calls()])
+        self.assertEqual(self.set_up("Ctrl+F9")["keys"], "Ctrl+F9")
+        time.sleep(1)
+        # Told apart from the window's own session, which is closed.
+        tell(f"press {ID}")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+
     def test_a_desktop_without_the_service_is_said_and_the_command_still_works(self):
         overlay = self.overlay()
         self.until(self.shortcut)
@@ -271,6 +330,8 @@ class Portal(Home):
 
 @unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool"), "needs Xvfb and xdotool")
 class X11(Home):
+    giver = "x11"
+
     def setUp(self):
         super().setUp()
         read, write = os.pipe()
@@ -305,6 +366,39 @@ class X11(Home):
         self.keys("keydown", "super", "keydown", "shift", "keydown", "g")
         time.sleep(1.5)
         self.keys("keyup", "g", "keyup", "shift", "keyup", "super")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+
+    def test_settings_does_not_take_the_overlay_for_another_program(self):
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        works = {"keys": "Super+Shift+G", "problem": None}
+        self.assertEqual(self.set_up(), works)
+        self.assertEqual(self.shortcut(), works)
+        self.keys("key", "super+shift+g")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+
+    def test_new_keys_replace_the_overlays_at_once(self):
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        self.assertEqual(self.set_up("Ctrl+F9")["keys"], "Ctrl+F9")
+        self.keys("key", "ctrl+F9")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+        self.keys("key", "super+shift+g")
+        self.assertEqual(overlay.toggles(), [])
+
+    def test_keys_changed_by_hand_count_from_the_next_game(self):
+        overlay = self.overlay()
+        self.until(self.shortcut)
+        first = self.launch()
+        overlay.next("launches")
+        self.settings.write_text('[in-game-bar]\nshortcut = "Ctrl+F9"\n')
+        first.close()
+        self.assertEqual(overlay.next("launches")["launches"], [])
+        self.launch()
+        overlay.next("launches")
+        self.until(lambda: self.shortcut()["keys"] == "Ctrl+F9")
+        self.keys("key", "ctrl+F9")
+        self.keys("key", "super+shift+g")
         self.assertEqual(overlay.toggles(), ["shortcut"])
 
     def test_a_key_that_is_taken_is_said(self):

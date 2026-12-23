@@ -7,6 +7,7 @@
 //! call is made.
 
 use ferestre_core::bar::trigger::Shortcut;
+use ferestre_core::bar::APP_ID;
 use futures_channel::oneshot;
 use gio::prelude::*;
 use glib::variant::{ObjectPath, Variant};
@@ -21,8 +22,6 @@ const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 const REGISTRY: &str = "org.freedesktop.host.portal.Registry";
-/// The desktop entry's name, by which the desktop remembers the shortcut.
-const APP_ID: &str = "io.github.icex.ferestre";
 /// Our shortcut's name within the session.
 const TOGGLE: &str = "in-game-bar";
 /// For a call the portal answers by itself; it may have to be started first.

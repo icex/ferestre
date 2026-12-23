@@ -14,14 +14,15 @@ mod portal;
 
 use ferestre_core::bar::pads::{Pads, Sample};
 use ferestre_core::bar::trigger::{
-    Button, Commands, Owner, Presses, Shortcut, ShortcutState, Source, Toggle, XboxButton,
+    request_shortcut, Button, Commands, Owner, Presses, Shortcut, ShortcutState, Source, Toggle,
+    XboxButton,
 };
 use ferestre_core::settings;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How often the pads are read. Often enough for a pointer moved by a stick.
@@ -33,7 +34,7 @@ const NO_SERVICE: &str = "This desktop has no shortcut service for programs. Bin
 /// Ferestre's folders, as [`ferestre_core::paths::Paths`] has them.
 #[derive(Debug, Clone)]
 pub struct Dirs {
-    /// `XDG_RUNTIME_DIR`.
+    /// `XDG_RUNTIME_DIR`; empty when there is none, for the window.
     pub runtime: PathBuf,
     pub config: PathBuf,
     pub state: PathBuf,
@@ -43,10 +44,61 @@ pub struct Dirs {
 pub struct Triggers {
     shared: Arc<Shared>,
     pads: Option<std::thread::JoinHandle<()>>,
+    keys: Arc<Keys>,
     shortcut: Option<glib::JoinHandle<()>>,
     deliver: glib::JoinHandle<()>,
-    _grab: Option<grab::Grab>,
     _commands: Option<Commands>,
+}
+
+/// The overlay's hold on the keyboard shortcut.
+struct Keys {
+    dirs: Dirs,
+    to: mpsc::UnboundedSender<Toggle>,
+    /// On X11, the keys that are grabbed.
+    held: Mutex<Option<(Shortcut, grab::Grab)>>,
+    /// Elsewhere, wakes the task that has the desktop's service.
+    again: Option<mpsc::UnboundedSender<()>>,
+}
+
+impl Keys {
+    /// Take the shortcut from Settings again: when a game starts, and when
+    /// the window says that it changed. What came of it, on X11.
+    fn refresh(&self) -> Option<ShortcutState> {
+        if let Some(again) = &self.again {
+            let _ = again.unbounded_send(());
+            return None;
+        }
+        // Held until the state is saved too: the window and a new game may
+        // both ask at once.
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.grab(&mut held);
+        save(&state, &self.dirs.state);
+        Some(state)
+    }
+
+    fn grab(&self, held: &mut Option<(Shortcut, grab::Grab)>) -> ShortcutState {
+        let wanted = match settings::in_game_bar_shortcut(&self.dirs.config) {
+            Ok(wanted) => wanted,
+            Err(e) => return none(format!("{e:#}")),
+        };
+        if !held.as_ref().is_some_and(|(keys, _)| *keys == wanted) {
+            let to = self.to.clone();
+            let grabbed = grab::Grab::new(&wanted, move || press(&to));
+            // The old keys go also when the new ones are not free: what works
+            // is what Settings shows.
+            *held = None;
+            match grabbed {
+                Ok(grab) => *held = Some((wanted.clone(), grab)),
+                Err(why) => return none(why),
+            }
+        }
+        has(wanted.to_string())
+    }
+}
+
+fn press(to: &mpsc::UnboundedSender<Toggle>) {
+    let source = Source::Shortcut;
+    let _ = to.unbounded_send(Toggle { source });
 }
 
 #[derive(Default)]
@@ -74,52 +126,50 @@ pub fn start(
         }
     });
 
-    let to = sender.clone();
-    let commands = Commands::listen(&dirs.runtime, move |toggle| {
-        let _ = to.unbounded_send(toggle);
-    })
+    let (again, asked) = mpsc::unbounded();
+    let x11 = grab::is_x11_session();
+    let keys = Arc::new(Keys {
+        dirs: dirs.clone(),
+        to: sender.clone(),
+        held: Mutex::default(),
+        again: (!x11).then_some(again),
+    });
+    let (to, changed) = (sender.clone(), Arc::clone(&keys));
+    let commands = Commands::listen(
+        &dirs.runtime,
+        move |toggle| {
+            let _ = to.unbounded_send(toggle);
+        },
+        move || changed.refresh(),
+    )
     .map_err(|e| eprintln!("ferestre bar toggle will not work: {e}"))
     .ok();
 
-    let (to, reading, places) = (sender.clone(), Arc::clone(&shared), dirs.clone());
+    // After the socket is there: a window that does not find it has saved the
+    // setting before this reads it.
+    let shortcut = if x11 {
+        keys.refresh();
+        None
+    } else {
+        let (dirs, to) = (dirs.clone(), sender.clone());
+        Some(glib::spawn_future_local(async move {
+            keep_shortcut(&dirs, &to, asked).await;
+        }))
+    };
+
+    let (to, reading, places) = (sender, Arc::clone(&shared), dirs.clone());
     let pads = std::thread::Builder::new()
         .name("bar-pads".into())
         .spawn(move || read_pads(&places, &reading, &to, &pads))
         .map_err(|e| eprintln!("the controller will not open the bar: {e}"))
         .ok();
 
-    let press = move || {
-        let _ = sender.unbounded_send(Toggle {
-            source: Source::Shortcut,
-        });
-    };
-    let mut grabbed = None;
-    let mut asked = None;
-    match settings::in_game_bar_shortcut(&dirs.config) {
-        Err(e) => eprintln!("no shortcut: {e:#}"),
-        Ok(keys) if grab::is_x11_session() => {
-            let state = match grab::Grab::new(&keys, press) {
-                Ok(grab) => {
-                    grabbed = Some(grab);
-                    has(keys.to_string())
-                }
-                Err(why) => none(why),
-            };
-            save(&state, &dirs.state);
-        }
-        Ok(keys) => {
-            let state_dir = dirs.state.clone();
-            asked = Some(glib::spawn_future_local(async move {
-                keep_shortcut(&keys, state_dir, press).await;
-            }));
-        }
-    }
     Triggers {
         shared,
         pads,
-        shortcut: asked,
+        keys,
+        shortcut,
         deliver,
-        _grab: grabbed,
         _commands: commands,
     }
 }
@@ -128,7 +178,9 @@ impl Triggers {
     /// Say whether a game with the bar runs. While one does, the Xbox button
     /// is the bar's; otherwise it is the Library's.
     pub fn set_game_running(&self, running: bool) {
-        self.shared.game.store(running, Ordering::SeqCst);
+        if !self.shared.game.swap(running, Ordering::SeqCst) && running {
+            self.keys.refresh();
+        }
     }
 }
 
@@ -200,37 +252,98 @@ fn none(why: impl Into<String>) -> ShortcutState {
     }
 }
 
-fn save(state: &ShortcutState, state_dir: &std::path::Path) {
-    if let Err(e) = state.save(state_dir) {
+/// Who gives out the shortcut in this session, for [`ShortcutState`].
+fn giver() -> String {
+    if grab::is_x11_session() {
+        return "x11".into();
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    format!("portal:{desktop}")
+}
+
+/// What became of the shortcut the last time it was set up in a session like
+/// this one.
+pub fn state(state_dir: &Path) -> Option<ShortcutState> {
+    ShortcutState::load(state_dir, &giver())
+}
+
+fn save(state: &ShortcutState, state_dir: &Path) {
+    if let Err(e) = state.save(state_dir, &giver()) {
         eprintln!("the shortcut's state was not saved: {e:#}");
     }
 }
 
-/// Hold the shortcut the desktop has for the bar. The desktop may ask the
-/// player before it gives one out, and a game has just started: so nothing is
-/// asked for here that the player has not agreed to in Settings before.
-async fn keep_shortcut(wanted: &Shortcut, state_dir: PathBuf, press: impl Fn() + 'static) {
+/// Hold the shortcut the desktop has for the bar, until the task is dropped
+/// with its `Triggers`. Without one, `again` says when to look once more.
+async fn keep_shortcut(
+    dirs: &Dirs,
+    to: &mpsc::UnboundedSender<Toggle>,
+    mut again: mpsc::UnboundedReceiver<()>,
+) {
+    let _held = loop {
+        if let Some(held) = hold_shortcut(dirs, to).await {
+            break held;
+        }
+        if again.next().await.is_none() {
+            return;
+        }
+    };
+    std::future::pending::<()>().await;
+}
+
+/// The desktop may ask the player before it gives a shortcut out, and a game
+/// runs now: so nothing is asked for here that the player has not agreed to in
+/// Settings, on this desktop, before. A refusal ends that agreement.
+async fn hold_shortcut(
+    dirs: &Dirs,
+    to: &mpsc::UnboundedSender<Toggle>,
+) -> Option<(portal::Session, portal::Listening)> {
     let session = match portal::Session::open().await {
         Ok(session) => session,
-        Err(e) => return save(&none(explain(e)), &state_dir),
+        Err(portal::Problem::NoService) => {
+            save(&none(NO_SERVICE), &dirs.state);
+            return None;
+        }
+        // It may only be slow to start: what was agreed to stays.
+        Err(e) => {
+            eprintln!("no shortcut: {}", explain(e));
+            return None;
+        }
     };
-    let changed_dir = state_dir.clone();
-    let _listening = session.listen(press, move |keys| {
-        save(&keys.map_or_else(not_set, has), &changed_dir)
-    });
-    let agreed = ShortcutState::load(&state_dir).is_some_and(|state| state.keys.is_some());
-    let keys = match session.current().await {
-        Ok(None) if agreed => session.bind(wanted, "").await,
-        keys => keys,
-    };
-    match keys {
-        Ok(Some(keys)) => save(&has(keys), &state_dir),
+    let (to, changed_dir) = (to.clone(), dirs.state.clone());
+    let listening = session.listen(
+        move || press(&to),
+        move |keys| save(&keys.map_or_else(not_set, has), &changed_dir),
+    );
+    let result = match session.current().await {
+        Ok(Some(keys)) => has(keys),
+        Ok(None) if state(&dirs.state).is_some_and(|state| state.keys.is_some()) => {
+            match settings::in_game_bar_shortcut(&dirs.config) {
+                Ok(wanted) => match session.bind(&wanted, "").await {
+                    Ok(keys) => keys.map_or_else(not_set, has),
+                    Err(e) => none(explain(e)),
+                },
+                Err(e) => none(format!("{e:#}")),
+            }
+        }
         // Not a refusal: there may be no answer now and one next time.
-        Ok(None) => {}
-        Err(e) => eprintln!("no shortcut: {}", explain(e)),
+        Ok(None) => {
+            session.close().await;
+            return None;
+        }
+        Err(e) => {
+            eprintln!("no shortcut: {}", explain(e));
+            session.close().await;
+            return None;
+        }
+    };
+    save(&result, &dirs.state);
+    if result.keys.is_none() {
+        // A session can be asked for shortcuts only once.
+        session.close().await;
+        return None;
     }
-    // Until the task is dropped with its `Triggers`.
-    std::future::pending::<()>().await;
+    Some((session, listening))
 }
 
 fn not_set() -> ShortcutState {
@@ -247,23 +360,45 @@ fn explain(problem: portal::Problem) -> String {
 
 /// Agree on the shortcut with the desktop, which may ask the player, and keep
 /// what came of it. For the window, when the bar is turned on and when the
-/// shortcut is changed. `parent` is the portal's name for the window, or empty.
-pub async fn set_up(wanted: &Shortcut, state_dir: &std::path::Path, parent: &str) -> ShortcutState {
-    let state = if grab::is_x11_session() {
-        // Only tried: the overlay holds it while a game runs.
-        match grab::Grab::new(wanted, || {}) {
-            Ok(_) => has(wanted.to_string()),
-            Err(why) => none(why),
-        }
-    } else {
-        match agree(wanted, parent).await {
-            Ok(Some(keys)) => has(keys),
-            Ok(None) => not_set(),
-            Err(e) => none(explain(e)),
-        }
+/// shortcut is changed; the setting has been saved. An overlay that is there
+/// takes the new shortcut at once. `parent` is the portal's name for the
+/// window, or empty.
+pub async fn set_up(wanted: &Shortcut, dirs: &Dirs, parent: &str) -> ShortcutState {
+    if grab::is_x11_session() {
+        let (wanted, runtime) = (wanted.clone(), dirs.runtime.clone());
+        let tried = gio::spawn_blocking(move || {
+            // The overlay may hold these very keys, so it is the one to ask.
+            if let Some(state) = tell_overlay(&runtime) {
+                return state;
+            }
+            // Only tried: the overlay takes it when a game runs.
+            match grab::Grab::new(&wanted, || {}) {
+                Ok(_) => has(wanted.to_string()),
+                Err(why) => none(why),
+            }
+        });
+        let state = tried
+            .await
+            .unwrap_or_else(|_| none("The shortcut could not be tried."));
+        save(&state, &dirs.state);
+        return state;
+    }
+    let state = match agree(wanted, parent).await {
+        Ok(Some(keys)) => has(keys),
+        Ok(None) => not_set(),
+        Err(e) => none(explain(e)),
     };
-    save(&state, state_dir);
+    save(&state, &dirs.state);
+    let runtime = dirs.runtime.clone();
+    let _ = gio::spawn_blocking(move || tell_overlay(&runtime)).await;
     state
+}
+
+fn tell_overlay(runtime: &Path) -> Option<ShortcutState> {
+    if !runtime.is_absolute() {
+        return None;
+    }
+    request_shortcut(runtime).ok().flatten()
 }
 
 async fn agree(wanted: &Shortcut, parent: &str) -> Result<Option<String>, portal::Problem> {

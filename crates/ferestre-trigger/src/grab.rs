@@ -105,14 +105,10 @@ fn modifiers(keys: &Shortcut) -> [ModMask; 4] {
 }
 
 impl Key {
-    /// Grab every key that has the shortcut's symbol, in place of those
-    /// grabbed before.
+    /// Grab every key that has the shortcut's symbol now, and let go of those
+    /// that no longer have it. The rest stay held: a program that sends a key
+    /// may well change the keyboard's mapping just before.
     fn grab(&mut self) -> Result<(), ReplyError> {
-        for code in std::mem::take(&mut self.codes) {
-            for modifiers in modifiers(&self.keys) {
-                self.connection.ungrab_key(code, self.root, modifiers)?;
-            }
-        }
         let setup = self.connection.setup();
         let (first, last) = (setup.min_keycode, setup.max_keycode);
         let map = self
@@ -120,9 +116,23 @@ impl Key {
             .get_keyboard_mapping(first, last - first + 1)?
             .reply()?;
         let columns = usize::from(map.keysyms_per_keycode).max(1);
-        for (code, symbols) in (first..=last).zip(map.keysyms.chunks(columns)) {
+        let codes: Vec<u8> = (first..=last)
+            .zip(map.keysyms.chunks(columns))
             // Unshifted, in each of the keyboard's layouts.
-            if !symbols.iter().step_by(2).any(|s| *s == self.keys.keysym) {
+            .filter(|(_, symbols)| symbols.iter().step_by(2).any(|s| *s == self.keys.keysym))
+            .map(|(code, _)| code)
+            .collect();
+        for code in std::mem::take(&mut self.codes) {
+            if codes.contains(&code) {
+                self.codes.push(code);
+                continue;
+            }
+            for modifiers in modifiers(&self.keys) {
+                self.connection.ungrab_key(code, self.root, modifiers)?;
+            }
+        }
+        for code in codes {
+            if self.codes.contains(&code) {
                 continue;
             }
             for modifiers in modifiers(&self.keys) {
@@ -139,6 +149,7 @@ impl Key {
             }
             self.codes.push(code);
         }
+        self.connection.flush()?;
         Ok(())
     }
 

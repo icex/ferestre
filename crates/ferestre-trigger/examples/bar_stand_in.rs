@@ -2,6 +2,9 @@
 //! opens the bar: everything but the bar itself. It writes one JSON object per
 //! line to standard output, and goes, as the overlay must, once nothing has
 //! needed it for a while.
+//!
+//! `bar_stand_in set-up` does what Settings does for a shortcut that has just
+//! been saved, and writes what came of it.
 
 use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::start::Idle;
@@ -23,6 +26,12 @@ fn main() {
         config: paths.config_dir().into(),
         state: paths.state_dir().into(),
     };
+    if std::env::args().nth(1).as_deref() == Some("set-up") {
+        let keys = ferestre_core::settings::in_game_bar_shortcut(&dirs.config).expect("settings");
+        let state =
+            glib::MainContext::default().block_on(ferestre_trigger::set_up(&keys, &dirs, ""));
+        return say(json!(state));
+    }
     let Some(overlay) = Overlay::start(&dirs.runtime, || {}).expect("the socket") else {
         return say(json!({"event": "second"}));
     };

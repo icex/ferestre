@@ -9,7 +9,8 @@
 //! ```text
 //! button.lock     held by the process that acts on the button
 //! button.bar      held by the overlay while it wants the button
-//! trigger.sock    where the overlay takes `ferestre bar toggle`
+//! trigger.sock    where the overlay takes `ferestre bar toggle`, and is told
+//!                 that the shortcut in Settings has changed
 //! ```
 //!
 //! The Library holds the button whenever the overlay does not want it, and the
@@ -282,7 +283,7 @@ impl Lock {
     }
 }
 
-/// The overlay's end of `ferestre bar toggle`.
+/// The overlay's end of `ferestre bar toggle` and of a changed shortcut.
 pub struct Commands {
     listener: UnixListener,
     socket: PathBuf,
@@ -292,16 +293,35 @@ pub struct Commands {
 struct Request {
     version: u32,
     #[serde(flatten)]
-    toggle: Toggle,
+    ask: Ask,
+}
+
+/// What the overlay may be asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "kebab-case")]
+enum Ask {
+    Toggle(Toggle),
+    /// Take the shortcut from Settings again.
+    Shortcut,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Answer {
+    version: u32,
+    /// What became of the shortcut, when that was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut: Option<ShortcutState>,
 }
 
 impl Commands {
-    /// Listen in this login's `XDG_RUNTIME_DIR`, and call `act`, from a thread
-    /// of this module's, for each request. Only for the process that is the
-    /// login's overlay: it takes the place of whatever listened before.
+    /// Listen in this login's `XDG_RUNTIME_DIR`, and call, from a thread of
+    /// this module's, `act` for each toggle and `shortcut` when the setting
+    /// has changed. Only for the process that is the login's overlay: it takes
+    /// the place of whatever listened before.
     pub fn listen(
         runtime_dir: &Path,
         act: impl Fn(Toggle) + Send + 'static,
+        shortcut: impl Fn() -> Option<ShortcutState> + Send + 'static,
     ) -> std::io::Result<Commands> {
         let socket = private_root(runtime_dir)?.join(TRIGGER_SOCKET);
         match std::fs::remove_file(&socket) {
@@ -316,7 +336,7 @@ impl Commands {
                 // Ends when `drop` shuts the socket down.
                 while let Ok((stream, _)) = accepting.accept() {
                     if is_own(&stream) {
-                        serve(&stream, &act);
+                        serve(&stream, &act, &shortcut);
                     }
                 }
             })?;
@@ -324,15 +344,26 @@ impl Commands {
     }
 }
 
-fn serve(stream: &UnixStream, act: &impl Fn(Toggle)) {
+fn serve(
+    stream: &UnixStream,
+    act: &impl Fn(Toggle),
+    shortcut: &impl Fn() -> Option<ShortcutState>,
+) {
     if stream.set_write_timeout(Some(ANSWER_WITHIN)).is_err() {
         return;
     }
     let line = Lines::new(stream).next(Some(Instant::now() + ANSWER_WITHIN));
     let request = line.and_then(|line| serde_json::from_slice::<Request>(&line).ok());
     if let Some(request) = request.filter(|request| request.version == VERSION) {
-        act(request.toggle);
-        let _ = send(stream, &serde_json::json!({ "version": VERSION }));
+        let shortcut = match request.ask {
+            Ask::Toggle(toggle) => {
+                act(toggle);
+                None
+            }
+            Ask::Shortcut => shortcut(),
+        };
+        let version = VERSION;
+        let _ = send(stream, &Answer { version, shortcut });
     }
 }
 
@@ -346,6 +377,18 @@ impl Drop for Commands {
 /// Ask the running overlay to open or close the bar. An error of kind
 /// `NotFound` when there is none, which is so while no game has the bar.
 pub fn request_toggle(runtime_dir: &Path) -> std::io::Result<()> {
+    let source = Source::Command;
+    request(runtime_dir, Ask::Toggle(Toggle { source })).map(drop)
+}
+
+/// Have the running overlay take the shortcut from Settings again. What came
+/// of it, if the overlay is the one to say: on X11, where it holds the key.
+/// An error of kind `NotFound` when there is no overlay.
+pub fn request_shortcut(runtime_dir: &Path) -> std::io::Result<Option<ShortcutState>> {
+    request(runtime_dir, Ask::Shortcut).map(|answer| answer.shortcut)
+}
+
+fn request(runtime_dir: &Path, ask: Ask) -> std::io::Result<Answer> {
     use std::io::ErrorKind;
     let socket = root(runtime_dir).join(TRIGGER_SOCKET);
     let stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
@@ -357,21 +400,13 @@ pub fn request_toggle(runtime_dir: &Path) -> std::io::Result<()> {
         return Err(ErrorKind::PermissionDenied.into());
     }
     stream.set_write_timeout(Some(ANSWER_WITHIN))?;
-    let toggle = Toggle {
-        source: Source::Command,
-    };
-    send(
-        &stream,
-        &Request {
-            version: VERSION,
-            toggle,
-        },
-    )?;
+    let version = VERSION;
+    send(&stream, &Request { version, ask })?;
     let answer = Lines::new(&stream)
         .next(Some(Instant::now() + ANSWER_WITHIN))
         .ok_or(ErrorKind::TimedOut)?;
     match version_of(&answer) {
-        Some(VERSION) => Ok(()),
+        Some(VERSION) => Ok(serde_json::from_slice(&answer)?),
         _ => Err(ErrorKind::InvalidData.into()),
     }
 }
@@ -490,8 +525,9 @@ impl std::fmt::Display for Shortcut {
 const SHORTCUT_FILE: &str = "in-game-bar-shortcut.json";
 
 /// What became of the keyboard shortcut the last time it was set up, for
-/// Settings to show and for the overlay to know whether the player has been
-/// asked.
+/// Settings to show and for the overlay to know whether the player has agreed
+/// to it. Kept apart for each giver, which names an X server or one desktop's
+/// shortcut service: a yes to one is not a yes to another.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShortcutState {
     /// The keys the desktop gave it, in the desktop's own words.
@@ -501,16 +537,25 @@ pub struct ShortcutState {
 }
 
 impl ShortcutState {
-    /// `None` before the first time.
-    pub fn load(state_dir: &Path) -> Option<ShortcutState> {
-        serde_json::from_slice(&std::fs::read(state_dir.join(SHORTCUT_FILE)).ok()?).ok()
+    /// `None` before the first time with this giver.
+    pub fn load(state_dir: &Path, giver: &str) -> Option<ShortcutState> {
+        Self::all(state_dir).remove(giver)
     }
 
-    pub fn save(&self, state_dir: &Path) -> anyhow::Result<()> {
-        if Self::load(state_dir).as_ref() == Some(self) {
+    pub fn save(&self, state_dir: &Path, giver: &str) -> anyhow::Result<()> {
+        let mut all = Self::all(state_dir);
+        if all.get(giver) == Some(self) {
             return Ok(());
         }
-        crate::cache::write(&state_dir.join(SHORTCUT_FILE), &serde_json::to_vec(self)?)
+        all.insert(giver.into(), self.clone());
+        crate::cache::write(&state_dir.join(SHORTCUT_FILE), &serde_json::to_vec(&all)?)
+    }
+
+    fn all(state_dir: &Path) -> BTreeMap<String, ShortcutState> {
+        std::fs::read(state_dir.join(SHORTCUT_FILE))
+            .ok()
+            .and_then(|file| serde_json::from_slice(&file).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -720,10 +765,21 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         let (sender, received) = std::sync::mpsc::channel();
-        let commands = Commands::listen(run.path(), move |toggle| {
-            let _ = sender.send(toggle);
-        })
+        let state = ShortcutState {
+            keys: Some("F9".into()),
+            problem: None,
+        };
+        let answer = state.clone();
+        let commands = Commands::listen(
+            run.path(),
+            move |toggle| {
+                let _ = sender.send(toggle);
+            },
+            move || Some(answer.clone()),
+        )
         .unwrap();
+        assert_eq!(request_shortcut(run.path()).unwrap(), Some(state));
+        assert!(received.try_recv().is_err(), "that is not a toggle");
         request_toggle(run.path()).unwrap();
         let toggle = Toggle {
             source: Source::Command,
@@ -732,7 +788,7 @@ mod tests {
         // Not a request: no answer, and the next one still gets through.
         let stream = UnixStream::connect(root(run.path()).join(TRIGGER_SOCKET)).unwrap();
         (&stream)
-            .write_all(b"{\"version\":9,\"source\":\"command\"}\n")
+            .write_all(b"{\"version\":9,\"ask\":\"toggle\",\"source\":\"command\"}\n")
             .unwrap();
         assert_eq!(Lines::new(&stream).next(None), None);
         assert!(received.try_recv().is_err());
@@ -792,12 +848,17 @@ mod tests {
     #[test]
     fn the_shortcuts_state_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(ShortcutState::load(dir.path()), None);
+        assert_eq!(ShortcutState::load(dir.path(), "x11"), None);
         let state = ShortcutState {
             keys: Some("Meta+Shift+G".into()),
             problem: None,
         };
-        state.save(dir.path()).unwrap();
-        assert_eq!(ShortcutState::load(dir.path()), Some(state));
+        state.save(dir.path(), "x11").unwrap();
+        assert_eq!(ShortcutState::load(dir.path(), "x11"), Some(state.clone()));
+        assert_eq!(ShortcutState::load(dir.path(), "portal:KDE"), None);
+        let refused = ShortcutState::default();
+        refused.save(dir.path(), "portal:KDE").unwrap();
+        assert_eq!(ShortcutState::load(dir.path(), "x11"), Some(state));
+        assert_eq!(ShortcutState::load(dir.path(), "portal:KDE"), Some(refused));
     }
 }

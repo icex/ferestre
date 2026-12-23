@@ -116,15 +116,16 @@ fn ask_for_shortcut(ui: &Ui, paths: &Paths) {
     if ASKING.replace(true) {
         return;
     }
-    let (ui, config, state) = (
-        ui.clone(),
-        paths.config_dir().to_path_buf(),
-        paths.state_dir().to_path_buf(),
-    );
+    let ui = ui.clone();
+    let dirs = ferestre_trigger::Dirs {
+        runtime: paths.var("XDG_RUNTIME_DIR").unwrap_or_default().into(),
+        config: paths.config_dir().into(),
+        state: paths.state_dir().into(),
+    };
     glib::spawn_future_local(async move {
-        match settings::in_game_bar_shortcut(&config) {
+        match settings::in_game_bar_shortcut(&dirs.config) {
             Ok(keys) => {
-                ferestre_trigger::set_up(&keys, &state, "").await;
+                ferestre_trigger::set_up(&keys, &dirs, "").await;
             }
             Err(error) => ui.toasts.add_toast(toast(format!("{error:#}"))),
         }
@@ -183,7 +184,7 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         .build();
     group.add(&switch);
 
-    let state = ShortcutState::load(paths.state_dir());
+    let state = ferestre_trigger::state(paths.state_dir());
     let line = shortcut_line(state.as_ref(), ASKING.get());
     let shortcut: gtk::Widget = if ferestre_trigger::chooses_keys() {
         shortcut_entry(
@@ -214,7 +215,7 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
     };
     group.add(&shortcut);
     if ferestre_trigger::chooses_keys() {
-        if let Some(problem) = ShortcutState::load(paths.state_dir()).and_then(|s| s.problem) {
+        if let Some(problem) = ferestre_trigger::state(paths.state_dir()).and_then(|s| s.problem) {
             let row = plain_row("The shortcut does not work", Some(&problem));
             row.set_subtitle_lines(3);
             group.add(&row);
@@ -291,7 +292,8 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
                 row.set_sensitive(on);
             }
             // Asked now, with the player here, and not when a game starts.
-            let known = ShortcutState::load(paths.state_dir()).is_some_and(|s| s.keys.is_some());
+            let known =
+                ferestre_trigger::state(paths.state_dir()).is_some_and(|s| s.keys.is_some());
             if on && !known {
                 ask_for_shortcut(&ui, &paths);
             }
