@@ -311,6 +311,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Updates](docs/UPDATES.md) | Signed application/runtime updates and recovery |
 | [Desktop integration](docs/DESKTOP-INTEGRATION.md) | HDR, scaling, refresh rate, window controls and performance helpers |
 | [Accounts](docs/ACCOUNTS.md) | Sign-in, Store/Player selection, saves and sign-out |
+| [In-game bar](docs/IN-GAME-BAR.md) | Opening the panel over a game, and where it works |
 | [Online presence](docs/PRESENCE.md) | What Xbox friends see while you play |
 | [Neural rendering](docs/NEURAL-RENDERING.md) | Experimental DLSS 5 neural rendering on RX 9000 cards, per game |
 | [Pinned source forks](docs/SOURCES.md) | Component repositories, commits and source verification |

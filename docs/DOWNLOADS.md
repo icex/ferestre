@@ -97,7 +97,8 @@ The focused control has a persistent green outline and scrolls into view.
 Button hints show at the bottom while a controller is in use, and go when the
 mouse or keyboard is.
 Xbox Home/Guide or PlayStation PS on any connected mapped controller brings the
-main Ferestre window forward. Controllers plugged in after startup are discovered
+main Ferestre window forward, except while a game with the
+[in-game bar](IN-GAME-BAR.md) runs: the button is the bar's then. Controllers plugged in after startup are discovered
 by SDL event pumping,
 including while another application has focus. It restores controller focus
 without pressing the highlighted game's action. View/Share/Create continues to
