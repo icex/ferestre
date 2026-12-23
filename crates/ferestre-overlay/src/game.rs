@@ -6,11 +6,13 @@
 //! Anything less certain means the panel does not open.
 
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{self, ConnectionExt as _};
+use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 
@@ -80,10 +82,13 @@ pub struct Lookup {
     conn: RustConnection,
     root: Window,
     active_window: Atom,
+    client_list: Atom,
     wm_pid: Atom,
     wm_state: Atom,
     protocols: Atom,
     take_focus: Atom,
+    /// Whether this X server runs inside a Wayland compositor.
+    pub nested: bool,
 }
 
 impl Lookup {
@@ -94,15 +99,18 @@ impl Lookup {
             |name: &[u8]| -> Result<Atom> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
         let (active_window, wm_pid) = (atom(b"_NET_ACTIVE_WINDOW")?, atom(b"_NET_WM_PID")?);
         let (protocols, take_focus) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_TAKE_FOCUS")?);
-        let wm_state = atom(b"WM_STATE")?;
+        let (wm_state, client_list) = (atom(b"WM_STATE")?, atom(b"_NET_CLIENT_LIST")?);
+        let nested = conn.query_extension(b"XWAYLAND")?.reply()?.present;
         Ok(Lookup {
             conn,
             root,
             active_window,
+            client_list,
             wm_pid,
             wm_state,
             protocols,
             take_focus,
+            nested,
         })
     }
 
@@ -112,7 +120,29 @@ impl Lookup {
             .get_property(false, self.root, self.active_window, AtomEnum::WINDOW, 0, 1)?
             .reply()?;
         let window = reply.value32().and_then(|mut values| values.next());
-        Ok(window.filter(|id| *id != 0))
+        Ok(window.filter(|id| *id != 0 && *id != self.root))
+    }
+
+    /// The active window, if it is a program's. KWin puts a window of its own
+    /// there while a Wayland surface is active, such as the panel.
+    pub fn active_client(&self) -> Option<Window> {
+        let id = self.active().ok()??;
+        let (list, any) = (self.client_list, AtomEnum::WINDOW);
+        let reply = self
+            .conn
+            .get_property(false, self.root, list, any, 0, u32::MAX)
+            .ok()?
+            .reply()
+            .ok()?;
+        let known = reply.value32()?.any(|client| client == id);
+        known.then_some(id)
+    }
+
+    /// How long the keyboard and mouse have been left alone.
+    pub fn idle(&self) -> Option<Duration> {
+        let reply = self.conn.screensaver_query_info(self.root).ok()?.reply();
+        let millis = reply.ok()?.ms_since_user_input;
+        Some(Duration::from_millis(millis.into()))
     }
 
     /// The active window, if it belongs to the launch with this directory.

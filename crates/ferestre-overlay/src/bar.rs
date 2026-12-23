@@ -14,7 +14,9 @@ use serde_json::json;
 
 use crate::game::{GameWindow, Lookup, Rect};
 use crate::layer::LayerShell;
+use crate::lock;
 use crate::pause::PauseFile;
+use crate::sway::Sway;
 use crate::x11::{Focus, Grabber};
 use crate::{emit, Options};
 
@@ -27,6 +29,13 @@ const INPUT_DEADLINE: Duration = Duration::from_secs(5);
 const RETURN_DEADLINE: Duration = Duration::from_millis(1500);
 /// A key release can get lost. Past this, close anyway.
 const RELEASE_DEADLINE: Duration = Duration::from_secs(3);
+/// How long the controller stays paused without a sign of life from the main
+/// loop. Setting up the graphics driver can block it for seconds.
+const OPENING_LIFE: Duration = Duration::from_secs(10);
+const OPEN_LIFE: Duration = Duration::from_secs(2);
+/// On X11, how long the keyboard and mouse are kept from everything else with
+/// nobody using them. A screen locker on a timer needs them after that.
+const IDLE_LIMIT: Duration = Duration::from_secs(30);
 
 const CSS: &str = "
 window.bar { background: rgba(0, 0, 0, 0.35); }
@@ -67,6 +76,7 @@ pub struct Bar {
     bar_dir: PathBuf,
     keep_focus: bool,
     lookup: Lookup,
+    sway: Option<Sway>,
     pause: Option<PauseFile>,
     phase: Cell<Phase>,
     game: RefCell<Option<GameWindow>>,
@@ -79,6 +89,10 @@ pub struct Bar {
     pointer: Cell<Option<(f64, f64)>>,
     held: RefCell<HashSet<Held>>,
     closing: Cell<Option<(&'static str, Instant)>>,
+    /// Whether the panel has the X11 grabs.
+    grabbed: Cell<bool>,
+    /// The panel did not have the focus at the last look.
+    unfocused: Cell<bool>,
 }
 
 impl Bar {
@@ -123,8 +137,13 @@ impl Bar {
             layer.prepare(&window);
         }
 
+        let sway = match &shell {
+            Shell::Layer(_) => Sway::connect(),
+            Shell::X11(_) => None,
+        };
         let bar = Rc::new(Bar {
             shell,
+            sway,
             window,
             panel,
             buttons,
@@ -139,6 +158,8 @@ impl Bar {
             pointer: Cell::new(None),
             held: RefCell::default(),
             closing: Cell::new(None),
+            grabbed: Cell::new(false),
+            unfocused: Cell::new(false),
         });
         bar.connect();
         Ok(bar)
@@ -165,6 +186,13 @@ impl Bar {
             None => glib::Propagation::Proceed,
         });
         self.window.add_controller(events);
+        let bar = Rc::downgrade(self);
+        let own_session = matches!(self.shell, Shell::X11(_)) && !self.lookup.nested;
+        lock::watch(own_session, move || {
+            if let Some(bar) = bar.upgrade() {
+                bar.finish_close("locked");
+            }
+        });
         // The output went away, or the desktop closed the surface.
         let bar = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
@@ -249,9 +277,10 @@ impl Bar {
         }
         self.held.borrow_mut().clear();
         self.closing.set(None);
+        self.unfocused.set(false);
         self.game.replace(Some(game));
         self.phase.set(Phase::Opening);
-        self.pause();
+        self.pause(OPENING_LIFE);
         self.buttons[0].grab_focus();
         self.window.present();
 
@@ -264,8 +293,10 @@ impl Bar {
             else {
                 return glib::ControlFlow::Break;
             };
-            bar.pause();
-            if bar.has_input() {
+            bar.pause(OPENING_LIFE);
+            if bar.other_is_active() {
+                bar.finish_close("switched");
+            } else if bar.has_input() {
                 bar.opened();
             } else if Instant::now() > deadline {
                 bar.finish_close("no-input");
@@ -297,7 +328,9 @@ impl Bar {
                     if !self.keep_focus && self.focus.get().is_none() {
                         self.focus.set(grabber.take_focus(&self.window));
                     }
-                    (self.keep_focus || self.focus.get().is_some()) && grabber.grab(&self.window)
+                    let focused = self.keep_focus || self.focus.get().is_some();
+                    self.grabbed.set(focused && grabber.grab(&self.window));
+                    self.grabbed.get()
                 }
             }
     }
@@ -339,7 +372,7 @@ impl Bar {
             "buttons": buttons,
         }));
         let bar = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(200), move || {
+        glib::timeout_add_local(Duration::from_millis(100), move || {
             match bar.upgrade().filter(|bar| bar.phase.get() == Phase::Open) {
                 Some(bar) => {
                     bar.tick();
@@ -350,17 +383,70 @@ impl Bar {
         });
     }
 
-    fn pause(&self) {
+    fn pause(&self, at_most: Duration) {
         if let Some(pause) = &self.pause {
-            pause.pause();
+            pause.pause(at_most);
         }
     }
 
+    /// Whether the player went to another program's window, or to a workspace
+    /// without the game. The panel itself is in neither list.
+    fn other_is_active(&self) -> bool {
+        let game = self.game.borrow().as_ref().map(|game| game.id);
+        if let (Some(sway), Some(game)) = (&self.sway, game) {
+            if sway.shows(game) == Some(false) {
+                return true;
+            }
+        }
+        let active = self.lookup.active_client();
+        active.is_some() && active != game
+    }
+
+    /// Whether the open panel has lost the focus. This is how switching to a
+    /// native Wayland window shows, which X11 does not know.
+    fn lost_focus(&self) -> bool {
+        match &self.shell {
+            Shell::Layer(_) => !self.window.is_active(),
+            Shell::X11(grabber) => self.focus.get().is_some() && !grabber.has_focus(&self.window),
+        }
+    }
+
+    /// Lets go of the X11 grabs while nobody is there, and takes them again
+    /// with the first movement. Returns why the panel has to close, if it does.
+    fn mind_grabs(&self, grabber: &Grabber) -> Option<&'static str> {
+        // A Wayland compositor locks the screen whatever XWayland's programs do.
+        let idle = !self.lookup.nested && self.lookup.idle().is_some_and(|idle| idle > IDLE_LIMIT);
+        if idle && self.keep_focus {
+            // The game has the focus, and would get the next key.
+            return Some("idle");
+        }
+        if idle {
+            if self.grabbed.replace(false) {
+                grabber.ungrab(&self.window);
+            }
+        } else if !self.grabbed.get() {
+            self.grabbed.set(grabber.grab(&self.window));
+            if !self.grabbed.get() {
+                return Some("locked");
+            }
+        }
+        if self.grabbed.get() {
+            // Not over a screen locker.
+            grabber.raise(&self.window);
+        }
+        None
+    }
+
     fn tick(self: &Rc<Self>) {
-        self.pause();
+        self.pause(OPEN_LIFE);
         let game = self.game.borrow().as_ref().map(|game| game.id);
         if !game.is_some_and(|id| self.lookup.exists(id)) {
             return self.finish_close("game-gone");
+        }
+        // The focus alone can be away for a moment, so that takes two looks.
+        let unfocused = self.lost_focus();
+        if self.other_is_active() || (self.unfocused.replace(unfocused) && unfocused) {
+            return self.finish_close("switched");
         }
         if let Some((reason, since)) = self.closing.get() {
             if since.elapsed() > RELEASE_DEADLINE {
@@ -368,7 +454,9 @@ impl Bar {
             }
         }
         if let Shell::X11(grabber) = &self.shell {
-            grabber.raise(&self.window);
+            if let Some(reason) = self.mind_grabs(grabber) {
+                self.finish_close(reason);
+            }
         }
     }
 
@@ -460,15 +548,24 @@ impl Bar {
     }
 
     fn finish_close(self: &Rc<Self>, reason: &'static str) {
-        if self.phase.replace(Phase::Closed) == Phase::Closed {
+        let phase = self.phase.get();
+        if phase == Phase::Closed {
             return;
         }
+        // The player is somewhere else already, or a screen locker is about to
+        // take over. Either way the focus is not the panel's to give.
+        let leave = matches!(reason, "switched" | "locked")
+            || self.other_is_active()
+            || (phase == Phase::Open && self.lost_focus());
+        self.phase.set(Phase::Closed);
         if let Shell::X11(grabber) = &self.shell {
-            if let Some(place) = self.pointer.take() {
+            let (place, focus) = (self.pointer.take(), self.focus.take());
+            if let Some(place) = place.filter(|_| !leave) {
                 grabber.move_pointer(&self.window, place);
             }
             grabber.ungrab(&self.window);
-            if let Some(focus) = self.focus.take() {
+            self.grabbed.set(false);
+            if let Some(focus) = focus.filter(|_| !leave) {
                 grabber.return_focus(&self.window, focus);
             }
         }
@@ -476,12 +573,22 @@ impl Bar {
         if let Some(pause) = &self.pause {
             pause.resume();
         }
-        let Some(game) = self.game.take() else { return };
+        WidgetExt::display(&self.window).flush();
+        emit(json!({"event": "closed", "reason": reason}));
+        let Some(game) = self.game.take().filter(|_| !leave) else {
+            return;
+        };
         if matches!(self.shell, Shell::X11(_)) && !self.keep_focus {
             // The game's connection to X11 is another one than GTK's.
             WidgetExt::display(&self.window).sync();
             let _ = self.lookup.offer_focus(game.id);
         }
+        self.watch_return(game.id);
+    }
+
+    /// Sees to it that the game is in front again, unless the player picks
+    /// something else.
+    fn watch_return(self: &Rc<Self>, game: u32) {
         let bar = self.clone();
         let started = Instant::now();
         let mut asked = false;
@@ -489,26 +596,24 @@ impl Bar {
             if bar.phase.get() != Phase::Closed {
                 return glib::ControlFlow::Break;
             }
-            let active =
-                bar.lookup.active().ok().flatten() == Some(game.id) && bar.lookup.is_shown(game.id);
-            let over = active || !bar.lookup.exists(game.id) || started.elapsed() > RETURN_DEADLINE;
+            let active = bar.lookup.active_client();
+            let back = active == Some(game) && bar.lookup.is_shown(game);
+            let over = back
+                || active.is_some_and(|id| id != game)
+                || !bar.lookup.exists(game)
+                || started.elapsed() > RETURN_DEADLINE;
             if !over {
                 // The desktop normally goes back to the game by itself. A game
                 // that minimized itself has to be asked for, and once more
                 // when it is back on screen.
                 asked = true;
-                let _ = bar.lookup.activate(game.id);
-                if matches!(bar.shell, Shell::X11(_)) && bar.lookup.is_shown(game.id) {
-                    let _ = bar.lookup.offer_focus(game.id);
+                let _ = bar.lookup.activate(game);
+                if matches!(bar.shell, Shell::X11(_)) && bar.lookup.is_shown(game) {
+                    let _ = bar.lookup.offer_focus(game);
                 }
                 return glib::ControlFlow::Continue;
             }
-            emit(json!({
-                "event": "closed",
-                "reason": reason,
-                "game_active": active,
-                "asked_for_focus": asked,
-            }));
+            emit(json!({"event": "focus", "game_active": back, "asked_for_focus": asked}));
             glib::ControlFlow::Break
         });
     }

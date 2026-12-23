@@ -24,4 +24,4 @@ futures-util = { version = "0.3", default-features = false }
 x11-dl = "2.21.0"
 # Looking up the game's window uses a connection of its own, where a window
 # that closes mid-query is an ordinary error.
-x11rb = { version = "0.13", features = ["randr", "res"] }
+x11rb = { version = "0.13", features = ["randr", "res", "screensaver"] }

@@ -8,7 +8,8 @@
 #
 # Needs a local Docker. WORK (default /var/tmp/ferestre-overlay-test) holds the
 # build and, under out/<name>, each run's report.json, logs and screenshots.
-# A run known to fail is shown as such and does not fail the script.
+# A run with --known-failure passes only if exactly the checks listed for it in
+# tests/overlay/known-failures.json fail.
 # JOBS runs at once (default 2, two CPUs each). SKIP_BUILD=1 keeps the last build.
 set -euo pipefail
 
@@ -17,7 +18,7 @@ WORK=${WORK:-/var/tmp/ferestre-overlay-test}
 IMAGE=${IMAGE:-ferestre-bar-overlay-test}
 JOBS=${JOBS:-2}
 
-# name | arguments of tests/overlay_session.py | why it is known to fail
+# name | arguments of tests/overlay_session.py
 RUNS="
 kwin|--session kwin --extras
 sway|--session sway --extras
@@ -35,17 +36,17 @@ kwin-look|--session kwin --game-options look --cycles 4
 sway-look|--session sway --game-options look --cycles 4
 gnome-look|--session gnome --game-options look --cycles 4
 x11-look|--session x11 --game-options look --cycles 4
-kwin-d3d9|--session kwin --game-options d3d9 --cycles 4|an exclusive fullscreen game minimizes itself without the focus
-sway-d3d9|--session sway --game-options d3d9 --cycles 4|an exclusive fullscreen game minimizes itself without the focus
-gnome-d3d9|--session gnome --game-options d3d9 --cycles 4|an exclusive fullscreen game minimizes itself without the focus
-x11-d3d9|--session x11 --game-options d3d9 --cycles 4|an exclusive fullscreen game minimizes itself without the focus
+kwin-d3d9|--session kwin --game-options d3d9 --cycles 1 --known-failure kwin-d3d9
+sway-d3d9|--session sway --game-options d3d9 --cycles 1 --known-failure sway-d3d9
+gnome-d3d9|--session gnome --game-options d3d9 --cycles 1 --known-failure gnome-d3d9
+x11-d3d9|--session x11 --game-options d3d9 --cycles 1 --known-failure x11-d3d9
 kwin-d3d9-keep|--session kwin --game-options d3d9 --keep-focus --expect-backend x11 --cycles 4
-sway-d3d9-keep|--session sway --game-options d3d9 --keep-focus --expect-backend x11 --cycles 4|Sway does not hand the pointer to an X11 panel
+sway-d3d9-keep|--session sway --game-options d3d9 --keep-focus --expect-backend x11 --cycles 1 --known-failure sway-d3d9-keep
 gnome-d3d9-keep|--session gnome --game-options d3d9 --keep-focus --cycles 4
 x11-d3d9-keep|--session x11 --game-options d3d9 --keep-focus --cycles 4
 x11-xfwm4|--session x11 --window-manager xfwm4 --cycles 4
 kwin-no-library|--session kwin --overlay-env FERESTRE_LAYER_SHELL_LIBRARY=/missing --expect-backend x11 --cycles 4
-sway-no-library|--session sway --overlay-env FERESTRE_LAYER_SHELL_LIBRARY=/missing --expect-backend x11 --cycles 4|Sway does not hand the pointer to an X11 panel
+sway-no-library|--session sway --overlay-env FERESTRE_LAYER_SHELL_LIBRARY=/missing --expect-unavailable library
 "
 
 if [ "${1:-}" = --list ]; then
@@ -80,18 +81,20 @@ one() {
         --shm-size 1g --tmpfs /tmp/.X11-unix:mode=1777 -v "$REPO:/src:ro" -v "$WORK:/work" "$IMAGE" \
         timeout 900 python3 /src/tests/overlay_session.py --overlay /work/target/debug/ferestre-overlay \
         --game /work/game.exe --out "/work/out/$name" $2 >"$out/output.txt" 2>&1; then
-        echo "pass $name${3:+, though it was known to fail: $3}"
-    elif [ -n "$3" ]; then
-        echo "known failure $name: $3"
+        case $2 in
+        *--known-failure*) echo "known failure $name" ;;
+        *) echo "pass $name" ;;
+        esac
     else
         echo "FAIL $name"
-        grep -E '^FAIL' "$out/output.txt" | head -20 | sed 's/^/     /' || true
+        # Without a check that failed, the run itself did.
+        { grep -E '^FAIL' "$out/output.txt" || tail -5 "$out/output.txt"; } | head -20 | sed 's/^/     /'
         return 1
     fi
 }
 
 failed=0 running=0 found=0
-while IFS='|' read -r name arguments known; do
+while IFS='|' read -r name arguments; do
     [ -n "$name" ] || continue
     if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
     found=$((found + 1))
@@ -99,7 +102,7 @@ while IFS='|' read -r name arguments known; do
         wait -n || failed=1
         running=$((running - 1))
     fi
-    one "$name" "$arguments" "$known" &
+    one "$name" "$arguments" &
     running=$((running + 1))
 done <<<"$RUNS"
 while [ "$running" -gt 0 ]; do

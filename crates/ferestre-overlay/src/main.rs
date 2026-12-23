@@ -14,13 +14,19 @@
 //! `toggle`, `quit`. Closing standard input quits too. What happened goes out
 //! on standard output as one JSON object per line. Launch registration will
 //! drive this over its socket; until then these lines are the interface, and
-//! what tests/overlay_session.py uses.
+//! what tests/overlay_session.py uses. Every `opened` is followed by one
+//! `closed` with its reason, as soon as the panel is gone. `focus` then says
+//! whether the game is in front again. It is left out if the player went to
+//! another window (`switched`), the screen is being locked (`locked`), or the
+//! panel was opened again first.
 
 mod backend;
 mod bar;
 mod game;
 mod layer;
+mod lock;
 mod pause;
+mod sway;
 mod x11;
 
 use std::path::PathBuf;
@@ -83,7 +89,8 @@ fn pick_backend(forced: Option<Backend>) -> Result<Backend> {
     let offer = Offer {
         layer_shell: backend::compositor_has_layer_shell().unwrap_or(false),
         layer_library: layer::library_loads(),
-        x11: x11rb::connect(None).is_ok(),
+        // Sway leaves the pointer with the game under an unmanaged X11 window.
+        x11: std::env::var_os("SWAYSOCK").is_none() && x11rb::connect(None).is_ok(),
     };
     backend::choose(offer).map_err(anyhow::Error::msg)
 }

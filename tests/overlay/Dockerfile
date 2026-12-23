@@ -21,3 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         kwin-common gnome-settings-daemon qt6-wayland \
     && rm -rf /var/lib/apt/lists/*
+# A screen locker, a native Wayland window to switch to.
+# i3lock looks up its user, whose number is only known when a container starts.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        i3lock gir1.2-gtk-4.0 \
+    && rm -rf /var/lib/apt/lists/* && chmod 666 /etc/passwd

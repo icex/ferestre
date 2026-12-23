@@ -32,6 +32,8 @@ impl Backend {
 pub struct Offer {
     pub layer_shell: bool,
     pub layer_library: bool,
+    /// An X11 display where an unmanaged window gets the input. Under Sway it
+    /// does not.
     pub x11: bool,
 }
 
@@ -45,7 +47,7 @@ pub fn choose(offer: Offer) -> Result<Backend, &'static str> {
         Offer { x11: true, .. } => Ok(Backend::X11),
         Offer {
             layer_shell: true, ..
-        } => Err("the GTK4 layer-shell library is missing, and there is no X11 display"),
+        } => Err("the GTK4 layer-shell library is missing, and this desktop needs it"),
         _ => Err("the desktop offers neither layer-shell nor an X11 display"),
     }
 }

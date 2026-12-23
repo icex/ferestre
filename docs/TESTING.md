@@ -143,16 +143,21 @@ The game is `tests/overlay/game.c`: it hides and confines the pointer, and logs
 window messages, raw input and polled state. `tests/overlay_session.py` sends
 input through each compositor and checks after every step what the panel and
 the game got. The four plain runs do 20 open and close cycles (Esc, Resume with
-the mouse and with Enter, a click outside), then a crash of the overlay, a key
-held while opening, another program in front, and the end of the game. The
+the mouse and with Enter, a click outside), and watch that the controller's
+heartbeat never gets old while the panel is open. Then come a key held while
+opening, a quick close and open, a crash and a hang of the overlay, switching to
+another X11 or Wayland program with the panel open, logind's lock and sleep
+signals (from a private bus), and the end of the game. The X11 run also locks
+the screen with i3lock over the open panel, which takes over a minute. The
 others do 4 cycles with mixed or fractional scaling, a game that recentres the
 pointer (`-look`), exclusive fullscreen Direct3D 9 (`-d3d9`), and no
 layer-shell library. Reports and screenshots go to
 `/var/tmp/ferestre-overlay-test/out/<name>`.
 
-Some runs are marked as known to fail, with the reason, and do not fail the
-script. A game in exclusive fullscreen Direct3D 9 minimizes itself when the
-panel takes the focus; the `-d3d9-keep` runs show what works instead.
+Some runs are known to fail. `tests/overlay/known-failures.json` says why and
+which checks; one more or one less fails the script. A game in exclusive
+fullscreen Direct3D 9 minimizes itself when the panel takes the focus; the
+`-d3d9-keep` runs show what works instead.
 
 It uses Ubuntu's Wine, not Ferestre's runtime, and no real monitor, mouse or
 graphics-heavy game, so it does not replace a try on a desktop.

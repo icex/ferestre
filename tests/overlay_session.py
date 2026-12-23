@@ -18,8 +18,10 @@ with 1 if any check failed.
 """
 import argparse
 import json
+import mmap
 import os
 from pathlib import Path
+import pwd
 import queue
 import re
 import shutil
@@ -31,7 +33,8 @@ import tempfile
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / 'overlay'))
+HERE = Path(__file__).resolve().parent / 'overlay'
+sys.path.insert(0, str(HERE))
 
 from PIL import Image
 
@@ -63,8 +66,12 @@ class Session:
         self.args, self.runtime, self.log = args, runtime, log
         self.children = []
         self.env = dict(os.environ)
-        for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY'):
+        for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK'):
             self.env.pop(name, None)
+        # GNOME Shell does not start without a system bus, and the overlay
+        # listens to logind there. This one is private and has nobody on it.
+        self.env['DBUS_SYSTEM_BUS_ADDRESS'] = subprocess.check_output(
+            ['dbus-daemon', '--session', '--fork', '--print-address=1'], text=True).strip()
         self.scales = args.scales
         x = 0
         self.outputs = []
@@ -91,7 +98,7 @@ class Session:
         time.sleep(.3)
         for entry in path.read_bytes().split(b'\0'):
             name, _, value = entry.decode().partition('=')
-            if name in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY'):
+            if name in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK'):
                 self.env[name] = value
 
     def move(self, x, y):
@@ -105,6 +112,18 @@ class Session:
 
     def key(self, name, down):
         self.input.key(KEYS[name], down)
+
+    def switch(self, window):
+        """Goes to another X11 window, as the player would with a taskbar."""
+        from Xlib import X, display, protocol
+        x = display.Display(self.env['DISPLAY'])
+        message = protocol.event.ClientMessage(
+            window=x.create_resource_object('window', window),
+            client_type=x.intern_atom('_NET_ACTIVE_WINDOW'), data=(32, [2, 0, 0, 0, 0]))
+        x.screen().root.send_event(
+            message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        x.sync()
+        x.close()
 
     def finish(self):
         for child in reversed(self.children):
@@ -148,6 +167,16 @@ class KWin(Session):
             time.sleep(1)
         self.input = KWinInput(str(self.runtime / 'ferestre-test'))
 
+    def switch_native(self):
+        """With a KWin script, as X11 cannot ask for a Wayland window."""
+        script = self.runtime / 'switch.js'
+        script.write_text('workspace.activeWindow = workspace.windowList().find('
+                          'w => w.caption === "Ferestre test window");')
+        for call in (('/Scripting', 'org.kde.kwin.Scripting.loadScript', f'string:{script}'),
+                     ('/Scripting', 'org.kde.kwin.Scripting.start')):
+            subprocess.run(['dbus-send', '--session', '--print-reply', '--dest=org.kde.KWin', *call],
+                           env=self.env, stdout=self.log, check=True, timeout=20)
+
     def shot(self, path):
         import gi
         gi.require_version('Gio', '2.0')
@@ -187,6 +216,18 @@ class Sway(Session):
         self.session_env(found)
         self.input = WlrootsInput(str(self.runtime / self.env['WAYLAND_DISPLAY']))
 
+    def switch(self, window):
+        """To the workspace it is on: Sway does not let a program choose."""
+        subprocess.run(['swaymsg', f'[id={window}]', 'focus'], env=self.env, check=True,
+                       stdout=self.log, timeout=20)
+
+    def switch_native(self):
+        self.workspace(2)
+
+    def workspace(self, number):
+        subprocess.run(['swaymsg', 'workspace', str(number)], env=self.env, check=True,
+                       stdout=self.log, timeout=20)
+
     def shot(self, path):
         subprocess.run(['grim', '-s', '1', str(path)], env=self.env, check=True, timeout=20)
         return Image.open(path).convert('RGB')
@@ -200,10 +241,6 @@ class Gnome(Session):
         gi.require_version('Gio', '2.0')
         from gi.repository import Gio, GLib
         self.GLib, self.Gio = GLib, Gio
-        # GNOME Shell does not start without a system bus. This one is private
-        # and has nobody on it.
-        self.env['DBUS_SYSTEM_BUS_ADDRESS'] = subprocess.check_output(
-            ['dbus-daemon', '--session', '--fork', '--print-address=1'], text=True).strip()
         monitors = []
         for width, height in self.pixels:
             monitors += ['--virtual-monitor', f'{width}x{height}']
@@ -251,6 +288,11 @@ class Gnome(Session):
             layout.append((x, y, float(scale), 0, x == 0, [(monitor[0][0], mode[0], {})]))
         self.call(*where, 'ApplyMonitorsConfig', '(uua(iiduba(ssa{sv}))a{sv})', serial, 1, layout, {})
         time.sleep(1)
+
+    def switch_native(self):
+        self.call('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell', 'Eval', '(s)',
+                  'Main.activateWindow(global.get_window_actors().map(a => a.meta_window)'
+                  '.find(w => w.title === "Ferestre test window"))')
 
     def notify(self, method, kinds=None, *values):
         self.call('org.gnome.Mutter.RemoteDesktop', self.remote,
@@ -396,6 +438,32 @@ class Overlay:
                 raise RuntimeError(f'the overlay said {event}')
 
 
+class Heartbeat:
+    """Watches the input file as Wine does, and keeps the greatest age the
+    heartbeat had while the controller was paused."""
+
+    def __init__(self, path):
+        with path.open('rb') as file:
+            self.data = mmap.mmap(file.fileno(), 64, prot=mmap.PROT_READ)
+        self.oldest, self.running = 0, True
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def watch(self):
+        while self.running:
+            paused, _, beat = struct.unpack_from('<IIQ', self.data, 8)
+            # The time first would count a wait between the two reads.
+            now = time.monotonic_ns()
+            if paused and struct.unpack_from('<IIQ', self.data, 8) == (paused, 0, beat):
+                self.oldest = max(self.oldest, (now - beat) / 1e6)
+            time.sleep(.002)
+
+    def stop(self):
+        self.running = False
+        self.thread.join()
+        return self.oldest
+
+
 class Test:
     def __init__(self, args, session, runtime):
         self.args, self.session, self.runtime = args, session, runtime
@@ -416,6 +484,10 @@ class Test:
         time.sleep(.03)
 
     def click(self, x=None, y=None):
+        self.point(x, y)
+        self.press()
+
+    def point(self, x=None, y=None):
         if x is not None:
             self.session.move(x, y)
         else:
@@ -424,6 +496,8 @@ class Test:
             self.session.nudge(2, 0)
             self.session.nudge(-2, 0)
         time.sleep(.05)
+
+    def press(self):
         self.session.button(True)
         time.sleep(.03)
         self.session.button(False)
@@ -465,16 +539,6 @@ class Test:
         value = self.x.screen().root.get_full_property(self.x.intern_atom(name), 0)
         return [window for window in value.value if window] if value else []
 
-    def activate(self, window):
-        """What a taskbar does."""
-        from Xlib import X, protocol
-        message = protocol.event.ClientMessage(
-            window=self.x.create_resource_object('window', window),
-            client_type=self.x.intern_atom('_NET_ACTIVE_WINDOW'), data=(32, [2, 0, 0, 0, 0]))
-        self.x.screen().root.send_event(
-            message, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-        self.x.sync()
-
     def takes_pointer(self):
         """The same, for a game that does so on a click."""
         for _ in range(5):
@@ -500,11 +564,21 @@ class Test:
         except TimeoutError:
             return self.check(name, False, [r[1:] for r in self.game.lines(start)][:12])
 
-    def paused(self):
+    def pause_state(self):
+        """The paused word as it is, and how old the heartbeat is, in ms."""
         with (self.bar_dir / 'input').open('rb') as file:
             data = file.read()
         paused, _, beat = struct.unpack_from('<IIQ', data, 8)
-        return paused == 1 and time.monotonic_ns() - beat < 250_000_000
+        return paused, (time.monotonic_ns() - beat) / 1e6
+
+    def closed(self, timeout=7.0):
+        """Waits for the panel to close. The controller must be back by then,
+        and not only once the heartbeat is too old."""
+        event = self.overlay.wait('closed', timeout)
+        paused, age = self.pause_state()
+        self.check(f'the controller is back at once ({event["reason"]})', paused == 0,
+                   f'paused {paused}, heartbeat {age:.0f} ms old')
+        return event
 
     def pressed(self, label, act):
         act()
@@ -532,13 +606,14 @@ class Test:
         place_before = self.game.state('move')
         start = self.game.mark()
         began = time.monotonic()
+        beats = Heartbeat(self.bar_dir / 'input')
         self.overlay.send('open')
         opened = self.overlay.wait('opened')
         self.notes.setdefault('open_ms', []).append(round((time.monotonic() - began) * 1000))
         self.notes['opened'] = opened
         time.sleep(.05)
         now_open = self.game.mark()  # Nothing has moved the pointer yet.
-        good = self.check(f'{name}: the controller is paused', self.paused())
+        self.check(f'{name}: the controller is paused', self.pause_state()[0] == 1)
         if number < 2 or number == self.args.cycles - 1:
             time.sleep(.3)
             self.picture(f'open-{number + 1}', opened)
@@ -549,33 +624,44 @@ class Test:
         self.tap('tab')
         self.check(f'{name}: the keyboard reaches the panel',
                    self.pressed('Performance', lambda: self.tap('space')))
+        # Moving there is still something the game must not see. Closing the
+        # panel ends that, so what follows is only the key or button.
+        if how == 'resume':
+            self.point(*self.to_pointer(opened['buttons']['Resume']))
+        elif how == 'outside':
+            x, y = self.to_pointer(opened['panel'])
+            output = next(o for o in self.session.outputs if o[0] <= x < o[0] + o[2])
+            self.point(output[0] + output[2] * .3, output[1] + output[3] * .5)
+        time.sleep(.1)
         closing = self.game.mark()
         if how == 'escape':
             self.tap('esc')
-        elif how == 'resume':
-            self.click(*self.to_pointer(opened['buttons']['Resume']))
         elif how == 'enter':
             # Tab goes from the last button round to Resume.
             self.tap('tab')
             self.tap('enter')
         else:
-            x, y = self.to_pointer(opened['panel'])
-            output = next(o for o in self.session.outputs if o[0] <= x < o[0] + o[2])
-            self.click(output[0] + output[2] * .3, output[1] + output[3] * .5)
+            self.press()
         try:
             closed = self.overlay.wait('closed')
         except TimeoutError as error:
             self.check(f'{name}: it closes', False, error)
             raise
+        paused, _ = self.pause_state()
+        self.check(f'{name}: the controller is back', paused == 0, f'paused {paused}')
+        age = beats.stop()
+        self.notes.setdefault('heartbeat_ms', []).append(round(age))
+        self.check(f'{name}: the heartbeat was fresh all the time', 0 < age < 250, f'{age:.0f} ms')
         want = {'enter': 'resume'}.get(how, how)
         self.check(f'{name}: it closes', closed['reason'] == want, closed['reason'])
-        self.check(f'{name}: the game is active again', closed['game_active'],
-                   'after asking' if closed['asked_for_focus'] else '')
+        focus = self.overlay.wait('focus')
+        self.check(f'{name}: the game is active again', focus['game_active'],
+                   'after asking' if focus['asked_for_focus'] else '')
         time.sleep(.25)
         rows = self.game.lines(start)
         leaks = [row[1:] for row in rows if row[1] in INPUT]
         self.check(f'{name}: no key or click reached the game', not leaks, leaks[:10] or '')
-        # Up to the last key or click, which moves the pointer once more.
+        # Up to the last key or click.
         # Windows repeats WM_MOUSEMOVE without any motion; that is not a leak.
         # With --keep-focus the game stays in front, and can ask for the
         # pointer's place. That is the price of it; see the overlay's --input.
@@ -590,7 +676,6 @@ class Test:
         for kind in ('active', 'minimized'):
             self.notes.setdefault(f'{kind}_changes', []).append(
                 [value for _, k, value in rows if k == kind])
-        self.check(f'{name}: the controller is back', not self.paused())
         self.game_reacts(f'{name}: the game has the input after', 'c', '43')
 
     def held_key(self):
@@ -603,7 +688,8 @@ class Test:
         self.session.key('w', False)
         time.sleep(.2)
         self.overlay.send('close')
-        self.overlay.wait('closed')
+        self.closed()
+        self.overlay.wait('focus')
         time.sleep(.4)
         last = [v for _, k, v in self.game.lines() if k == 'async' and v.startswith('57')][-1]
         self.check('a key held while opening is up afterwards', last == '57 up', last)
@@ -616,22 +702,64 @@ class Test:
         self.overlay.child.wait()
         time.sleep(1.1)
         self.game_reacts('after a crash the game has the input', 'a', '41')
-        self.check('after a crash the pause has expired', not self.paused())
+        paused, age = self.pause_state()
+        self.check('after a crash the pause has expired', paused == 0 or age > 1000,
+                   f'paused {paused}, heartbeat {age:.0f} ms old')
         self.overlay = Overlay(self.session, self.args, self.bar_dir)
 
-    def other_window(self):
-        """Another program's window in front: the panel must not open."""
-        game = self.windows('_NET_ACTIVE_WINDOW')
+    def hang(self):
+        """A panel that hangs gives the controller back, and one that goes on
+        afterwards still closes."""
+        self.overlay.send('open')
+        self.overlay.wait('opened')
+        os.kill(self.overlay.child.pid, signal.SIGSTOP)
+        time.sleep(1.2)
+        _, age = self.pause_state()
+        os.kill(self.overlay.child.pid, signal.SIGCONT)
+        self.check('a stopped panel no longer holds the controller', age > 1000, f'{age:.0f} ms')
+        self.overlay.send('close')
+        self.closed()
+        self.overlay.wait('focus')
+
+    def reopen(self):
+        """Opened again right after closing: each close is still reported."""
+        first = len(self.overlay.seen)
+        self.overlay.send('open')
+        self.overlay.wait('opened')
+        self.overlay.send('close')
+        time.sleep(.05)
+        self.overlay.send('open')
+        self.overlay.wait('opened')
+        self.overlay.send('close')
+        self.overlay.wait('focus')
+        said = [event['event'] for event in self.overlay.seen[first:]]
+        self.check('a quick close and open reports both',
+                   said == ['opened', 'closed', 'opened', 'closed', 'focus'], said)
+
+    def start_other(self):
+        """Another program, on a workspace of its own on Sway."""
         before = self.windows('_NET_CLIENT_LIST')
+        if self.args.session == 'sway':
+            self.session.workspace(2)
         other = Game(self.session, self.args, self.runtime, None, 'other')
-        new = until('the other window', lambda: [
-            w for w in self.windows('_NET_CLIENT_LIST') if w not in before], 5)
+        window = until('the other window', lambda: [
+            w for w in self.windows('_NET_CLIENT_LIST') if w not in before], 5)[0]
         time.sleep(1)
-        if self.windows('_NET_ACTIVE_WINDOW') == game:
+        if self.windows('_NET_ACTIVE_WINDOW') != [window]:
             # GNOME leaves a new window behind the one in use. Switch to it.
-            self.activate(new[0])
-        until('the other window in front', lambda: self.windows('_NET_ACTIVE_WINDOW') == new[:1]
-              and other.state('foreground') == '1', 5)
+            self.session.switch(window)
+        self.in_front(other, window)
+        return other, window
+
+    def in_front(self, program, window):
+        until('the window in front', lambda: self.windows('_NET_ACTIVE_WINDOW') == [window]
+              and program.state('foreground') == '1', 5)
+
+    def other_window(self):
+        """Another program's window in front: the panel must not open. If the
+        player goes to one while it is open, it closes and leaves it alone."""
+        game = self.windows('_NET_ACTIVE_WINDOW')[0]
+        other, window = self.start_other()
         self.session.shot(self.args.out / 'other.png')
         self.overlay.send('open')
         try:
@@ -641,9 +769,160 @@ class Test:
             self.check('it does not open over another program', "not this game's" in str(error), error)
         except TimeoutError as error:
             self.check('it does not open over another program', False, error)
-        os.killpg(other.child.pid, signal.SIGTERM)
-        subprocess.run(['pkill', '-f', 'other.log'], check=False)
-        time.sleep(1)
+        try:
+            self.session.switch(game)
+            self.in_front(self.game, game)
+            self.overlay.send('open')
+            self.overlay.wait('opened')
+            time.sleep(.5)
+            self.session.switch(window)
+            self.left_for('another window', lambda: self.windows('_NET_ACTIVE_WINDOW') == [window]
+                          and other.state('foreground') == '1')
+            start = other.mark()
+            self.tap('a')
+            time.sleep(.3)
+            keys = [value for _, kind, value in other.lines(start) if kind == 'key']
+            self.check('the other window has the keyboard', keys == ['41 down', '41 up'], keys)
+        finally:
+            os.killpg(other.child.pid, signal.SIGTERM)
+            subprocess.run(['pkill', '-f', 'other.log'], check=False)
+            time.sleep(1)
+        self.session.switch(game)
+        self.in_front(self.game, game)
+
+    def left_for(self, what, stays):
+        """After the player went somewhere else with the panel open."""
+        try:
+            closed = self.closed(2)
+        except TimeoutError as error:
+            self.check(f'it closes for {what}', False, error)
+            self.session.shot(self.args.out / 'left.png')
+            self.overlay.send('close')
+            self.overlay.wait('closed')
+            return
+        self.check(f'it closes for {what}', closed['reason'] == 'switched', closed['reason'])
+        # Longer than the overlay ever asks for the game.
+        time.sleep(2)
+        self.check(f'it does not take the focus back from {what}', stays())
+
+    def native_window(self):
+        """The same with a Wayland program, which X11 knows nothing about."""
+        state = self.runtime / 'wayland-window'
+        state.touch()
+        game = self.windows('_NET_ACTIVE_WINDOW')[0]
+        if self.args.session == 'sway':
+            self.session.workspace(2)
+        program = self.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
+                                     GDK_BACKEND='wayland')
+        time.sleep(2)
+        active = lambda: state.read_text().split()[-1:] == ['True']
+        self.session.switch(game)
+        self.in_front(self.game, game)
+        self.check('the Wayland window is not active yet', not active())
+        self.overlay.send('open')
+        self.overlay.wait('opened')
+        time.sleep(.5)
+        self.session.switch_native()
+        self.left_for('a Wayland window', active)
+        self.session.shot(self.args.out / 'native.png')
+        os.killpg(program.pid, signal.SIGTERM)
+        time.sleep(.5)
+        self.session.switch(game)
+        self.in_front(self.game, game)
+
+    def logind(self, interface, signal, *values):
+        """What logind says when the screen is to be locked."""
+        import gi
+        gi.require_version('Gio', '2.0')
+        from gi.repository import Gio, GLib
+        flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+                 | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+        bus = Gio.DBusConnection.new_for_address_sync(
+            self.session.env['DBUS_SYSTEM_BUS_ADDRESS'], flags)
+        bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
+                      GLib.Variant('(su)', ('org.freedesktop.login1', 0)), None, Gio.DBusCallFlags.NONE, 5000)
+        body = GLib.Variant('(b)', values) if values else None
+        bus.emit_signal(None, '/org/freedesktop/login1/session/_31', f'org.freedesktop.login1.{interface}',
+                        signal, body)
+        bus.flush_sync()
+        time.sleep(.3)
+        bus.close_sync()
+
+    def lock_signals(self):
+        """The panel makes room when the screen is about to be locked."""
+        for name, *signal in (('the lock signal', 'Session', 'Lock'),
+                              ('going to sleep', 'Manager', 'PrepareForSleep', True)):
+            self.overlay.send('open')
+            self.overlay.wait('opened')
+            if values := signal[2:]:
+                # The end of a sleep is no reason to close.
+                self.logind(*signal[:2], False)
+                self.check('waking up does not close it', self.pause_state()[0] == 1)
+            self.logind(*signal[:2], *values)
+            try:
+                closed = self.closed(1)
+                self.check(f'it closes for {name}', closed['reason'] == 'locked', closed['reason'])
+            except TimeoutError as error:
+                self.check(f'it closes for {name}', False, error)
+                self.overlay.send('close')
+            time.sleep(.5)
+            self.back_in_game()
+
+    def back_in_game(self):
+        """After a lock, the focus is left to the desktop."""
+        self.session.switch(self.game_window)
+        self.in_front(self.game, self.game_window)
+
+    def lock(self, name, start=None):
+        """A real screen locker, which needs the X11 grabs."""
+        locker = self.session.spawn(['i3lock', '--nofork', '--color', '00aa00'])
+        if start:
+            start()
+        # It is on screen at once, but gives up after two seconds without the
+        # grabs.
+        time.sleep(4)
+        image = self.session.shot(self.args.out / f'locked-{name.replace(" ", "-")}.png')
+        # Its indicator is in the middle, and nowhere near these.
+        spots = [image.getpixel((x, y)) for x in (100, 900, 1200) for y in (100, 600)]
+        self.check(f'the screen locks {name}', locker.poll() is None and self.game_holds_pointer()
+                   and set(spots) == {(0, 170, 0)}, f'exit {locker.poll()}, {set(spots)}')
+        return locker
+
+    def locker(self):
+        """X11 only: a screen locker works while the panel is open."""
+        # The X server's screen saver starts it, as with xss-lock.
+        self.overlay.send('open')
+        self.overlay.wait('opened')
+        locker = self.lock('from the screen saver', lambda: subprocess.run(
+            ['xset', 's', 'activate'], env=self.session.env, check=True))
+        self.check('it closed for the screen saver', self.closed(1)['reason'] == 'locked')
+        locker.kill()
+        subprocess.run(['xset', 's', 'reset'], env=self.session.env, check=True)
+        time.sleep(.5)
+        self.back_in_game()
+        # One with a timer of its own, which says nothing before it locks.
+        self.overlay.send('open')
+        opened = self.overlay.wait('opened')
+        self.point(*self.to_pointer(opened['buttons']['Audio']))
+        time.sleep(5)
+        self.check('it holds the input while in use', self.game_holds_pointer())
+        time.sleep(27)
+        self.check('it lets go when left alone', not self.game_holds_pointer())
+        start = self.game.mark()
+        self.point(*self.to_pointer(opened['buttons']['Session']))
+        time.sleep(.3)
+        self.check('it takes the input again', self.game_holds_pointer())
+        self.check('and still works', self.pressed('Session', self.press))
+        leaks = [row[1:] for row in self.game.lines(start) if row[1] in INPUT + ('raw-move',)]
+        self.check('the game got none of it', not leaks, leaks)
+        time.sleep(32)
+        locker = self.lock('when left alone')
+        self.session.nudge(5, 5)
+        self.check('it closes under a locker', self.closed(2)['reason'] == 'locked')
+        self.check('the locker is still there', locker.poll() is None and self.game_holds_pointer())
+        locker.kill()
+        time.sleep(.5)
+        self.back_in_game()
 
     def game_exit(self):
         self.click()
@@ -652,7 +931,7 @@ class Test:
         self.overlay.wait('opened')
         subprocess.run(['pkill', '-KILL', '-f', 'game.log'], check=False)
         try:
-            closed = self.overlay.wait('closed', 5)
+            closed = self.closed(5)
             self.check('it closes when the game ends', closed['reason'] == 'game-gone', closed['reason'])
         except TimeoutError as error:
             self.check('it closes when the game ends', False, error)
@@ -682,7 +961,14 @@ class Test:
         self.session.shot(self.args.out / 'before.png')
         self.check('the game is in front', self.game.state('foreground') == '1')
         self.check('the game holds the pointer', self.takes_pointer())
-        self.overlay = Overlay(self.session, self.args, self.bar_dir)
+        try:
+            self.overlay = Overlay(self.session, self.args, self.bar_dir)
+        except RuntimeError as error:
+            if self.args.expect_unavailable:
+                self.check('it says why there is no panel', "'unavailable'" in str(error)
+                           and self.args.expect_unavailable in str(error), error)
+                return
+            raise
         want = self.args.expect_backend or ('x11' if self.args.session in ('gnome', 'x11') else 'layer-shell')
         self.check('the display method', self.overlay.ready['backend'] == want, self.overlay.ready['backend'])
         ways = ('escape', 'resume', 'outside', 'enter')
@@ -692,11 +978,28 @@ class Test:
                 self.check('the game holds the pointer again', self.takes_pointer())
         self.session.shot(self.args.out / 'after.png')
         if self.args.extras:
-            for extra in (self.held_key, self.crash, self.other_window, self.game_exit):
+            self.game_window = self.windows('_NET_ACTIVE_WINDOW')[0]
+            extras = [self.held_key, self.reopen, self.crash, self.hang, self.other_window]
+            extras += [self.lock_signals]
+            extras += [self.locker] if self.args.session == 'x11' else [self.native_window]
+            for extra in (*extras, self.game_exit):
                 try:
                     extra()
                 except (TimeoutError, RuntimeError) as error:
                     self.check(extra.__name__, False, error)
+
+
+def compare(known, failed):
+    """Whether a run failed as it is known to: the same checks, each with the
+    text that tells its cause apart from others."""
+    details = {check['check']: check['detail'] for check in failed}
+    changes = [f'did not fail: {name}' for name in known if name not in details]
+    changes += [f'new failure: {name}: {detail}' for name, detail in details.items() if name not in known]
+    changes += [f'failed in another way: {name}: {details[name]}' for name, text in known.items()
+                if name in details and text not in details[name]]
+    for change in changes:
+        print(f'FAIL {change}')
+    return 1 if changes else 0
 
 
 def main():
@@ -711,11 +1014,14 @@ def main():
     parser.add_argument('--game-options', nargs='*', default=[], choices=['look', 'd3d9'])
     parser.add_argument('--backend', default='auto', choices=['auto', 'layer-shell', 'x11'])
     parser.add_argument('--expect-backend')
+    parser.add_argument('--expect-unavailable', metavar='TEXT', help='it must not start, and say this')
     parser.add_argument('--keep-focus', action='store_true', help='see --input in the overlay')
     parser.add_argument('--overlay-env', nargs='*', default=[], metavar='NAME=VALUE')
     parser.add_argument('--window-manager', default='openbox')
     parser.add_argument('--wlr-renderer', default='pixman')
-    parser.add_argument('--extras', action='store_true', help='also crash, another window, game exit')
+    parser.add_argument('--extras', action='store_true', help='also crash, other windows, screen lock, game exit')
+    parser.add_argument('--known-failure', metavar='NAME',
+                        help='pass only if exactly the checks in tests/overlay/known-failures.json fail')
     args = parser.parse_args()
     if 'FERESTRE_OVERLAY_SESSION' not in os.environ:
         # A session bus and runtime directory of its own, before anything else.
@@ -725,6 +1031,12 @@ def main():
         env = dict(os.environ, FERESTRE_OVERLAY_SESSION=str(runtime), XDG_RUNTIME_DIR=str(runtime),
                    HOME=str(runtime / 'home'), WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml=')
         return subprocess.call(['dbus-run-session', '--', sys.executable, __file__, *sys.argv[1:]], env=env)
+    try:
+        pwd.getpwuid(os.getuid())
+    except KeyError:
+        # The container's image makes this file writable. i3lock needs it.
+        with open('/etc/passwd', 'a') as users:
+            users.write(f'player:x:{os.getuid()}:{os.getgid()}::/tmp:/bin/sh\n')
     args.scales = [float(s) if '.' in s else int(s) for s in args.scales.split(',')]
     args.out.mkdir(parents=True, exist_ok=True)
     runtime = Path(os.environ['FERESTRE_OVERLAY_SESSION'])
@@ -753,6 +1065,9 @@ def main():
          'checks': test.checks, 'notes': test.notes}, indent=1, default=str))
     print(f'{args.session}: {len(test.checks) - len(failed)} of {len(test.checks)} checks passed')
     print('\n'.join(f'  {name}: {json.dumps(value, default=str)}' for name, value in test.notes.items()))
+    if args.known_failure:
+        known = json.loads((HERE / 'known-failures.json').read_text())[args.known_failure]
+        return compare(known['checks'], failed)
     return 1 if failed or not test.checks else 0
 
 

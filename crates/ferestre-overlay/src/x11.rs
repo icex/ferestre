@@ -109,18 +109,23 @@ impl Grabber {
         }
     }
 
+    fn focus(&self, target: &Target) -> Focus {
+        let (mut window, mut revert) = (0, 0);
+        unsafe { (self.xlib.XGetInputFocus)(target.display, &mut window, &mut revert) };
+        (window, revert)
+    }
+
+    pub fn has_focus(&self, window: &gtk::Window) -> bool {
+        target(window).is_some_and(|target| self.focus(&target).0 == target.window)
+    }
+
     /// Focuses the window. Returns the focus there was before, or nothing if it
     /// did not work, as before the window is on screen.
     pub fn take_focus(&self, window: &gtk::Window) -> Option<Focus> {
         let target = target(window)?;
-        let focus = || {
-            let (mut window, mut revert) = (0, 0);
-            unsafe { (self.xlib.XGetInputFocus)(target.display, &mut window, &mut revert) };
-            (window, revert)
-        };
-        let before = focus();
+        let before = self.focus(&target);
         self.set_focus(&target, (target.window, xlib::RevertToParent));
-        (focus().0 == target.window).then_some(before)
+        (self.focus(&target).0 == target.window).then_some(before)
     }
 
     pub fn return_focus(&self, window: &gtk::Window, focus: Focus) {
@@ -140,7 +145,8 @@ impl Grabber {
     }
 
     /// Grabs what is not grabbed yet. Asking again for a grab already held is
-    /// allowed, so this can be repeated until it returns true.
+    /// allowed, so this can be repeated until it returns true. It stays false
+    /// while a screen locker has them.
     pub fn grab(&self, window: &gtk::Window) -> bool {
         let Some(target) = target(window) else {
             return false;
