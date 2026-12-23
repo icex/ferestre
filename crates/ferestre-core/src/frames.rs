@@ -17,7 +17,7 @@
 //! mapped: the next frame would then kill the game with SIGBUS. Deleting it
 //! is fine.
 
-use crate::anticheat::Detection;
+use crate::anticheat;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -68,15 +68,35 @@ pub fn create(bar_dir: &Path) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Whether the layer may be loaded into a game with these anti-cheat files
-/// ([`crate::anticheat::detect`]).
+/// Whether the layer may be loaded into the game in `game_dir`, started
+/// through `executable` (as [`anticheat::detect`] takes them).
 ///
-/// Never, for now. The layer is an extra library in the game's process that
-/// sits between it and the graphics driver, which is what a cheat's overlay
-/// looks like too. No anti-cheat has been tested with it, and the risk is the
-/// player's account.
-pub fn allowed(anticheat: &[Detection]) -> bool {
-    anticheat.is_empty()
+/// Never, for now, into a game with anti-cheat. The layer is an extra library
+/// in the game's process that sits between it and the graphics driver, which
+/// is what a cheat's overlay looks like too. No anti-cheat has been tested
+/// with it, and the risk is the player's account. So any one sign is enough:
+/// an anti-cheat's files, an executable named as an anti-cheat's launcher, or
+/// a recipe that asks for an anti-cheat library. `requested` gives a variable
+/// as the recipe or the player set it, before the launch replaces or drops it.
+///
+/// Not being able to look is a no as well.
+pub fn allowed(
+    game_dir: &Path,
+    executable: &str,
+    requested: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let relative = executable.replace('\\', "/");
+    let beside = Path::new(&relative).parent().map(|dir| game_dir.join(dir));
+    let readable = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
+    };
+    readable(game_dir)
+        && beside.is_some_and(|dir| readable(&dir))
+        && anticheat::detect(game_dir, executable).is_empty()
+        && !anticheat::ALL
+            .iter()
+            .any(|runtime| anticheat::needed(runtime, game_dir, executable))
+        && requested(anticheat::LIBRARY_ENV).is_none_or(|value| value.is_empty())
 }
 
 /// The variables that make the Vulkan loader find and load the layer
@@ -555,10 +575,56 @@ mod tests {
 
     #[test]
     fn a_game_with_any_anti_cheat_gets_no_layer() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("game.exe"), b"").unwrap();
-        assert!(allowed(&crate::anticheat::detect(dir.path(), "game.exe")));
-        std::fs::create_dir(dir.path().join("EasyAntiCheat")).unwrap();
-        assert!(!allowed(&crate::anticheat::detect(dir.path(), "game.exe")));
+        let game = tempfile::tempdir().unwrap();
+        let bin = game.path().join("bin/x64");
+        std::fs::create_dir_all(&bin).unwrap();
+        let allowed = |executable: &str| allowed(game.path(), executable, |_| None);
+        assert!(allowed("game.exe"));
+        assert!(allowed(r"bin\x64\game.exe"));
+        // In the game's folder, then only beside the executable.
+        std::fs::create_dir(game.path().join("EasyAntiCheat")).unwrap();
+        assert!(!allowed("game.exe"));
+        std::fs::remove_dir(game.path().join("EasyAntiCheat")).unwrap();
+        std::fs::write(bin.join("BEService_x64.exe"), b"").unwrap();
+        assert!(allowed("game.exe"));
+        assert!(!allowed(r"bin\x64\game.exe"));
+    }
+
+    #[test]
+    fn an_anti_cheat_launcher_gets_no_layer_wherever_its_files_are() {
+        let game = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(game.path().join("bin/x64/BattlEye")).unwrap();
+        std::fs::create_dir_all(game.path().join("Win")).unwrap();
+        for executable in [
+            "Crossout_BE.exe",
+            r"Win\Gears5_EAC.exe",
+            "EasyAntiCheat_launcher.exe",
+            "start_protected_game.exe",
+        ] {
+            assert!(!allowed(game.path(), executable, |_| None), "{executable}");
+        }
+    }
+
+    #[test]
+    fn a_recipe_that_asks_for_an_anti_cheat_library_gets_no_layer() {
+        let game = tempfile::tempdir().unwrap();
+        let with = |value: &str| {
+            allowed(game.path(), "game.exe", |name| {
+                (name == "FERESTRE_EAC_LINUX_LIBRARY").then(|| value.to_string())
+            })
+        };
+        assert!(!with("pinned"));
+        assert!(!with("/home/player/easyanticheat_x64.so"));
+        // "Not needed" in the launch options.
+        assert!(with(""));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_gets_no_layer() {
+        let game = tempfile::tempdir().unwrap();
+        assert!(!allowed(&game.path().join("gone"), "game.exe", |_| None));
+        assert!(!allowed(game.path(), r"gone\game.exe", |_| None));
+        std::fs::write(game.path().join("file"), b"").unwrap();
+        assert!(!allowed(game.path(), r"file\game.exe", |_| None));
     }
 }

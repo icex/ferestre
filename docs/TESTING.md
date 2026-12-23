@@ -232,8 +232,9 @@ patch for a test, so a test never writes into an installed one.
 
 `native/bar-layer` is a Vulkan layer that times a game's frames, and
 `crates/ferestre-core/src/frames.rs` reads what it writes. The reader's
-arithmetic, stale detection, hand-over between processes, damaged files and
-the launch variables are unit tests: `cargo test -p ferestre-core frames`.
+arithmetic, stale detection, hand-over between processes, damaged files, the
+launch variables and the anti-cheat rule are unit tests:
+`cargo test -p ferestre-core frames`.
 
 **`tests/run-frames-layer-tests.py`** builds the layer and checks it from the
 other end, against real Vulkan drivers and a program that presents a known
@@ -247,8 +248,8 @@ python3 tests/run-frames-layer-tests.py --reader target/debug/examples/frames \
 
 | Part | What it checks |
 |---|---|
-| `frames_layer_mock.c` | the layer against a stand-in driver, 64-bit and, where gcc can, 32-bit: files it must refuse, failed presents returned and not counted, several windows, devices, threads and forked processes |
-| `frames_present.c` | on each `--device`: every present counted at 30, 60, 144 and 500 Hz and unlimited, the rate within 2%, nothing new from the Khronos validation layer, and that the loader finds the layer only when asked and leaves the player's own layers alone |
+| `frames_layer_mock.c` | the layer against a stand-in driver, 64-bit and, where gcc can, 32-bit: files it must refuse, failed presents returned and not counted, several windows, devices, threads and forked processes, and who gets the file when two processes present at different rates (on a clock of its own, so without waiting) |
+| `frames_present.c` | on each `--device`: every present counted at 30, 60, 144 and 500 Hz and unlimited, the rate within 2%, nothing new from the Khronos validation layer, a 60 Hz game measured beside a larger window of another process at 1.25 and 0.8 Hz, and that the loader finds the layer only when asked and leaves the player's own layers alone |
 | `--wine DXVK` | the same count from a Direct3D 11 program (`frames_d3d11.c`) under Wine with an unpacked DXVK release |
 | `--cost` | unlimited presents with and without the layer, 40 runs of each in turn; wants a quiet machine |
 
@@ -261,6 +262,9 @@ without `--reader`: its Vulkan loader (1.2.131) is from before several of the
 variables newer ones know. On a busy machine a failed "the test program kept
 it up" means that the rate was not reached, not that it was measured wrongly.
 CI does not run this script yet.
+
+That the Gamescope a launch starts does not load the layer is checked in
+`tests/test_game_session.py`.
 
 `cargo run -p ferestre-core --example frames -- read DIR 10` shows the
 readings of a running launch, given its `FERESTRE_BAR_DIR`.

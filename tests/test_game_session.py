@@ -484,17 +484,23 @@ class SessionProcessTests(unittest.TestCase):
                   "assert sys.argv[1:12] == ['--backend','wayland','-f','-w','1280','-h','720','-S','fit','-F','linear']\n"
                   "assert '--force-windows-fullscreen' in sys.argv and '--hdr-enabled' not in sys.argv\n"
                   "assert 'WINE_DLL_FILE_MAP' not in os.environ\n"
+                  "assert 'FERESTRE_BAR_FRAMES' not in os.environ\n"
+                  "assert os.environ['FERESTRE_BAR_DIR'] == '/run/bar'\n"
                   "os.environ['DISPLAY']=':fixture';os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"
                   "args=sys.argv[sys.argv.index('--')+1:];os.execv(args[0],args)\n")
             env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
                        WAYLAND_DISPLAY='fixture-parent', FERESTRE_GAMESCOPE_RESOLUTION='1280x720',
-                       WINE_DLL_FILE_MAP='Game.exe=200')
+                       WINE_DLL_FILE_MAP='Game.exe=200', FERESTRE_BAR_FRAMES='1',
+                       FERESTRE_BAR_DIR='/run/bar')
             hold = session.GamescopeHold()
             try:
                 nested = hold.start(env, dict(HDR, width=3840, height=2160))
                 self.assertIsNotNone(nested)
                 self.assertEqual(nested['DISPLAY'], ':fixture')
                 self.assertEqual(nested['WINE_DLL_FILE_MAP'], 'Game.exe=200')
+                # The game itself is measured.
+                self.assertEqual(nested['FERESTRE_BAR_FRAMES'], '1')
+                self.assertEqual(nested['FERESTRE_BAR_DIR'], '/run/bar')
             finally:
                 hold.close()
 

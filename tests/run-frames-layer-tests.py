@@ -99,7 +99,7 @@ class Suite:
                              capture_output=True, text=True).stdout
         return json.loads(out)
 
-    def run(self, *args, counter=None, layer=True, extra=None, watch=False):
+    def start(self, *args, counter=None, layer=True, extra=None):
         env = dict(CLEAN, **(extra or {}))
         if self.display:
             env["DISPLAY"] = self.display
@@ -108,8 +108,11 @@ class Suite:
         if layer:
             env.update(self.layer_env(env))
         command = [self.present, *map(str, args)]
-        process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
+        return subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+
+    def run(self, *args, watch=False, counter=None, **kwargs):
+        process = self.start(*args, counter=counter, **kwargs)
         readings = []
         if watch and self.reader:
             while process.poll() is None:
@@ -117,7 +120,7 @@ class Suite:
                 time.sleep(0.2)
         out, err = process.communicate(timeout=120)
         if process.returncode:
-            raise RuntimeError(f"{' '.join(map(str, command))}: {process.returncode}\n{err}")
+            raise RuntimeError(f"{' '.join(map(str, process.args))}: {process.returncode}\n{err}")
         # The validation layer writes to stdout when nobody listens to it.
         return json.loads(out.splitlines()[-1]), err, readings
 
@@ -130,7 +133,7 @@ def mock(suite):
             continue
         program = suite.work / f"mock{bits}"
         subprocess.run(["cc", f"-m{bits}", "-O2", "-Wall", "-Werror", "-o", program,
-                        REPO / "tests/frames_layer_mock.c", "-ldl", "-lpthread"], check=True)
+                        REPO / "tests/frames_layer_mock.c", "-rdynamic", "-ldl", "-lpthread"], check=True)
         room = Path(tempfile.mkdtemp(prefix="mock-", dir=suite.work))
         result = subprocess.run([program, library, room], text=True, capture_output=True,
                                 env=dict(CLEAN, FRAMES_MOCK_COST="1"), timeout=110)
@@ -172,6 +175,45 @@ def known_rates(suite, base):
                   and abs(last["low_ms"] * 1e6 - sum(slowest) / 3) < 2,
                   f"{rate} Hz: the last reading, {last.get('fps', 0):.2f} FPS and 1% low "
                   f"{last.get('low_ms', 0):.3f} ms, is what the file holds")
+
+
+def beside_an_idle_window(suite, base):
+    """A game, and a larger window of another process that hardly presents."""
+    for idle, first in ((1.25, "game"), (0.8, "game"), (1.25, "idle"), (0.8, "idle")):
+        name = f"a larger window at {idle} Hz, {first} first"
+        counter = Counter(suite.work)
+        other = (*base, "--size", "1280x720", "--rate", idle, "--frames", 12)
+        game = (*base, "--size", "640x360", "--rate", 60, "--frames", 420)
+        both = {}
+        for turn in ("game", "idle") if first == "game" else ("idle", "game"):
+            both[turn] = suite.start(*(game if turn == "game" else other), counter=counter)
+            until = time.monotonic() + 20
+            while counter.read()[0] < 2 and time.monotonic() < until:
+                time.sleep(0.05)
+        time.sleep(1.5)
+        readings, pids = [], []
+        while both["game"].poll() is None:
+            pids.append(counter.read()[1])
+            if suite.reader:
+                readings.append(suite.reading(counter))
+            time.sleep(0.2)
+        total = counter.read()[0]
+        alive = both["idle"].poll() is None
+        both["idle"].terminate()
+        both["idle"].communicate(timeout=20)
+        out, err = both["game"].communicate(timeout=20)
+        if not check(both["game"].returncode == 0 and alive, f"{name}: both ran {err.strip()}"):
+            continue
+        said = json.loads(out.splitlines()[-1])
+        check(len(pids) > 5 and set(pids) == {both["game"].pid},
+              f"{name}: the game had the file in {pids.count(both['game'].pid)} of "
+              f"{len(pids)} looks")
+        if first == "game":
+            check(total == said["presents"] == 420, f"{name}: {total} counted of 420")
+        if readings:
+            usual = statistics.median(r.get("fps", 0) for r in readings)
+            check(all(r["state"] == "live" for r in readings) and abs(usual - 60) / 60 < 0.02,
+                  f"{name}: {len(readings)} readings, all live, median {usual:.2f} FPS")
 
 
 def other_counts(suite, base):
@@ -386,6 +428,7 @@ def main():
                 if not options.only:
                     known_rates(suite, base)
                     other_counts(suite, base)
+                    beside_an_idle_window(suite, base)
                     if number == 0:
                         discovery(suite, base)
                         small_words(suite, base)

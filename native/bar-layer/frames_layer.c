@@ -20,10 +20,19 @@
  *
  * Several windows and processes of one launch can present at once: a store
  * launcher, a splash screen, a crash reporter. Counting all of them would
- * give a rate nobody sees, so one swapchain at a time owns the file. Another
- * takes over when the owner is destroyed, has been silent for a second, or is
- * smaller. A new process clears the ring first, so its frames never mix with
- * the previous one's.
+ * give a rate nobody sees, so one swapchain at a time owns the file. The next
+ * to present gets it when the owner is destroyed. Otherwise another takes
+ * over in two cases:
+ *
+ *  - it is steady, 10 frames within the last second, and either larger than
+ *    the owner, or the owner is down to fewer than 5 in the last second;
+ *  - the owner has been silent for 2 seconds, which the reader calls stale.
+ *
+ * So a large window that is nearly idle never takes the file from a game, and
+ * loses it to one. The two rates differ so that a slow game does not lose and
+ * regain the file all the time. A steady window brings its last frames along,
+ * so there is a rate at once. A new process clears the ring first, so its
+ * frames never mix with the previous one's.
  *
  * Written from the Vulkan specification and the loader's documentation
  * (LoaderLayerInterface.md).
@@ -49,7 +58,10 @@
 #define FILE_MAGIC 0x52464246u /* "FBFR" */
 #define FILE_VERSION 1u
 #define RING 256u
-#define SILENT_NS 1000000000ull
+#define SECOND_NS 1000000000ull
+#define SILENT_NS (2 * SECOND_NS)
+#define STEADY 10u /* frames in a second to take over with */
+#define KEEP 5u    /* and to keep the file with */
 
 struct frames_file {
     uint32_t magic;
@@ -97,6 +109,10 @@ struct swapchain_node {
     _Atomic uintptr_t key; /* its device's */
     _Atomic uint64_t handle;
     _Atomic uint32_t id;
+    /* Its last presents while it does not own the file. Only touched while
+     * presenting it, which Vulkan allows one thread at a time. */
+    uint32_t seen;
+    uint64_t recent[STEADY];
 };
 
 static struct instance_node *_Atomic instances;
@@ -209,16 +225,46 @@ static uint64_t owner_of(uint32_t id)
     return (uint64_t)(uint32_t)getpid() << 32 | id;
 }
 
-static int take_over(struct frames_file *file, uint64_t owner, uint64_t self, uint64_t now)
+/* Whether the owner's last KEEP frames were within a second. */
+static int owner_is_steady(struct frames_file *file, uint64_t total, uint64_t now)
+{
+    uint64_t time = atomic_load_explicit(&file->ring[(total - KEEP) % RING], memory_order_relaxed);
+
+    return time && (now <= time || now - time <= SECOND_NS);
+}
+
+/* Remember a present of a window that does not own the file. Returns whether
+ * its last STEADY ones were within a second. */
+static int is_steady(struct swapchain_node *window, uint64_t now)
+{
+    uint64_t first;
+
+    if (!window)
+        return 0;
+    window->recent[window->seen++ % STEADY] = now;
+    if (window->seen < STEADY)
+        return 0;
+    first = window->recent[window->seen % STEADY];
+    /* Keep the count small; only its place in the array matters now. */
+    if (window->seen >= 2 * STEADY)
+        window->seen -= STEADY;
+    return now - first <= SECOND_NS;
+}
+
+static int take_over(struct frames_file *file, struct swapchain_node *window, uint64_t owner,
+                     uint64_t self, uint64_t now)
 {
     uint32_t pid = self >> 32;
+    int steady = is_steady(window, now);
 
     if (owner) {
         uint64_t total = atomic_load_explicit(&file->total, memory_order_acquire);
         uint64_t last = atomic_load_explicit(&file->ring[(total - 1) % RING], memory_order_relaxed);
         int silent = now > last && now - last >= SILENT_NS;
+        int better = steady && (area_of(self) > area_of(owner) ||
+                                !owner_is_steady(file, total, now));
 
-        if (!silent && area_of(self) <= area_of(owner))
+        if (!silent && !better)
             return 0;
     }
     if (!atomic_compare_exchange_strong(&file->owner, &owner, self))
@@ -228,10 +274,23 @@ static int take_over(struct frames_file *file, uint64_t owner, uint64_t self, ui
             atomic_store_explicit(&file->ring[i], 0, memory_order_relaxed);
         atomic_store_explicit(&file->pid, pid, memory_order_release);
     }
+    /* All but the present frame, which record() adds. In the same process
+     * they are older than the previous window's last, where a reader stops. */
+    if (steady) {
+        uint64_t total = atomic_load_explicit(&file->total, memory_order_relaxed);
+        for (uint32_t i = 0; i < STEADY - 1; i++)
+            atomic_store_explicit(&file->ring[(total + i) % RING],
+                                  window->recent[(window->seen + i) % STEADY],
+                                  memory_order_relaxed);
+        atomic_fetch_add_explicit(&file->total, STEADY - 1, memory_order_release);
+    }
+    /* They are in the file now, and must not be added again. */
+    if (window)
+        window->seen = 0;
     return 1;
 }
 
-static void record(struct frames_file *file, uint32_t id)
+static void record(struct frames_file *file, struct swapchain_node *window, uint32_t id)
 {
     uint64_t self = owner_of(id), owner, total, now;
     struct timespec ts;
@@ -239,7 +298,7 @@ static void record(struct frames_file *file, uint32_t id)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
     owner = atomic_load_explicit(&file->owner, memory_order_acquire);
-    if (owner != self && !take_over(file, owner, self, now))
+    if (owner != self && !take_over(file, window, owner, self, now))
         return;
     /* Only the owner gets here, and Vulkan allows one present of a swapchain
      * at a time. The total goes last: a reader that sees it sees the frame. */
@@ -285,9 +344,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(VkDevice device,
     if (!next)
         return VK_ERROR_INITIALIZATION_FAILED;
     result = next->create_swapchain(device, info, allocator, swapchain);
-    /* Out of memory costs only this window's size, see present_id(). */
+    /* Out of memory costs only this window's size, see record(). */
     if (result != VK_SUCCESS || !(node = CLAIM(swapchains)))
         return result;
+    node->seen = 0;
     atomic_store(&node->id, make_id(info->imageExtent));
     atomic_store(&node->handle, (uint64_t)*swapchain);
     atomic_store_explicit(&node->key, key, memory_order_release);
@@ -314,16 +374,15 @@ static VKAPI_ATTR void VKAPI_CALL layer_DestroySwapchainKHR(VkDevice device,
 }
 
 /* One present is one frame, whatever number of windows it updates: the
- * largest one's. */
-static uint32_t present_id(uintptr_t key, const VkPresentInfoKHR *info)
+ * largest one's. NULL when none of them is known. */
+static struct swapchain_node *presented(uintptr_t key, const VkPresentInfoKHR *info)
 {
-    uint32_t best = 1;
+    struct swapchain_node *best = NULL;
 
     for (uint32_t i = 0; i < info->swapchainCount; i++) {
         struct swapchain_node *node = find_swapchain(key, info->pSwapchains[i]);
-        uint32_t id = node ? atomic_load_explicit(&node->id, memory_order_relaxed) : 1;
-        if (i == 0 || area_of(id) > area_of(best))
-            best = id;
+        if (node && (!best || area_of(atomic_load(&node->id)) > area_of(atomic_load(&best->id))))
+            best = node;
     }
     return best;
 }
@@ -334,15 +393,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL layer_QueuePresentKHR(VkQueue queue,
     uintptr_t key = key_of(queue);
     struct device_node *next = FIND(devices, key);
     struct frames_file *file = atomic_load_explicit(&frames, memory_order_acquire);
-    uint32_t id;
+    struct swapchain_node *window;
     VkResult result;
 
     if (!next)
         return VK_ERROR_INITIALIZATION_FAILED;
-    id = present_id(key, info);
+    window = presented(key, info);
     result = next->present(queue, info);
     if (file && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
-        record(file, id);
+        record(file, window, window ? atomic_load_explicit(&window->id, memory_order_relaxed) : 1);
     return result;
 }
 
