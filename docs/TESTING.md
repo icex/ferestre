@@ -198,11 +198,11 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   which their containers get Docker's `unconfined` options, and an Ubuntu host
   needs the AppArmor profile `bwrap-userns-restrict`. `rules` looks into the
   page's process from outside.
-- `focus-kwin`, `focus-sway`, `focus-gnome`, `focus-x11`: when the chat says
-  `blurred`, and that a list its page opened goes away with the window, with
-  Escape and with B. An open list has the keyboard: no other window gets it, so a
-  test that leaves one open sees no `blurred`. On KWin also that the window waits
-  for a bar that is slow to take the keyboard.
+- `focus-kwin`, `focus-sway`, `focus-gnome`, `focus-x11`: that the page gets the
+  keys, when the chat says `blurred`, and that a list its page opened goes away
+  with the window, with Escape and with B. An open list has the keyboard: no
+  other window gets it, so a test that leaves one open sees no `blurred`. On KWin
+  also that the window waits for a bar that is slow to take the keyboard.
 - `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
   chat over a fullscreen Wine game, and going to another window from the chat.
   `BAR_REPO` names another checkout to take the bar from.

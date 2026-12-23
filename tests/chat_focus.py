@@ -91,6 +91,8 @@ def run(session, args, check):
     tap('space')
     chat = start(ANNA)
     check('not while it has the keyboard', said(chat) == [], chat.seen)
+    # It showed for the first time and took the keyboard at once. GNOME misses
+    # that, and gives the keys to nobody, if the chat does not see to it.
     check('the page has the keys', hears(), sites.heard('key'))
 
     # A list that a page opens is a window of its own. As long as it is open, it

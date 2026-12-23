@@ -104,6 +104,10 @@ count as one.
   keyboard from the chat, and stays open if it ignores this.
 - **X11 and GNOME**: the bar must not raise its window while the chat shows, and
   lets go of its pointer grab over the chat and of the keyboard on `focused`.
+- **GNOME** does not notice if a window takes the keyboard while it shows for the
+  first time, and then gives the keys to nobody. The chat finds that out and
+  takes it again. So the first half second of typing can be lost if `focus` comes
+  right after the first `show`.
 
 ## Rules
 

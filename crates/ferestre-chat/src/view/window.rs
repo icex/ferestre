@@ -3,7 +3,7 @@
 //! draws one around it.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -101,6 +101,8 @@ pub struct Frame {
     /// When it was asked for, and whether it came since.
     asked: Cell<Instant>,
     came: Rc<Cell<bool>>,
+    /// Whether the desktop knows that it came.
+    noticed: Cell<bool>,
     /// It was gone at the last look.
     away: Cell<bool>,
     /// When it last let go of the keyboard, and whether the bar said that it
@@ -117,6 +119,8 @@ const HAND_BACK: Duration = Duration::from_millis(150);
 const HAND_TO_BAR: Duration = Duration::from_secs(1);
 /// How long the desktop may take to hand the keyboard over.
 const HAND_OVER: Duration = Duration::from_secs(5);
+/// How long it may take to notice that the window took it.
+const NOTICE: Duration = Duration::from_millis(200);
 
 impl Frame {
     /// Needs GTK to be running.
@@ -162,6 +166,7 @@ impl Frame {
             focus: Cell::new(false),
             asked: Cell::new(Instant::now()),
             came,
+            noticed: Cell::new(false),
             away: Cell::new(false),
             released: Cell::new(None),
             to_bar: Rc::default(),
@@ -288,6 +293,7 @@ impl Frame {
             self.to_bar.set(false);
             self.asked.set(Instant::now());
             self.came.set(self.window.has_toplevel_focus());
+            self.noticed.set(false);
         }
         match &self.method {
             Method::Layer(library) => unsafe {
@@ -312,29 +318,90 @@ impl Frame {
         self.focus.get()
     }
 
-    fn take_x11_focus(&self, xlib: &xlib::Xlib) {
-        let Some(window) = self
-            .window
-            .window()
-            .and_then(|window| window.downcast::<gdkx11::X11Window>().ok())
-        else {
-            return;
-        };
+    /// Speaks X11 itself about this window. That may not be on screen yet, which
+    /// is an X11 error.
+    fn x11<T>(&self, act: impl FnOnce(*mut xlib::Display, xlib::Window) -> T) -> Option<T> {
+        let window = self.window.window()?;
+        let window = window.downcast::<gdkx11::X11Window>().ok()?.xid();
         let display = self.window.display();
         let raw: *mut gdk::ffi::GdkDisplay = display.to_glib_none().0;
-        unsafe {
-            // The window may not be on screen yet, which is an X11 error.
+        let result = unsafe {
             gdkx11::ffi::gdk_x11_display_error_trap_push(raw.cast());
             let x11 = gdkx11::ffi::gdk_x11_display_get_xdisplay(raw.cast());
-            (xlib.XSetInputFocus)(
-                x11.cast(),
-                window.xid(),
-                xlib::RevertToParent,
-                xlib::CurrentTime,
-            );
+            let result = act(x11.cast(), window);
             gdkx11::ffi::gdk_x11_display_error_trap_pop_ignored(raw.cast());
-        }
+            result
+        };
         display.flush();
+        Some(result)
+    }
+
+    fn take_x11_focus(&self, xlib: &xlib::Xlib) {
+        self.x11(|display, window| unsafe {
+            (xlib.XSetInputFocus)(display, window, xlib::RevertToParent, xlib::CurrentTime)
+        });
+    }
+
+    /// Whether the desktop says that this window has the keyboard.
+    fn is_active(&self, xlib: &xlib::Xlib) -> bool {
+        let active = self.x11(|display, window| unsafe {
+            let root = (xlib.XDefaultRootWindow)(display);
+            let name = c"_NET_ACTIVE_WINDOW".as_ptr();
+            let name = (xlib.XInternAtom)(display, name, xlib::False);
+            let (mut kind, mut format, mut count, mut more) = (0, 0, 0, 0);
+            let mut data = std::ptr::null_mut();
+            (xlib.XGetWindowProperty)(
+                display,
+                root,
+                name,
+                0,
+                1,
+                xlib::False,
+                xlib::XA_WINDOW,
+                &mut kind,
+                &mut format,
+                &mut count,
+                &mut more,
+                &mut data,
+            );
+            if data.is_null() {
+                return false;
+            }
+            // Xlib hands out numbers of 32 bits as C's long ones.
+            let active = format == 32 && count == 1 && *data.cast::<c_ulong>() == window;
+            (xlib.XFree)(data.cast());
+            active
+        });
+        active == Some(true)
+    }
+
+    /// GNOME hands out the keys, and goes by the changes of the input focus that
+    /// it sees. It misses that of a window it does not know yet, as when this
+    /// one takes the focus while it shows for the first time, and then nobody
+    /// gets the keys. So the focus goes away and comes back, until GNOME says
+    /// that it is here.
+    fn be_noticed(&self) {
+        let Method::X11(xlib) = &self.method else {
+            return;
+        };
+        let since = self.asked.get().elapsed();
+        if self.noticed.get() || since < NOTICE || since > HAND_OVER {
+            return;
+        }
+        // Others hand them to whatever has the focus, and do not say so.
+        if !is_gnome() || self.is_active(xlib) {
+            return self.noticed.set(true);
+        }
+        self.x11(|display, _| unsafe {
+            let nowhere = xlib::PointerRoot as xlib::Window;
+            (xlib.XSetInputFocus)(
+                display,
+                nowhere,
+                xlib::RevertToPointerRoot,
+                xlib::CurrentTime,
+            )
+        });
+        self.take_x11_focus(xlib);
     }
 
     /// To be called now and then. True once, when something else took the
@@ -342,9 +409,12 @@ impl Frame {
     /// time it is asked for again, as before the window was on screen.
     pub fn lost_focus(&self) -> bool {
         // A list the page opened has it for as long as it is there.
-        let here = self.window.has_toplevel_focus() || gtk::grab_get_current().is_some();
-        if !self.focus.get() || here {
+        let list = gtk::grab_get_current().is_some();
+        if !self.focus.get() || self.window.has_toplevel_focus() || list {
             self.away.set(false);
+            if self.focus.get() && !list {
+                self.be_noticed();
+            }
             return false;
         }
         if !self.came.get() && self.asked.get().elapsed() < HAND_OVER {
@@ -361,6 +431,13 @@ impl Frame {
         }
         lost
     }
+}
+
+/// Whether the window manager is GNOME's, or one that was made from it.
+fn is_gnome() -> bool {
+    let screen = gdk::Screen::default().and_then(|it| it.downcast::<gdkx11::X11Screen>().ok());
+    let name = screen.and_then(|screen| screen.window_manager_name());
+    name.is_some_and(|name| name.starts_with("GNOME Shell") || name.starts_with("Mutter"))
 }
 
 fn find(output: &Output) -> Option<gdk::Monitor> {

@@ -315,6 +315,15 @@ class World:
         subprocess.run(['import', '-window', 'root', str(self.args.out / f'{name}.png')], env=self.env,
                        timeout=20, stderr=self.log)
 
+    def question(self):
+        """Waits until the chat asks about the microphone, between its tabs and
+        the page. An answer that comes before that is for nothing."""
+        look = ['import', '-window', 'root', '-crop', '1x1+400+160', '-depth', '8', 'rgb:-']
+        until('the question', lambda: subprocess.run(look, env=self.env, capture_output=True, timeout=20).stdout
+              == bytes([0x1c, 0x1c, 0x1e]))
+        time.sleep(.3)
+        self.shot('question')
+
     def managed(self):
         """The windows the window manager has framed, as xwininfo lists them.
         The one over the game is not among them."""
@@ -915,13 +924,12 @@ def call(world):
 
     # The question.
     chat.click()
-    time.sleep(1)
-    world.shot('question')
+    world.question()
     check('the page waits for an answer', not sites.heard('asked') and not sound.streams())
     chat.send('nav', key='a')
     check('no is what A means at first', world.said('asked') == 'NotAllowedError', sites.heard('asked'))
     chat.click()
-    time.sleep(1)
+    world.question()
     chat.send('nav', key='left')
     chat.send('nav', key='a')
     event = chat.wait('call')
@@ -1103,7 +1111,7 @@ def call(world):
     world.page(CALL, 'xbox')
     count = len(sites.heard('asked'))
     start(chat, 'xbox')
-    time.sleep(1.5)
+    world.question()
     check('the other site is asked about', len(sites.heard('asked')) == count and not sound.streams())
     chat.send('hide')
     until('a no', lambda: len(sites.heard('asked')) > count)
@@ -1116,7 +1124,7 @@ def call(world):
     until('the page', lambda: len(sites.heard('ready')) > before)
     time.sleep(.5)
     ben.click()
-    time.sleep(1.5)
+    world.question()
     check('another Player is asked', len(sites.heard('asked')) == count and not sound.streams())
     ben.send('nav', key='left')
     ben.send('nav', key='a')
@@ -1165,7 +1173,7 @@ def no_webrtc(world, chat, notifier):
     world.said('ready')
     time.sleep(.5)
     chat.click()
-    time.sleep(1)
+    world.question()
     chat.send('nav', key='left')
     chat.send('nav', key='a')
     chat.wait('call', state='active')
