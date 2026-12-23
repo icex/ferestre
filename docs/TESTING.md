@@ -245,6 +245,45 @@ minute, with nothing pinned, with the counter, and after opening the bar many
 times. `shots` judges nothing; look
 at the pictures in `/var/tmp/ferestre-overlay-test/out/shots`.
 
+### The in-game bar's chat
+
+**`tests/run-chat-tests.sh`** runs `ferestre-chat` ([CHAT.md](CHAT.md)) in
+containers without a way to the internet. `tests/chat/sites.py` answers for the
+real sites' names, with a certificate made for the run. It needs Docker.
+
+```sh
+tests/run-chat-tests.sh                   # everything
+tests/run-chat-tests.sh call-arch rules   # only these; --list names them
+```
+
+- `units`: the crate's unit tests, formatting and lints. The crate is a
+  workspace of its own, so `cargo test --workspace` does not include it.
+- `rules*`: addresses, redirects, frames, windows, downloads, permissions,
+  storage. `rules-devices` is a build with WebKit's made-up camera and screen.
+  Without those WebKit refuses them before the chat is asked.
+- `call-arch`: a WebRTC call to itself, with a fake microphone in a private
+  PipeWire. It listens at the far end: every mute is checked with a pitch that
+  was never spoken before. `ends-arch`: calls that the page ends, mutes that
+  have to outlast them, hanging up and a lost display with a busy page.
+  `ends-forgets-arch` is the same with a sound server that does not remember a
+  mute. `safety-arch` and `safety-forgets-arch`: a page that records when nobody
+  said it may, two sites at once, and a `pactl` that answers nonsense. The page
+  sends its server everything it records from the first sample on, and every
+  sample has to be silent. `no-webrtc` is the same on a WebKitGTK without calls.
+- `no-webkit`, `no-window`, `no-layer-shell`, `no-sandbox*`, `no-bubblewrap`:
+  what it says when that is missing. The other runs have WebKit's sandbox, for
+  which their containers get Docker's `unconfined` options, and an Ubuntu host
+  needs the AppArmor profile `bwrap-userns-restrict`. `rules` looks into the
+  page's process from outside.
+- `focus-kwin`, `focus-sway`, `focus-gnome`, `focus-x11`: when the chat says
+  `blurred`.
+- `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
+  chat over a fullscreen Wine game, and going to another window from the chat.
+  `BAR_REPO` names another checkout to take
+  the bar from.
+
+It does not contact Xbox or Discord, and does not show that they work.
+
 ### README screenshots
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from

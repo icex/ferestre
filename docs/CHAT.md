@@ -1,0 +1,190 @@
+# Chat in the in-game bar
+
+`ferestre-chat` shows Xbox and Discord in the bar's Chat widget. It is a
+process of its own with a window of its own, on GTK 3 and WebKitGTK 4.1, the
+versions the Xodus client uses. The bar starts it, says where its window goes,
+and goes on without it if it ends.
+
+Nothing here has been tried with a real account or against the real sites.
+
+## Programs
+
+| Program | What it does |
+|---|---|
+| `ferestre-chat` | Links neither GTK nor WebKit. Says `unavailable` if a library is missing, starts the window, and reports a crash and cleans up after it. |
+| `ferestre-chat-view` | The window. It has to be beside `ferestre-chat`. |
+
+`ferestre-chat --forget-player ID` deletes everything the chat stored for a
+Player: exit code 0 if it is gone or was never there, 3 if a chat of that Player is
+open, 1 for an error. Whoever removes a Player has to call it.
+`ferestre-chat --forget-player none` does the same for games that run without a
+Player. Those share one folder, so whoever plays such a game on this account
+gets the same signed-in chat, until this is called.
+
+The crate is a Cargo workspace of its own. GTK 3's and GTK 4's bindings cannot
+be in the same one, as both link GLib:
+
+```sh
+cargo build --release --locked --manifest-path crates/ferestre-chat/Cargo.toml
+```
+
+It needs at run time: WebKitGTK 4.1; on Wayland desktops with layer-shell the
+**GTK 3** `libgtk-layer-shell.so.0` (`FERESTRE_GTK3_LAYER_SHELL_LIBRARY` names another
+file), which is not the library the bar uses; `bwrap` (Bubblewrap) and
+`xdg-dbus-proxy` for WebKit's sandbox; `pactl`; a PulseAudio socket for calls,
+which PipeWire has with `pipewire-pulse`; and `gdbus` to remove a notification
+after a crash.
+
+**No sandbox, no chat.** Every page's process runs in WebKit's sandbox: it sees
+no home folder and no storage but, in WebKit 2.54, the site's own folder for the
+keys of protected films, and has process numbers of its own. The chat tries that with an
+empty page before `ready`. If the sandbox does not start, or WebKit went on
+without one, it says `unavailable` with the reason. There is no way around it.
+WebKit leaves its network process, which has the storage, outside.
+
+**Calls need a WebKitGTK with WebRTC.** Ubuntu 26.04's 2.52.6 has none, and
+there the chat has messages only. Arch's has it, and also needs the GStreamer
+plugins base, good and bad and libnice. The chat finds out when it starts.
+
+## The lines between the bar and the chat
+
+One JSON object per line, version 1. Unknown fields are ignored.
+
+| To the chat (`cmd`) | |
+|---|---|
+| `hello` `version` `player` `display` `output` | First. `player` is the client's profile ID or null, `display` is `layer` or `x11`. `output` is `{"name","x","y"}` in logical pixels; a name alone works too, but GTK 3 does not know names on Wayland. |
+| `place` `x` `y` `width` `height` | Logical pixels on that output. May have a new `output`. |
+| `show`, `hide` | Hiding does not end a call. It answers an open microphone question with no. |
+| `focus` | Takes the keyboard. `"on": false` leaves it to the bar. |
+| `nav` `key` | Up and down scroll. A clicks, B goes back, X mutes, Y asks for the bar's keyboard, LB and RB change the site. In a question left and right choose. |
+| `pointer` `dx` `dy`, `click` | The controller's pointer. |
+| `text` `text` | `\n` is Enter and U+0008 Backspace. |
+| `mute` `on`, `hangup`, `lock` | |
+| `game-gone` | The last game closed. A call goes on in a small window. |
+| `quit` | Also when standard input closes. |
+
+| From the chat (`event`) | |
+|---|---|
+| `ready` `version` `voice` `voice_reason` | `voice` is false where calls cannot work. |
+| `unavailable` `reason` | A sentence for the player. The process ends. |
+| `focused` | The player is in the chat. The bar lets go of the keyboard and is not "switched away from". |
+| `blurred` | The chat's window had the keyboard, or had asked for it, and does not any more: something else took it, it did not come within 5 seconds, or the window was hidden, by `hide`, `lock`, `game-gone` or a lock that only the chat heard of. Said once each time, and the chat does not take it back. Not said after `focus` with `"on": false`, nor when the page opens a list. The bar has to count this as "switched away from", unless it takes the keyboard itself. |
+| `close-request` | Escape or B: the player wants back to the bar. |
+| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. With two sites in a call it names the first; `mute` and `hangup` are for both. |
+| `want-keyboard` `on` | |
+| `error` `code` | `bad-command`, `refused-address`, `page-crashed`, `crashed`, `storage`. |
+
+A call means that a page has the microphone. A page that only listens does not
+count as one.
+
+### What the desktop needs from the bar
+
+- **KWin** puts the window with the keyboard on top of its layer. The bar's
+  window has to be on the `top` layer there, and the chat's is on `overlay`.
+  With both on `overlay` the bar covers the chat. The chat's window stays for
+  150 ms after it lets go of the keyboard, or KWin may give that to the game.
+  Sway needs the bar on
+  `overlay`, because `top` is under a fullscreen game.
+- **`blurred`**: on Wayland the bar cannot see a Wayland window that took the
+  keyboard from the chat, and stays open if it ignores this.
+- **X11 and GNOME**: the bar must not raise its window while the chat shows, and
+  lets go of its pointer grab over the chat and of the keyboard on `focused`.
+
+## Rules
+
+- Every Player and site has storage of its own, in
+  `$XDG_STATE_HOME/ferestre/chat/<player>/<site>`, readable only by the user.
+  One chat per Player at a time.
+- Only exact HTTPS addresses open, also after a redirect, in frames and in
+  windows the site opens. Other web links go to the browser, one per click.
+  Everything else (`data:`, `blob:`, `file:`, other schemes and ports) is
+  refused.
+- Camera, screen, location, notifications, downloads, uploads, printing and a
+  page's own fullscreen are refused.
+- The microphone is asked for per Player and address, and only for the site's
+  own page. A yes is remembered; a no is not. A frame of another address
+  never gets it.
+- Pages have no way to talk to Ferestre: no message handler is registered, and
+  no script result is read. One script runs in frames of other addresses, and
+  takes the microphone and screen functions away.
+- The user agent is WebKitGTK's own.
+
+### Calls
+
+The microphone's sound reaches a page only while the player is shown a call,
+has not muted it, and the screen is not locked. In every other case the page
+gets silence, from a recording's first sample on.
+
+That is done by the chat itself (`gate.rs`). The sandbox leaves a page's process
+one way to the sound server: a socket of the chat, which hands everything on and
+replaces recorded sound by silence while the gate is shut. It does not depend on
+the page, on WebKit or on what the sound server answers or remembers. Without
+that socket no page gets the microphone, and `voice` is false.
+
+The recording streams are also muted in the sound server (`pactl`), so that the
+desktop's own mixer shows the same. The chat knows its streams by a mark in
+their client's properties, as a process in a sandbox does not know its real
+number. What was said just before the mute can still arrive for a second.
+
+A page that was once given the microphone may take it again without asking. So
+Mute, the lock and Hang up are for every tab that was given it, and one that
+records without a call on screen gets one.
+
+A mute ends with Unmute, with hanging up, or with the processes of all pages
+that were given the microphone. It does not end when the page lets go of the
+microphone, goes elsewhere in the site or asks again: then the next call starts
+muted. A call that starts behind the lock is muted, and showing the bar again
+does not unmute it.
+
+WebKit does not always tell that a page let go of the microphone, as with the
+site's own Disconnect button. So the chat also asks the sound server for its
+recording streams, every two seconds during a call. After three seconds without
+one the call is over. An answer that cannot be read, or that leaves open whose a
+stream is, does not count as none: the call stays on screen.
+
+Hanging up shuts the gate, takes the microphone away, kills the page's process
+and opens the site again. The sound server remembers a mute for the next stream
+of that name. The chat's next call lifts it, but another program that uses
+WebKitGTK and records before that can start muted.
+
+A notification with Mute and Hang up stays during a call; without a notification
+service, or one without buttons, a small ordinary window takes its place, as it
+does once the last game has closed. Locking the screen or going to sleep mutes.
+Unmute also works behind the lock, as not every desktop says when that ends.
+Quit, a crash, a display that goes away or the bar's end ends the
+call. After a crash `ferestre-chat` kills the pages' processes, which could be
+too busy to notice.
+
+## Addresses
+
+**None of these is verified.** They come from public documentation, and signing
+in may need others. An address that is missing shows as `refused-address`.
+
+| Site | Address | Use | Source |
+|---|---|---|---|
+| Xbox | `www.xbox.com` | start (`/play`), microphone | Xbox network guide (`*.xbox.com`) |
+| Xbox | `login.live.com` | sign-in | Microsoft Learn, Windows endpoints |
+| Xbox | `login.microsoftonline.com`, `account.live.com`, `signup.live.com`, `account.xbox.com`, `sisu.xboxlive.com` | sign-in, new account, consent | assumed from the sign-in's usual path |
+| Discord | `discord.com` | start (`/app`), sign-in, microphone | public domain lists |
+| Discord | `hcaptcha.com`, `newassets.hcaptcha.com` | captcha, in frames only | a published copy of the site's content policy (2022) |
+
+Pages fetch pictures, data and sound from other servers under their own rules;
+the chat does not limit that. A firewall would have to let through
+`*.xboxlive.com` for Xbox, and `discordapp.com`, `cdn.discordapp.com`,
+`media.discordapp.net`, `discordapp.net`, `*.discord.gg` and `*.discord.media`
+for Discord. No official list for party chat in a browser was found, and it is
+not known whether `/play` offers it in WebKitGTK.
+
+## Not done
+
+- The sandbox has not been tried in the packages, nor with a sound card: the
+  chat turns off GStreamer's direct use of ALSA, as WebKit's sandbox leaves
+  `/dev/snd` open.
+- A sound server that is only named in PulseAudio's configuration files or is
+  on another machine is not found, and there are no calls then.
+- Changing the Player during a call: the bar has to ask, then `quit` this chat
+  and start another.
+- A desktop in "do not disturb" may hide the notification. The bar still shows
+  the call.
+
+Tests: `tests/run-chat-tests.sh`, see [TESTING.md](TESTING.md).
