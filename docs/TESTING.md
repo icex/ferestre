@@ -228,13 +228,13 @@ SLOW=3 GSK_RENDERER=cairo tests/run-overlay-widgets.sh checks   # on a busy mach
 
 `tests/overlay_checks.py` does what a player would: goes everywhere with a
 controller (`tests/overlay/fake_sdl.c` in place of SDL, no real or virtual
-device), keyboard and mouse, moves, pins and closes widgets, stops the game,
-and uses the chat's window, on-screen keyboard and call buttons with
-`tests/overlay/fake_chat.py` in place of the chat. It reads the focus and the
-names from the screen reader's interface, and looks at what the picture under
-the bar received. `SESSION=kwin` runs the checks on KWin and `SESSION=gnome` on
-GNOME Shell. What the bar and the chat said during a check that failed is in
-`failed-NAME.txt` beside its picture.
+device), keyboard and mouse, clicks quickly while the page changes, moves, pins
+and closes widgets, stops the game, and uses the chat's window, on-screen
+keyboard and call buttons with `tests/overlay/fake_chat.py` in place of the
+chat. It reads the focus and the names from the screen reader's interface, and
+looks at what the picture under the bar received. `SESSION=kwin` runs the checks
+on KWin and `SESSION=gnome` on GNOME Shell. What the bar and the chat said
+during a check that failed is in `failed-NAME.txt` beside its picture.
 
 Some checks run the login's own bar, as `ferestre run` starts it:
 

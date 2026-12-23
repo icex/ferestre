@@ -6,6 +6,7 @@ asked: the saved layout, the screen reader's tree, the picture, the window
 under the bar, the chat program's log.
 """
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -352,6 +353,31 @@ def outside(rig):
     rest(.2)
     leaks = [line for line in log(rig)[start:] if line.startswith(('button', 'key'))]
     rig.check('and the game gets neither', not leaks, leaks)
+
+
+def taps(rig):
+    """Quick clicks while the page changes all the time. GTK then looks for the
+    pointer again and again, also just before it hears that a button is up."""
+    layout(rig)
+    rig.start()
+    rig.open()
+    over = threading.Event()
+
+    def change():
+        for number in itertools.count():
+            if over.wait(.01):
+                return
+            rig.state(audio=dict(READY['audio'], volume=number % 100 / 100))
+
+    changing = threading.Thread(target=change)
+    changing.start()
+    try:
+        heard = [rig.tab(name) for name in ('Friends', 'Achievements') * 60]
+    finally:
+        over.set()
+        changing.join()
+    rig.check('no quick click is lost', all(heard), f'{heard.count(False)} of {len(heard)}')
+    rig.close()
 
 
 def stop(rig):
@@ -732,7 +758,8 @@ def leaving(rig):
             rig.session.workspace(2)
         other = rig.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
                                   GDK_BACKEND='wayland')
-        rest(2)
+        # It takes the focus when it comes, which can be late.
+        until('the other window', lambda: 'True' in state.read_text(), 20)
         rig.to_front('game')
         go, active = rig.session.switch_native, lambda: state.read_text().split()[-1:] == ['True']
     to_chat(rig)
@@ -1849,8 +1876,9 @@ def two_players(rig):
 
 
 # The last ones end the picture that stands for the game.
-CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, stop, pinned, notice, lists, chat, again, leaving, players,
-          in_use, locking, lockers, service, workers, sound, launched, minimizing, desktops, two_players)
+CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, notice, lists, chat, again,
+          leaving, players, in_use, locking, lockers, service, workers, sound, launched, minimizing, desktops,
+          two_players)
 
 
 def run(rig):

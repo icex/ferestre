@@ -835,7 +835,7 @@ class Test:
             self.session.workspace(2)
         program = self.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
                                      GDK_BACKEND='wayland')
-        time.sleep(2)
+        until('the Wayland window', lambda: 'True' in state.read_text(), 20)
         active = lambda: state.read_text().split()[-1:] == ['True']
         self.session.switch(game)
         self.in_front(self.game, game)

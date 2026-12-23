@@ -1712,6 +1712,9 @@ impl Bar {
         } else if event.is::<gdk::TouchEvent>() {
             Held::Touch
         } else {
+            if self.takes_a_click_back(event) {
+                return glib::Propagation::Stop;
+            }
             if let (Shell::X11(grabber), Some((x, y))) = (&self.shell, event.position()) {
                 let (left, top, scale) = self.origin.get();
                 let on_screen = (
@@ -1765,6 +1768,22 @@ impl Bar {
         }
         self.close_if_released();
         glib::Propagation::Stop
+    }
+
+    /// After each change of the page GTK asks the X server for the pointer and
+    /// makes up a motion, without a time, from the answer. A button can be up
+    /// there while its release is still on the way to us. GTK would then drop
+    /// the press, and the click with it.
+    fn takes_a_click_back(&self, event: &gdk::Event) -> bool {
+        event.event_type() == gdk::EventType::MotionNotify
+            && event.time() == gdk::CURRENT_TIME
+            && self
+                .held
+                .borrow()
+                .contains(&Held::Button(gdk::BUTTON_PRIMARY))
+            && !event
+                .modifier_state()
+                .contains(gdk::ModifierType::BUTTON1_MASK)
     }
 
     /// The key that opens the bar, with exactly its modifiers.
