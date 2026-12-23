@@ -183,8 +183,8 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
   PipeWire. It listens at the far end: every mute is checked with a pitch that
   was never spoken before. It locks the screen in every way the chat listens to,
   with a stand-in for logind, and tries to unmute until the lock is over.
-  `ends-arch`: calls that the page ends, mutes that
-  have to outlast them, hanging up and a lost display with a busy page.
+  `ends-arch`: calls that the page ends, mutes that have to outlast them,
+  hanging up and a lost display with a busy page.
   `ends-forgets-arch` is the same with a sound server that does not remember a
   mute. `safety-arch` and `safety-forgets-arch`: a page that records when nobody
   said it may, two sites at once, of which only one may be heard, and a `pactl`
@@ -200,11 +200,16 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
 - `focus-kwin`, `focus-sway`, `focus-gnome`, `focus-x11`: when the chat says
   `blurred`, and that a list its page opened goes away with the window, with
   Escape and with B. An open list has the keyboard: no other window gets it, so a
-  test that leaves one open sees no `blurred`.
+  test that leaves one open sees no `blurred`. On KWin also that the window waits
+  for a bar that is slow to take the keyboard.
 - `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones: the bar with the real
   chat over a fullscreen Wine game, and going to another window from the chat.
-  `BAR_REPO` names another checkout to take
-  the bar from.
+  `BAR_REPO` names another checkout to take the bar from.
+
+All of it takes about 45 minutes, and on a busy machine twice that. The tests
+wait long for what must come, so load makes them slow and not wrong. The
+exception is the bar itself, which closes if the desktop takes too long to give
+it the keyboard: `and leaves the bar open` can fail for that reason alone.
 
 It does not contact Xbox or Discord, and does not show that they work.
 

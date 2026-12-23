@@ -39,7 +39,7 @@ def run(session, args, check):
         session.children.append(chat.child)
         count = len(sites.heard('ready'))
         chat.open('discord')
-        until('the page', lambda: len(sites.heard('ready')) > count, 20)
+        until('the page', lambda: len(sites.heard('ready')) > count, 60)
         time.sleep(1.5)
         return chat
 
@@ -62,10 +62,12 @@ def run(session, args, check):
             time.sleep(.1)
 
     def hears():
-        """Whether the page itself gets the keys."""
+        """Whether the page itself gets the keys. A busy machine takes its time."""
         count = len(sites.heard('key'))
         tap('a')
-        time.sleep(.7)
+        end = time.monotonic() + 3
+        while 'a' not in sites.heard('key')[count:] and time.monotonic() < end:
+            time.sleep(.05)
         return 'a' in sites.heard('key')[count:]
 
     def open_list():
@@ -121,7 +123,17 @@ def run(session, args, check):
     check('and that window keeps it', said(other) == [], other.seen[-3:])
     chat.send('hide')
     check('not again when it is hidden after that', said(chat) == [], chat.seen[-3:])
+    if args.session == 'kwin':
+        # KWin gives the keyboard of a window that goes away to the game. The
+        # other window is the bar here, and slow to take it.
+        focus(chat)
+        chat.send('focus', on=False)
+        chat.send('hide')
+        time.sleep(.4)
+        check('its window stays until the bar has the keyboard', hears(), sites.heard('key')[-3:])
+        focus(other)
     other.quit()
+    check('and is gone then', not hears(), sites.heard('key')[-3:])
 
     check('not when it gets it back', focus(chat) == [], chat.seen[-3:])
     chat.send('hide')

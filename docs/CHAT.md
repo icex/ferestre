@@ -92,10 +92,14 @@ count as one.
 
 - **KWin** puts the window with the keyboard on top of its layer. The bar's
   window has to be on the `top` layer there, and the chat's is on `overlay`.
-  With both on `overlay` the bar covers the chat. The chat's window stays for
-  150 ms after it lets go of the keyboard, or KWin may give that to the game.
-  Sway needs the bar on
-  `overlay`, because `top` is under a fullscreen game.
+  With both on `overlay` the bar covers the chat. KWin gives the keyboard of a
+  window that goes away to the game. So after `focus` with `"on": false` the
+  chat's window stays until the bar has the keyboard, for a second at most, and
+  after a `hide` alone for 150 ms.
+- **Sway** needs the bar on `overlay`, because `top` is under a fullscreen game.
+- **Every desktop** needs a moment to give the bar the keyboard back, and a busy
+  one more than that. The bar should wait for a second before it takes itself for
+  "switched away from".
 - **`blurred`**: on Wayland the bar cannot see a Wayland window that took the
   keyboard from the chat, and stays open if it ignores this.
 - **X11 and GNOME**: the bar must not raise its window while the chat shows, and

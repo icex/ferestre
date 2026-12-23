@@ -103,14 +103,18 @@ pub struct Frame {
     came: Rc<Cell<bool>>,
     /// It was gone at the last look.
     away: Cell<bool>,
-    /// When it last let go of the keyboard.
+    /// When it last let go of the keyboard, and whether the bar said that it
+    /// takes that.
     released: Cell<Option<Instant>>,
+    to_bar: Rc<Cell<bool>>,
     /// Whether it should be there, for a hiding that waits.
     wanted: Rc<Cell<bool>>,
 }
 
-/// How long the window stays after it let go of the keyboard.
+/// How long the window stays for the bar to take the keyboard, if the bar has
+/// not said that it does, and if it has.
 const HAND_BACK: Duration = Duration::from_millis(150);
+const HAND_TO_BAR: Duration = Duration::from_secs(1);
 /// How long the desktop may take to hand the keyboard over.
 const HAND_OVER: Duration = Duration::from_secs(5);
 
@@ -160,6 +164,7 @@ impl Frame {
             came,
             away: Cell::new(false),
             released: Cell::new(None),
+            to_bar: Rc::default(),
             wanted: Rc::default(),
         })
     }
@@ -223,19 +228,34 @@ impl Frame {
     pub fn hide(&self) {
         self.wanted.set(false);
         self.set_focus(false);
-        let since = self.released.get().map(|at| at.elapsed());
-        let left = since.and_then(|since| HAND_BACK.checked_sub(since));
-        let (Method::Layer(_), Some(left)) = (&self.method, left) else {
-            return self.window.hide();
-        };
         // KWin gives the keyboard of a window that goes away to the game, if
-        // the bar has not taken it by then.
+        // the bar has not taken it by then. On a busy machine that takes a
+        // while.
+        let (window, to_bar) = (self.window.clone(), self.to_bar.clone());
+        let released = self.released.get();
+        let has_it = move || {
+            let limit = if to_bar.get() { HAND_TO_BAR } else { HAND_BACK };
+            window.has_toplevel_focus() && released.is_some_and(|at| at.elapsed() < limit)
+        };
+        if matches!(self.method, Method::X11(_)) || !has_it() {
+            return self.window.hide();
+        }
         let (window, wanted) = (self.window.clone(), self.wanted.clone());
-        glib::timeout_add_local_once(left, move || {
+        glib::timeout_add_local(Duration::from_millis(20), move || {
+            if !wanted.get() && has_it() {
+                return glib::ControlFlow::Continue;
+            }
             if !wanted.get() {
                 window.hide();
             }
+            glib::ControlFlow::Break
         });
+    }
+
+    /// The bar takes the keyboard from here on.
+    pub fn leave_to_bar(&self) {
+        self.to_bar.set(true);
+        self.set_focus(false);
     }
 
     fn raise(&self) {
@@ -265,6 +285,7 @@ impl Frame {
             self.released.set(Some(Instant::now()));
         }
         if on {
+            self.to_bar.set(false);
             self.asked.set(Instant::now());
             self.came.set(self.window.has_toplevel_focus());
         }

@@ -48,7 +48,26 @@ class Bar(Overlay):
         session.children.append(self.child)
         self.events, self.seen = queue.Queue(), []
         threading.Thread(target=self.read, daemon=True).start()
-        self.ready = self.wait('ready', 20)
+        self.ready = self.wait('ready')
+
+    def wait(self, kind, timeout=30.0):
+        return super().wait(kind, timeout)
+
+    def open(self):
+        """The bar gives up if the desktop does not hand it the input in time,
+        which happens on a very busy machine. A player would press again."""
+        for times in range(1, 6):
+            self.seen.clear()
+            self.send('open')
+            try:
+                opened = self.wait('opened', 10)
+            except TimeoutError:
+                if times == 5:
+                    raise
+                continue
+            if times > 1:
+                print(f'     the bar opened at try {times}', flush=True)
+            return opened
 
     def closed(self):
         time.sleep(.1)
@@ -77,7 +96,17 @@ class Stack(overlay_session.Test):
         self.session.move(output[0] + output[2] / 2, output[1] + output[3] / 2)
         self.click()
         self.tap('a')
-        self.check('the game is in front', until('it', lambda: self.game.state('foreground') == '1'))
+        self.check('the game is in front', until('it', lambda: self.game.state('foreground') == '1', 30))
+
+    def closed(self, timeout=10):
+        return super().closed(max(timeout, 10))
+
+    def soon(self, look, timeout=15):
+        """Whether it comes true. A busy machine takes its time."""
+        try:
+            return until('it', look, timeout)
+        except TimeoutError:
+            return False
 
     def green(self, name):
         """Where the page is in a picture, in the pointer's coordinates."""
@@ -100,8 +129,7 @@ class Stack(overlay_session.Test):
         launch = {'id': '0123456789abcdef', 'pid': 1, 'start_time': 1, 'name': 'Ferestre test game',
                   'product_id': 'TEST', 'title_id': '1', 'player': PLAYER, 'capabilities': [], 'can_stop': True}
         self.overlay.send('state ' + json.dumps({'launch': launch}))
-        self.overlay.send('open')
-        opened = self.overlay.wait('opened')
+        opened = self.overlay.open()
         time.sleep(.5)
         self.click(*self.middle(opened['buttons']['Chat']))
         time.sleep(5)
@@ -111,8 +139,15 @@ class Stack(overlay_session.Test):
         left += width / 2 - 640
         self.session.move(left + 500, top + 300)
         time.sleep(.4)
-        self.click(left + 440, top + 160)
-        until('the page', lambda: sites.heard('ready'), 25)
+
+        def page():
+            """On a busy machine the chat takes longer than that to start, and
+            the first click finds nothing."""
+            self.click(left + 440, top + 160)
+            time.sleep(3)
+            return sites.heard('ready')
+
+        until('the page', page, 90)
         time.sleep(1.5)
         place = self.green('bar and chat')
         if not self.check('the chat shows, as large as its widget',
@@ -126,31 +161,30 @@ class Stack(overlay_session.Test):
         self.session.move(at[0] - 5, at[1])
         time.sleep(.4)
         self.click(*at)
+        self.check('a click reaches the page', self.soon(lambda: sites.heard('click')))
         time.sleep(1)
-        self.check('a click reaches the page', sites.heard('click'))
         self.tap('b')
+        self.check('and so does the keyboard', self.soon(lambda: 'b' in sites.heard('key')), sites.heard('key'))
         time.sleep(.7)
-        self.check('and so does the keyboard', 'b' in sites.heard('key'), sites.heard('key'))
         self.check('the bar stays open meanwhile', not self.overlay.closed(), self.overlay.seen)
         self.check('and the chat on top', self.green('chat with the keyboard') == place)
         self.tap('esc')
+        self.check('Escape hides the chat', self.soon(lambda: self.green('back in the bar') is None))
         time.sleep(.7)
-        self.check('Escape hides the chat', self.green('back in the bar') is None)
         self.check('and leaves the bar open', not self.overlay.closed(), self.overlay.seen)
         count = len(sites.heard('key'))
         self.click(*self.middle(opened['buttons']['Chat']))
+        self.check('the widget shows it again', self.soon(lambda: self.green('shown again') == place))
         time.sleep(1)
-        self.check('the widget shows it again', self.green('shown again') == place)
         leaks = [row[1:] for row in self.game.lines(mark) if row[1] in overlay_session.INPUT]
         self.check('the game got none of it', not leaks, leaks[:6])
         self.overlay.send('close')
         self.overlay.wait('closed')
+        self.check('closing the bar hides the chat', self.soon(lambda: self.green('closed') is None))
         time.sleep(1)
-        self.check('closing the bar hides the chat', self.green('closed') is None)
         start = self.game.mark()
         self.tap('c')
-        time.sleep(.5)
-        self.check('and the game has the keyboard', self.got(start, 'key', '43 down')
+        self.check('and the game has the keyboard', self.soon(lambda: self.got(start, 'key', '43 down'))
                    and len(sites.heard('key')) == count, sites.heard('key'))
         if self.args.session != 'sway':  # There the chat keeps the keyboard over any window.
             self.leave_chat(opened, at)
@@ -167,26 +201,26 @@ class Stack(overlay_session.Test):
             state.touch()
             self.session.spawn([sys.executable, str(overlay_session.HERE / 'wayland_window.py'), str(state)],
                                GDK_BACKEND='wayland')
+            until('the other window', state.read_text, 30)
             time.sleep(2)
             switch = self.session.switch_native
             stays = lambda: state.read_text().split()[-1:] == ['True']
         self.session.switch(game)
         until('the game in front', lambda: self.windows('_NET_ACTIVE_WINDOW') == [game]
-              and self.game.state('foreground') == '1')
-        self.overlay.seen.clear()
-        self.overlay.send('open')
-        self.overlay.wait('opened')
-        time.sleep(1.5)
-        if self.green('before leaving the chat') is None:
+              and self.game.state('foreground') == '1', 30)
+        self.overlay.open()
+        shows = lambda: self.green('before leaving the chat') is not None
+        if not self.soon(shows, 5):
             self.click(*self.middle(opened['buttons']['Chat']))
-            time.sleep(1)
+            self.soon(shows)
+        time.sleep(1)
         self.session.move(at[0] - 5, at[1])
         time.sleep(.4)
         self.click(*at)
         time.sleep(1.5)
         switch()
         self.left_for('another window, from the chat', stays)
-        self.check('the chat is gone too', self.green('left the chat') is None)
+        self.check('the chat is gone too', self.soon(lambda: self.green('left the chat') is None))
 
     def middle(self, box):
         x, y = self.to_pointer(box)

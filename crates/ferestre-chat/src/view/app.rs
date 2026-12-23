@@ -413,7 +413,7 @@ impl App {
             }
             Command::Hide => self.hide(),
             Command::Focus { on: true } => self.take_focus(),
-            Command::Focus { on: false } => self.frame.set_focus(false),
+            Command::Focus { on: false } => self.frame.leave_to_bar(),
             Command::Nav { key } => self.nav(key),
             Command::Pointer { dx, dy } => self.move_pointer(dx, dy, true),
             Command::Click => self.click(),
