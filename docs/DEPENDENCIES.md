@@ -155,6 +155,13 @@ set, Steam's copy or these compatibility packages are required for its
 libav-based decoding. Set `XODUS_STEAM_DIR` if your Steam install is somewhere
 Ferestre does not look.
 
+## libpulse for the in-game bar's volume
+
+The bar sets a game's volume through `libpulse.so.0`, which it loads when it
+starts. Wine plays its sound through the same library, so a desktop with sound
+in games has it. The AppImage does not bundle it. Without it the bar says that
+the volume is unavailable, and everything else works.
+
 ## SDL2 for PlayStation controllers
 
 Ferestre hands DualShock 4 and DualSense pads to Wine through SDL, because a

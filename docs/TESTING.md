@@ -305,6 +305,27 @@ That the Gamescope a launch starts does not load the layer is checked in
 `cargo run -p ferestre-core --example frames -- read DIR 10` shows the
 readings of a running launch, given its `FERESTRE_BAR_DIR`.
 
+### The bar's volume, friends and achievements
+
+`bar/audio.rs` and `bar/social.rs` in `ferestre-core` have no window. The rules
+for whose stream is whose, and everything about friends and achievements, are
+unit tests: `cargo test -p ferestre-core bar::`. The latter run
+`crates/ferestre-core/tests/fixtures/fake-social-client.sh` in place of the
+Xodus client, with every answer and failure it can give; no account and no
+network is involved.
+
+**`tests/run-bar-audio-tests.sh`** checks the volume control on a private
+PipeWire, WirePlumber and pipewire-pulse in a container without a network. A
+game under Wine (`tests/bar_audio/tone.c`) plays beside another game, a call and
+a music player that the first game opened, and a program that claims the game's
+process number. It checks with `pw-dump` that only the game's streams change,
+while they come and go, when the sound server restarts, and after the launch
+ended. A game that a launcher (`tests/bar_audio/starter.c`) starts with an odd
+command line is found too. The script uses the image of
+`tests/overlay/Dockerfile`, which `tests/run-overlay-sessions.sh` makes. Run it
+with `FETCH=1` once, so that the build can download its crates. It takes about a
+minute. CI does not run it.
+
 ## 6. Real titles, end to end
 
 These use the installed launcher, the signed-in account and real game files.

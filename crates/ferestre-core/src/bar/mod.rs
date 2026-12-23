@@ -27,8 +27,10 @@
 //! does, and never goes on to end a game that stays open. No token, account
 //! name or path is ever sent.
 
+pub mod audio;
 pub mod launch;
 pub mod overlay;
+pub mod social;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
