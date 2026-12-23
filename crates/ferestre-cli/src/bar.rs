@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::{bail, Context, Result};
 use ferestre_core::accounts::{Profiles, Selection};
 use ferestre_core::bar::launch::{Folder, Game, Prefix, Session};
-use ferestre_core::bar::start::{keep_overlay, Program};
+use ferestre_core::bar::start::{self as overlay_start, keep_overlay, Program};
 use ferestre_core::bar::{self, trigger, DIR_ENV};
 use ferestre_core::frames;
 use ferestre_core::launch;
@@ -99,12 +99,12 @@ pub fn start(
         plan.env_set.remove(name);
         plan.env_unset.retain(|unset| unset != name);
     }
-    let session = prepared.and_then(|prepared| {
+    let mut session = prepared.and_then(|prepared| {
         register(plan, of, prepared)
             .map_err(|e| eprintln!("-- the in-game bar is off for this launch: {e}"))
             .ok()
     });
-    if let Some(session) = &session {
+    if let Some(session) = &mut session {
         count_frames(plan, paths, of);
         let started = overlay_program(paths)
             .ok_or_else(|| std::io::Error::other("ferestre-overlay is not installed"))
@@ -230,17 +230,22 @@ fn overlay_file(paths: &Paths) -> Option<PathBuf> {
 fn overlay_program(paths: &Paths) -> Option<Program> {
     let file = overlay_file(paths)?;
     let mut program = Program {
-        path: file.clone(),
-        args: Vec::new(),
+        path: std::env::current_exe().ok()?,
+        args: vec!["bar".into(), "overlay".into(), file.to_str()?.into()],
         log: paths.state_dir().join("overlay.log"),
+        mount: None,
+        as_service: true,
     };
     // The overlay may outlive this launch, and the AppImage this runs from is
     // mounted only as long as the launch. It gets a mount of its own.
     let image = paths.var("APPIMAGE").map(PathBuf::from);
-    let inside = paths.var("APPDIR").is_some_and(|dir| file.starts_with(dir));
-    if let Some(image) = image.filter(|image| inside && image.is_file()) {
+    let mount = paths.var("APPDIR").map(PathBuf::from);
+    let mount = mount.filter(|dir| file.starts_with(dir));
+    if let (Some(image), Some(mount)) = (image.filter(|image| image.is_file()), mount) {
         program.path = image;
-        program.args = vec!["bar".into(), "overlay".into()];
+        // The one in the new mount.
+        program.args.pop();
+        program.mount = Some(mount);
     }
     Some(program)
 }
@@ -257,11 +262,29 @@ pub fn cmd_toggle() -> Result<ExitCode> {
     }
 }
 
-/// `ferestre bar overlay`: become the overlay. How an AppImage starts it.
-pub fn cmd_overlay() -> Result<ExitCode> {
+/// `ferestre bar overlay [FILE]`: become the overlay, with only the listed
+/// environment, whatever started this. FILE defaults to the overlay beside
+/// this program, which is how an AppImage finds the one in its own mount.
+pub fn cmd_overlay(file: Option<PathBuf>) -> Result<ExitCode> {
     use std::os::unix::process::CommandExt;
     let paths = Paths::from_env()?;
-    let file = overlay_file(&paths).context("ferestre-overlay is not installed")?;
-    let error = std::process::Command::new(&file).exec();
+    let file = file
+        .or_else(|| overlay_file(&paths))
+        .context("ferestre-overlay is not installed")?;
+    // What the AppImage set for this very mount.
+    let own_mount = paths.var("APPDIR").is_some_and(|dir| file.starts_with(dir));
+    let own = |name: &std::ffi::OsStr| {
+        own_mount
+            && ["APPDIR", "APPIMAGE", "FERESTRE_SCRIPTS_DIR"]
+                .iter()
+                .any(|n| name == *n)
+    };
+    let env = std::env::vars_os().filter(|(name, _)| overlay_start::passed_on(name) || own(name));
+    let error = std::process::Command::new(&file)
+        .env_clear()
+        .envs(env)
+        // systemd starts a user's services in the home folder.
+        .current_dir("/")
+        .exec();
     Err(error).with_context(|| format!("starting {}", file.display()))
 }

@@ -350,9 +350,9 @@ enum BarCmd {
     /// Open the bar over the running game, or close it: for a keyboard
     /// shortcut set by hand in the desktop's settings.
     Toggle,
-    /// Run the bar itself. `run` starts it; from an AppImage, through this.
+    /// Run the bar itself. `run` starts it through this.
     #[command(hide = true)]
-    Overlay,
+    Overlay { file: Option<PathBuf> },
 }
 
 #[derive(Subcommand, Debug)]
@@ -541,7 +541,7 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         }
         Cmd::Bar { command } => match command {
             BarCmd::Toggle => bar::cmd_toggle(),
-            BarCmd::Overlay => bar::cmd_overlay(),
+            BarCmd::Overlay { file } => bar::cmd_overlay(file.clone()),
         },
         Cmd::Report {
             product_id,

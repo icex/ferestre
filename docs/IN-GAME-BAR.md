@@ -22,7 +22,9 @@ Ferestre's own window is in front, View and Menu also act in it.
 
 **The keyboard shortcut** is asked for when you turn the bar on. On Wayland
 your desktop decides the keys and may ask you; change them with **Change…** or
-in the desktop's settings. On X11 you type them in Settings.
+in the desktop's settings. If you say no, it is not asked for again until you
+do it in Settings. On X11 you type the keys in Settings, and a change counts at
+once, also during a game. Each desktop you use has to be set up once.
 
 **No shortcut service?** Some desktops, Sway among them, do not have one for
 programs. Settings says so. Bind the command it shows to a key yourself. In
@@ -50,3 +52,9 @@ bindsym Mod4+Shift+g exec /home/me/Ferestre.AppImage bar toggle
 The bar cannot stop a game from starting. If it crashes, it is started again up
 to twice while the game goes on. Its messages are in
 `~/.local/state/ferestre/overlay.log`.
+
+The bar stays for about ten seconds after the last game. It runs as a user
+service (`app-io.github.icex.ferestre@….service`), apart from the game, so
+Steam sees the game end when it does. On a system without systemd it belongs
+to the game that started it and closes with that game, as does whatever is
+open in it. If another game has the bar, a new one starts for it.

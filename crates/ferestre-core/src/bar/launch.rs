@@ -131,6 +131,7 @@ impl Folder {
         let session = Session {
             shared: Arc::clone(&shared),
             folder: self,
+            keeper: None,
         };
         let for_views = Arc::clone(&shared);
         spawn("bar-view", move || for_views.accept_views(&views))?;
@@ -146,10 +147,12 @@ impl Drop for Folder {
 }
 
 /// A launch the overlay is told about. Dropping it ends the entry and removes
-/// the folder; it does not wait for anything.
+/// the folder. It waits for nothing but an overlay that is this launch's child
+/// (see [`super::start`]), and for that one only a moment.
 pub struct Session {
     shared: Arc<Shared>,
     folder: Folder,
+    keeper: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Session {
@@ -157,11 +160,21 @@ impl Session {
     pub(super) fn watch(&self) -> Watch {
         Watch(Arc::clone(&self.shared))
     }
+
+    /// A thread to wait for when the session has ended.
+    pub(super) fn wait_for(&mut self, thread: std::thread::JoinHandle<()>) {
+        self.keeper = Some(thread);
+    }
 }
 
 pub(super) struct Watch(Arc<Shared>);
 
 impl Watch {
+    /// The launch's ID.
+    pub(super) fn id(&self) -> &str {
+        &self.0.launch.id
+    }
+
     /// Whether an overlay has the launch now.
     pub(super) fn registered(&self) -> bool {
         self.0.lock().registered
@@ -189,6 +202,9 @@ impl Drop for Session {
         drop(state);
         self.shared.ending.notify_all();
         shut_down(&self.folder.view);
+        if let Some(thread) = self.keeper.take() {
+            let _ = thread.join();
+        }
     }
 }
 

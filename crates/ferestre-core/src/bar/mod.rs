@@ -56,6 +56,9 @@ pub const INPUT_SIZE: usize = 64;
 pub const FRAMES_FILE: &str = "frames";
 pub const FRAMES_SIZE: usize = 4096;
 
+/// The desktop entry's name, by which the desktop knows Ferestre.
+pub const APP_ID: &str = "io.github.icex.ferestre";
+
 const VIEW_SOCKET: &str = "view.sock";
 const OVERLAY_SOCKET: &str = "overlay.sock";
 const OVERLAY_LOCK: &str = "overlay.lock";
