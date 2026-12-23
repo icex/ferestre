@@ -321,9 +321,14 @@ def shots(rig):
         if not compact:
             return rig.shot(name)
         for widget in widgets:
-            rig.tab(widget)
             if widget not in rig.visible():
                 rig.tab(widget)
+                # Read too early, the layout is the one before the click.
+                limit = time.monotonic() + 3
+                while widget not in rig.visible():
+                    if time.monotonic() > limit:
+                        raise RuntimeError(f'{widget} did not come up')
+                    time.sleep(.05)
             rig.session.move(*rig.away)
             rig.shot(f'{name}-{widget.lower()}')
 
@@ -377,6 +382,7 @@ def few(rig, compact):
     def show(widget):
         if widget not in rig.now_open():
             rig.tab(widget)
+            time.sleep(.3)
 
     show('Chat')
     time.sleep(.3)

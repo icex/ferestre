@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{cairo, gdk};
+use gtk::{cairo, gdk, glib};
 
 /// `M x y` and `L x y` lines, `C` a curve, `Z` closes; `O x y r` a circle, `D`
 /// a full one; `R x y w h r` a rounded box; `A x y r from to` an arc, in
@@ -357,5 +357,92 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+mod tip {
+    use super::*;
+    use gtk::{graphene, gsk, subclass::prelude::*};
+
+    const PAD: (f32, f32) = (10.0, 5.0);
+
+    #[derive(Default)]
+    pub struct Tip {
+        layout: std::cell::RefCell<Option<gtk::pango::Layout>>,
+        place: Cell<Option<graphene::Rect>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Tip {
+        const NAME: &'static str = "FerestreTip";
+        type Type = super::Tip;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for Tip {}
+
+    impl WidgetImpl for Tip {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let (Some(place), Some(layout)) = (self.place.get(), &*self.layout.borrow()) else {
+                return;
+            };
+            let edge = gsk::RoundedRect::from_rect(place, 4.0);
+            snapshot.push_rounded_clip(&edge);
+            snapshot.append_color(&gdk::RGBA::new(0.067, 0.067, 0.075, 1.0), &place);
+            snapshot.pop();
+            snapshot.append_border(&edge, &[1.0; 4], &[gdk::RGBA::new(1.0, 1.0, 1.0, 0.2); 4]);
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(place.x() + PAD.0, place.y() + PAD.1));
+            snapshot.append_layout(layout, &gdk::RGBA::new(0.953, 0.953, 0.957, 1.0));
+            snapshot.restore();
+        }
+    }
+
+    impl Tip {
+        /// How large it is with this text.
+        pub fn set_text(&self, text: &str) -> (i32, i32) {
+            let layout = self.obj().create_pango_layout(Some(text));
+            let size = layout.pixel_size();
+            self.layout.replace(Some(layout));
+            (size.0 + 2 * PAD.0 as i32, size.1 + 2 * PAD.1 as i32)
+        }
+
+        pub fn place(&self) -> Option<graphene::Rect> {
+            self.place.get()
+        }
+
+        pub fn set_place(&self, place: Option<graphene::Rect>) {
+            self.place.set(place);
+            self.obj().queue_draw();
+        }
+    }
+}
+
+glib::wrapper! {
+    /// The name of an icon, at a place on the page. It is only painted: a
+    /// label would lay the page out again as the pointer arrives, and the
+    /// click that follows can then be lost.
+    pub struct Tip(ObjectSubclass<tip::Tip>) @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Tip {
+    pub fn new() -> Self {
+        let tip: Self = glib::Object::new();
+        tip.add_css_class("tip");
+        tip.set_can_target(false);
+        tip
+    }
+
+    pub fn set_text(&self, text: &str) -> (i32, i32) {
+        gtk::subclass::prelude::ObjectSubclassIsExt::imp(self).set_text(text)
+    }
+
+    pub fn place(&self) -> Option<gtk::graphene::Rect> {
+        gtk::subclass::prelude::ObjectSubclassIsExt::imp(self).place()
+    }
+
+    pub fn set_place(&self, place: Option<gtk::graphene::Rect>) {
+        gtk::subclass::prelude::ObjectSubclassIsExt::imp(self).set_place(place)
     }
 }

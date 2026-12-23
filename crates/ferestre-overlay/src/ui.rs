@@ -10,7 +10,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 
 use crate::chat::{CallState, ToChat};
-use crate::draw::{self, icon, Icon};
+use crate::draw::{self, icon, Icon, Tip};
 use crate::game::Rect;
 use crate::keyboard::{Keyboard, ENTER, ERASE};
 use crate::layout::{self, Kind, Store};
@@ -164,7 +164,7 @@ pub struct Ui {
     keyboard: Rc<Keyboard>,
     /// Says what the icon under the pointer or with the focus is. A tooltip
     /// would be a window of its own, and could take a click's release.
-    tip: gtk::Label,
+    tip: Tip,
     session: Rc<widgets::Session>,
     audio: Rc<widgets::Audio>,
     pub performance: Rc<widgets::Performance>,
@@ -297,9 +297,7 @@ impl Ui {
         root.put(&hints, 0.0, 0.0);
         root.put(&menu, 0.0, 0.0);
         root.put(&keyboard.root, 0.0, 0.0);
-        let tip = whole("", "tip");
-        tip.set_can_target(false);
-        tip.set_visible(false);
+        let tip = Tip::new();
         root.put(&tip, 0.0, 0.0);
 
         let ui = Rc::new(Ui {
@@ -433,20 +431,21 @@ impl Ui {
             let at = button
                 .compute_bounds(&self.root)
                 .filter(|at| at.width() > 1.0)?;
-            self.tip.set_label(&text);
-            let width = self.tip.measure(gtk::Orientation::Horizontal, -1).0;
+            let (width, height) = self.tip.set_text(&text);
             let area = self.area.get();
             let x = at.x() as i32 + at.width() as i32 / 2 - width / 2;
             let most = (area.x + area.width - width - 4).max(area.x + 4);
             let x = x.clamp(area.x + 4, most);
-            Some((x, (at.y() + at.height()) as i32 + 6))
+            let y = at.y() + at.height() + 6.0;
+            Some(graphene::Rect::new(
+                x as f32,
+                y.floor(),
+                width as f32,
+                height as f32,
+            ))
         });
-        let before = self.tip.is_visible();
-        if let Some((x, y)) = place {
-            self.root.move_(&self.tip, f64::from(x), f64::from(y));
-        }
-        self.tip.set_visible(place.is_some());
-        if before || place.is_some() {
+        if self.tip.place() != place {
+            self.tip.set_place(place);
             self.tell_change();
         }
     }
@@ -528,7 +527,7 @@ impl Ui {
         self.moving.set(None);
         self.in_chat.set(false);
         self.menu.set_visible(false);
-        self.tip.set_visible(false);
+        self.tip.set_place(None);
         self.session.stop_asking();
         self.state.borrow_mut().stop = None;
         // With a pad connected, it most likely is what opened the bar.
@@ -650,7 +649,6 @@ impl Ui {
             self.hints.upcast_ref(),
             self.menu.upcast_ref(),
             self.keyboard.root.upcast_ref(),
-            self.tip.upcast_ref(),
         ];
         for frame in self.frames.values() {
             parts.push(frame.root.upcast_ref());
@@ -659,6 +657,7 @@ impl Ui {
             .into_iter()
             .filter(|part| part.is_mapped() && part.is_ancestor(&self.root))
             .filter_map(|part| part.compute_bounds(&self.window()?))
+            .chain(self.tip.place())
             .collect()
     }
 
@@ -987,7 +986,7 @@ impl Ui {
     // What the player does.
 
     pub fn toggle(&self, kind: Kind) {
-        self.tip.set_visible(false);
+        self.tip.set_place(None);
         if self.visible().contains(&kind) {
             self.hide(kind);
         } else {
