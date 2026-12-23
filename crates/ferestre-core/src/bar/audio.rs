@@ -187,17 +187,13 @@ struct Seen {
     prefix: Option<PathBuf>,
 }
 
+const LOADERS: [&str; 4] = ["wine", "wine64", "wine-preloader", "wine64-preloader"];
+
 fn look(proc_root: &Path, pid: u32) -> Option<Seen> {
     let dir = proc_root.join(pid.to_string());
     let started = start_time(proc_root, pid)?;
     let parent = parent(proc_root, pid)?;
-    // Wine puts the Windows path of the program first.
     let command = std::fs::read(dir.join("cmdline")).ok()?;
-    let first = command.split(|b| *b == 0).next()?;
-    let windows = first
-        .trim_ascii_end()
-        .to_ascii_lowercase()
-        .ends_with(b".exe");
     let environ = std::fs::read(dir.join("environ")).ok()?;
     let variable = |name: &str| {
         environ.split(|b| *b == 0).find_map(|pair| {
@@ -210,6 +206,14 @@ fn look(proc_root: &Path, pid: u32) -> Option<Seen> {
         // What an update of the program's files leaves of the link.
         Some(name.trim_end_matches(" (deleted)").to_string())
     });
+    // Wine's loader is what runs a Windows program. Under an emulator that is
+    // another program, but the command line usually still starts with the
+    // Windows one. It alone says little: whoever starts a program words it.
+    let windows = program.as_deref().is_some_and(|p| LOADERS.contains(&p))
+        || command.split(|b| *b == 0).next().is_some_and(|first| {
+            let first = first.trim_ascii_end().to_ascii_lowercase();
+            first.ends_with(b".exe")
+        });
     let seen = Seen {
         started,
         parent,
@@ -1114,6 +1118,8 @@ mod tests {
         environ: &'a [String],
     }
 
+    const LOADER: &str = "/opt/wine/bin/wine64-preloader";
+
     fn prefix(name: &str) -> String {
         format!("WINEPREFIX=/games/{name}/pfx")
     }
@@ -1132,6 +1138,10 @@ mod tests {
         }
 
         fn add(&self, fake: Fake) {
+            self.add_running(LOADER, fake);
+        }
+
+        fn add_running(&self, program: &str, fake: Fake) {
             let dir = self.0.path().join(fake.pid.to_string());
             std::fs::create_dir(&dir).unwrap();
             // The start is the 22nd field, and the parent the 4th.
@@ -1143,7 +1153,7 @@ mod tests {
             std::fs::write(dir.join("stat"), stat).unwrap();
             std::fs::write(dir.join("cmdline"), format!("{}\0-x\0", fake.command)).unwrap();
             std::fs::write(dir.join("environ"), fake.environ.join("\0")).unwrap();
-            std::os::unix::fs::symlink("/opt/wine/bin/wine64-preloader", dir.join("exe")).unwrap();
+            std::os::unix::fs::symlink(program, dir.join("exe")).unwrap();
         }
 
         /// The variable that names a launch's folder.
@@ -1191,12 +1201,47 @@ mod tests {
         one(200, 1500, &env(OURS), GAME);
         one(201, 1500, &env(THEIRS), GAME);
         one(202, 900, &env(OURS), GAME);
-        one(203, 1500, &env(OURS), "/usr/lib/firefox/firefox");
         assert_eq!(proc.owner(200), Owner::Game);
         assert_eq!(proc.owner(201), Owner::Other, "another launch");
         assert_eq!(proc.owner(202), Owner::Unclear, "older than its launch");
-        assert_eq!(proc.owner(203), Owner::Other, "a browser the game opened");
         assert_eq!(proc.owner(999), Owner::Other, "no such process");
+    }
+
+    #[test]
+    fn a_windows_program_is_known_by_its_loader_or_its_name() {
+        let proc = Proc::new();
+        let environ = [proc.folder(OURS), prefix("a")];
+        let mut pid = 200;
+        let mut owner = |program: &str, command: &str| {
+            pid += 1;
+            let fake = Fake {
+                pid,
+                parent: 1,
+                started: 1500,
+                command,
+                environ: &environ,
+            };
+            proc.add_running(program, fake);
+            let kernels_word = Source {
+                pid,
+                ..Source::default()
+            };
+            proc.game().owner(&kernels_word)
+        };
+        // Whoever starts a program chooses what its command line says.
+        for command in [GAME, "Game", "Z:\\games\\Game", "-windowed", ""] {
+            for name in LOADERS {
+                let loader = format!("/opt/wine/bin/{name}");
+                assert_eq!(owner(&loader, command), Owner::Game, "{name} {command}");
+            }
+        }
+        let updated = "/opt/wine/bin/wine (deleted)";
+        assert_eq!(owner(updated, "Game"), Owner::Game);
+        assert_eq!(owner("/usr/bin/emulator", GAME), Owner::Game);
+        // Opened by the game, with its variables.
+        for browser in ["/usr/lib/firefox/firefox", "/usr/bin/winetricks"] {
+            assert_eq!(owner(browser, browser), Owner::Other, "{browser}");
+        }
     }
 
     #[test]

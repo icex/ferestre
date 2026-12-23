@@ -6,6 +6,7 @@
 #   capabilities   what account-profiles lists; none: a client without the
 #                  command
 #   friends, list  the answer of that command; "hang" never answers
+#   list-wait      seconds that list takes to give the answer it had at first
 #   watch          the first lines of the watch; the ones added later follow
 #   watch-exit     make the watch end by itself, with this status
 #   last           what the watch still says after it was told to stop
@@ -31,7 +32,15 @@ case "$1 $3 $4" in
     echo "{\"schema\":1,\"capabilities\":[$(cat "$dir/capabilities")],\"default_profile\":null,\"profiles\":[]}"
     ;;
 "--profile friends "*) answer friends ;;
-"--profile achievements list") answer list ;;
+"--profile achievements list")
+    if [ -e "$dir/list-wait" ]; then
+        cp "$dir/list" "$dir/list-then"
+        sleep "$(cat "$dir/list-wait")"
+        answer list-then
+    else
+        answer list
+    fi
+    ;;
 "--profile achievements watch")
     if [ -e "$dir/watch-exit" ]; then
         cat "$dir/watch"

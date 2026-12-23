@@ -366,6 +366,85 @@ fn a_wait_xbox_asks_for_is_kept_across_closing_and_other_games() {
 }
 
 #[test]
+fn a_wait_for_achievements_is_kept_for_the_next_game() {
+    let throttled = |s: &AchievementsState| matches!(s.status, Status::Throttled { .. });
+    let client = Client::new();
+    client.set("list", &error("achievements", "throttled", Some(200)));
+    let session = client.start();
+    let shown = Instant::now();
+    session.show_achievements(true);
+    session.achievements("throttled", throttled);
+    session.finish();
+    client.set("list", &list(false));
+
+    let session = client.start();
+    session.show_achievements(true);
+    let state = session.achievements("the wait that is left", throttled);
+    assert_eq!(state.failure, Some(Failure::Throttled));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(client.calls("achievements list"), 1, "asked too soon");
+    assert_eq!(client.calls("achievements watch"), 1, "watched too soon");
+    session.achievements("the list", |s| s.status == Status::Ready);
+    assert!(shown.elapsed() >= Duration::from_secs(2), "too soon");
+    session.achievements("the watch", |s| s.watching);
+    session.finish();
+}
+
+#[test]
+fn a_wait_the_watch_was_given_holds_for_the_list() {
+    for (reason, waits) in [
+        ("throttled", true),
+        ("unavailable", true),
+        ("network", false),
+    ] {
+        let client = Client::new();
+        let retrying = json!({"event": "retrying", "reason": reason, "in": 200});
+        // What follows it shows that it was read.
+        let next = json!({"event": "unlocked", "achievement": achievement("9", true)});
+        client.set("watch", &format!("{retrying}\n{next}\n"));
+        let started = Instant::now();
+        let session = client.start();
+        session.wait("the next line", |update| {
+            matches!(update, Update::Unlocked(_)).then_some(())
+        });
+        session.show_achievements(true);
+        let state = session.achievements("an answer", |s| s.status != Status::Loading);
+        if waits {
+            assert_eq!(state.failure, Some(Failure::parse(reason)));
+            assert_eq!(client.calls("achievements list"), 0, "{reason}");
+            session.achievements("the list", |s| s.status == Status::Ready);
+            let waited = started.elapsed();
+            assert!(waited >= Duration::from_secs(2), "{reason}: {waited:?}");
+        } else {
+            assert_eq!(state.status, Status::Ready, "{reason}");
+        }
+        session.finish();
+    }
+}
+
+#[test]
+fn a_game_that_ends_while_asking_does_not_hold_up_the_next() {
+    let client = Client::new();
+    client.set("friends", "hang");
+    let session = client.start();
+    let shown = Instant::now();
+    session.show_friends(true);
+    wait_for("the command", || client.calls("friends") == 1);
+    session.finish();
+    client.set("friends", &friends(30));
+
+    // The limit for an answer is 10 s here, and 30 of the test's seconds are
+    // 300 ms.
+    let session = client.start();
+    session.show_friends(true);
+    session.friends("the list", |s| s.status == Status::Ready);
+    let waited = shown.elapsed();
+    assert!(waited >= Duration::from_millis(300), "too soon: {waited:?}");
+    assert!(waited < Duration::from_secs(5), "too late: {waited:?}");
+    session.finish();
+}
+
+#[test]
 fn a_failure_keeps_the_last_list_but_a_sign_out_does_not() {
     let client = Client::new();
     let session = client.start();
@@ -445,6 +524,37 @@ fn a_locked_keyring_or_a_missing_client_is_not_an_old_client() {
 }
 
 #[test]
+fn a_client_that_was_being_replaced_is_found_again() {
+    let client = Client::new();
+    let away = client.0.path().join("away");
+    std::fs::rename(client.program(), &away).unwrap();
+    let session = client.start();
+    session.show_friends(true);
+    session.friends("missing", |s| s.failure == Some(Failure::ClientMissing));
+    session.show_friends(false);
+    std::fs::rename(&away, client.program()).unwrap();
+    // Without anyone opening a widget, so that unlocks are reported.
+    wait_for("the watch", || client.calls("achievements watch") == 1);
+    session.show_friends(true);
+    session.friends("the list", |s| s.status == Status::Ready);
+    session.finish();
+
+    // And at once when a widget is opened, however long the wait is.
+    let client = Client::new();
+    let away = client.0.path().join("away");
+    std::fs::rename(client.program(), &away).unwrap();
+    let session = client.start_as(client.config(), Duration::from_millis(500));
+    session.show_friends(true);
+    session.friends("missing", |s| s.failure == Some(Failure::ClientMissing));
+    std::fs::rename(&away, client.program()).unwrap();
+    session.show_friends(false);
+    session.show_friends(true);
+    // 30 of these seconds would be 15 s.
+    session.friends("the list", |s| s.status == Status::Ready);
+    session.finish();
+}
+
+#[test]
 fn without_a_player_or_a_title_nothing_is_asked() {
     let client = Client::new();
     let config = Config {
@@ -493,6 +603,35 @@ fn an_unlock_is_reported_at_once_and_the_list_follows() {
     assert!(state.items[0].unlocked);
     assert_eq!((state.unlocked, state.gamerscore.earned), (1, 10));
     wait_for("a new list", || client.calls("achievements list") == 2);
+    session.finish();
+}
+
+#[test]
+fn a_list_read_before_an_unlock_does_not_undo_it() {
+    let client = Client::new();
+    client.set("list-wait", "0.7");
+    let session = client.start_as(client.config(), Duration::from_millis(100));
+    session.show_achievements(true);
+    session.achievements("the list", |s| s.status == Status::Ready && s.watching);
+    // The first unlock has the list read again.
+    let unlock = |id: &str| {
+        let event = json!({"event": "unlocked", "achievement": achievement(id, true)});
+        client.add_to_watch(&event.to_string());
+    };
+    unlock("2");
+    wait_for("the second read", || client.calls("achievements list") == 2);
+    std::thread::sleep(Duration::from_millis(200));
+    // The answer under way has neither.
+    unlock("1");
+    let both = |s: &AchievementsState| s.items[0].unlocked && s.items[1].unlocked;
+    session.achievements("both", both);
+    let state = session.achievements("the older answer", |_| true);
+    assert!(both(&state), "{state:?}");
+    assert_eq!((state.unlocked, state.gamerscore.earned), (2, 20));
+    // 15 of the test's seconds after the last read, not 120.
+    let answered = Instant::now();
+    wait_for("the third read", || client.calls("achievements list") == 3);
+    assert!(answered.elapsed() < Duration::from_secs(3), "too late");
     session.finish();
 }
 

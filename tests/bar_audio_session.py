@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The bar's volume control on a real PipeWire, inside a container.
 
-  bar_audio_session.py --control BAR_AUDIO --game TONE_EXE
+  bar_audio_session.py --control BAR_AUDIO --game TONE_EXE --starter STARTER_EXE
 
 Run by run-bar-audio-tests.sh. It starts a private PipeWire, WirePlumber and
 pipewire-pulse with a sink that goes nowhere, and lets several programs play at
@@ -198,6 +198,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--control", required=True)
     parser.add_argument("--game", required=True)
+    parser.add_argument("--starter", required=True)
     args = parser.parse_args()
 
     os.makedirs(RUN, 0o700)
@@ -230,7 +231,8 @@ def main():
     shutil.copytree(prefixes[OURS], prefixes[THEIRS], symlinks=True)
     # The streams are named after the program.
     games = {}
-    for name in ("Game.exe", "Other.exe", "Loose.exe", "Later.exe", "Alsa.exe"):
+    for name in ("Game.exe", "Other.exe", "Loose.exe", "Later.exe", "Alsa.exe",
+                 "Started.exe"):
         games[name] = f"{WORK}/{name}"
         shutil.copy(args.game, games[name])
 
@@ -267,6 +269,27 @@ def main():
     time.sleep(1)
     unchanged("and a command changes nothing")
     control.say("unmute")
+
+    # Started by a launcher, whose command line for it need not name a program.
+    path = "Z:" + games["Started.exe"].replace("/", "\\")
+    for what, program, line, volume in (
+            ("its whole path", path, f'"{path}" 0:3600000', 0.5),
+            ("a short name", path, "Started 0:3600000", 0.6),
+            ("a path without .exe", "-", path.removesuffix(".exe") + " 0:3600000", 0.7),
+            ("only arguments", path, "0:1 0:3600000", 0.8)):
+        game = spawn(["wine", args.starter, program, line],
+                     env={"FERESTRE_BAR_DIR": folder(OURS), "WINEPREFIX": prefixes[OURS]},
+                     stdout=quiet("starter"), stderr=quiet("starter"))
+        check(control.is_("Ready"), f"a game started with {what} is found")
+        control.say(f"volume {volume}")
+        check(wait_for(lambda: of("Started.exe") == [(volume, False)]), "and controlled")
+        end(game)
+        # The game is Wine's child, not the launcher's.
+        subprocess.run(["/usr/lib/x86_64-linux-gnu/wine/wineserver", "-k"],
+                       env={**os.environ, "WINEPREFIX": prefixes[OURS]},
+                       stderr=quiet("wine"), timeout=30)
+        check(control.is_("NoMatch"), "and gone when it ends")
+    unchanged("no other stream changed")
 
     # The game. A second stream opens after a while and closes again.
     game = play("Game.exe", OURS, ["0:3600000", "9000:14000"])

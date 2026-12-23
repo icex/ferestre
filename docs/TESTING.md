@@ -320,9 +320,11 @@ game under Wine (`tests/bar_audio/tone.c`) plays beside another game, a call and
 a music player that the first game opened, and a program that claims the game's
 process number. It checks with `pw-dump` that only the game's streams change,
 while they come and go, when the sound server restarts, and after the launch
-ended. It uses the image of `tests/overlay/Dockerfile`, which
-`tests/run-overlay-sessions.sh` makes. Run it with `FETCH=1` once, so that the
-build can download its crates. It takes about a minute. CI does not run it.
+ended. A game that a launcher (`tests/bar_audio/starter.c`) starts with an odd
+command line is found too. The script uses the image of
+`tests/overlay/Dockerfile`, which `tests/run-overlay-sessions.sh` makes. Run it
+with `FETCH=1` once, so that the build can download its crates. It takes about a
+minute. CI does not run it.
 
 ## 6. Real titles, end to end
 

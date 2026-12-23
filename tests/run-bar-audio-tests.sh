@@ -27,11 +27,13 @@ fi
 nice -n 19 docker run --name "ferestre-bar-audio-build-$$" "${limits[@]}" --network $network \
     -e CARGO_TARGET_DIR=/work/target -e CARGO_HOME=/work/cargo "$IMAGE" sh -ec "
         cargo build --locked $offline -j 4 -p ferestre-core --example bar_audio
-        x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/tone.exe tests/bar_audio/tone.c -lwinmm"
+        x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/tone.exe tests/bar_audio/tone.c -lwinmm
+        x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/starter.exe tests/bar_audio/starter.c"
 
 docker run --name "ferestre-bar-audio-$$" "${limits[@]}" --network none "$IMAGE" \
     timeout 300 python3 /src/tests/bar_audio_session.py \
-    --control /work/target/debug/examples/bar_audio --game /work/tone.exe
+    --control /work/target/debug/examples/bar_audio --game /work/tone.exe \
+    --starter /work/starter.exe
 
 # Without libpulse the bar says so.
 said=$(docker run --name "ferestre-bar-audio-none-$$" "${limits[@]}" --network none \

@@ -9,9 +9,11 @@
 //! The lists are read only while their widget is shown, and never sooner than
 //! Xbox allows: a `refresh_after` or `retry_after` is kept even when the
 //! widget is closed and opened again, or another game of the same Player
-//! starts. `achievements watch` is different. It runs from the start of the
-//! game to its end, because its first read is what tells a new unlock from an
-//! old one.
+//! starts, for as long as this process lives. `achievements watch` is
+//! different. It runs from the start of the game to its end, because its first
+//! read is what tells a new unlock from an old one. The list and the start of
+//! a watch keep to a wait the watch was given. A watch that already runs has
+//! a pace of its own, and is not told of a wait the list was given.
 //!
 //! Nothing here writes to a log. What the client says on stderr is dropped,
 //! and a field of its JSON that is not listed below is not kept.
@@ -230,6 +232,24 @@ pub struct AchievementsState {
     pub stale: bool,
     /// New unlocks are being reported.
     pub watching: bool,
+}
+
+impl AchievementsState {
+    /// Put a new unlock into the list. Returns whether the list lacked it.
+    fn unlock(&mut self, new: &Achievement) -> bool {
+        // IDs of two services can be the same.
+        let mut same = self.items.iter_mut().filter(|a| a.id == new.id);
+        let (Some(entry), None) = (same.next(), same.next()) else {
+            return false;
+        };
+        if entry.unlocked {
+            return false;
+        }
+        *entry = new.clone();
+        self.unlocked += 1;
+        self.gamerscore.earned += new.gamerscore;
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,11 +694,26 @@ struct FriendsMemory {
     old_at: Option<Instant>,
 }
 
-type Memories = BTreeMap<(PathBuf, String), FriendsMemory>;
+/// The client's program and the Player.
+type Key = (PathBuf, String);
+type Memories = BTreeMap<Key, FriendsMemory>;
 
 fn memories() -> MutexGuard<'static, Memories> {
     static MEMORIES: Mutex<Memories> = Mutex::new(BTreeMap::new());
     MEMORIES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Until when the achievements service asked to be left alone, and how it said
+/// so. This too is for every launch of the Player.
+#[derive(Clone, Copy)]
+struct ServiceWait {
+    until: Instant,
+    failure: Failure,
+}
+
+fn service_waits() -> MutexGuard<'static, BTreeMap<Key, ServiceWait>> {
+    static WAITS: Mutex<BTreeMap<Key, ServiceWait>> = Mutex::new(BTreeMap::new());
+    WAITS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn now_unix() -> u64 {
@@ -716,6 +751,10 @@ struct Worker {
     friends_pace: Pace,
     achievements: AchievementsState,
     achievements_pace: Pace,
+    /// What the watch reported. A list can be older than that.
+    new_unlocks: Vec<Achievement>,
+    /// One of them came while a list was being read.
+    unlocked_meanwhile: bool,
 
     watch: Option<Watch>,
     watch_number: u32,
@@ -747,6 +786,8 @@ impl Worker {
             friends_pace: Pace::default(),
             achievements: AchievementsState::default(),
             achievements_pace: Pace::default(),
+            new_unlocks: Vec::new(),
+            unlocked_meanwhile: false,
             watch: None,
             watch_number: 0,
             watch_failures: 0,
@@ -827,8 +868,12 @@ impl Worker {
                 read(command, "friends", limit, cancelled)
             });
         }
-        if self.ready(ACHIEVEMENTS_CAPABILITY) && self.achievements_pace.due(now) {
+        if self.ready(ACHIEVEMENTS_CAPABILITY)
+            && self.achievements_pace.due(now)
+            && self.may_ask_achievements(now)
+        {
             self.achievements_pace.asked(now);
+            self.unlocked_meanwhile = false;
             let title = self.config.title_id.clone().unwrap_or_default();
             let list = ["achievements", "list", "--json", "--title-id", &title];
             let command = self.command(&list);
@@ -837,8 +882,10 @@ impl Worker {
             });
         }
         if self.watch_at.is_some_and(|at| now >= at) {
-            self.watch_at = None;
-            self.start_watch();
+            self.watch_at = self.service_wait(now).map(|wait| wait.until);
+            if self.watch_at.is_none() {
+                self.start_watch();
+            }
         }
     }
 
@@ -930,7 +977,9 @@ impl Worker {
             }
             Err(failed) => failed,
         };
-        if failed.failure.passes() {
+        // Any other failure can pass: a client that is missing or broken may
+        // just be being replaced.
+        if failed.failure != Failure::ClientTooOld {
             let wait = self.timing.seconds(backoff(self.probe_failures));
             self.probe_failures = self.probe_failures.saturating_add(1);
             self.probe_at = Some(Instant::now() + wait);
@@ -955,13 +1004,13 @@ impl Worker {
 
     // Friends.
 
-    fn friends_key(&self) -> Option<(PathBuf, String)> {
+    fn key(&self) -> Option<Key> {
         Some((self.config.client.clone(), self.config.player.clone()?))
     }
 
     /// When the widget is shown: what another launch of this Player read.
     fn recall_friends(&mut self) {
-        let Some(key) = self.friends_key() else {
+        let Some(key) = self.key() else {
             return;
         };
         let Some(memory) = memories().get(&key).cloned() else {
@@ -980,7 +1029,7 @@ impl Worker {
     /// Whether this launch may ask now. If another one of this Player has
     /// just done so, its answer is taken instead, as soon as it is there.
     fn may_ask_friends(&mut self, now: Instant) -> bool {
-        let Some(key) = self.friends_key() else {
+        let Some(key) = self.key() else {
             return false;
         };
         let mut all = memories();
@@ -1028,7 +1077,7 @@ impl Worker {
             }
             Err(failed) => self.fail_friends(failed),
         }
-        if let Some(key) = self.friends_key() {
+        if let Some(key) = self.key() {
             memories().insert(
                 key,
                 FriendsMemory {
@@ -1040,6 +1089,22 @@ impl Worker {
             );
         }
         self.say_friends();
+    }
+
+    /// The answer to a running request will not be waited for. Another launch
+    /// may ask, but this request counted too.
+    fn leave_friends(&mut self) {
+        if !self.friends_pace.asking {
+            return;
+        }
+        let Some(key) = self.key() else {
+            return;
+        };
+        if let Some(memory) = memories().get_mut(&key) {
+            let wait = self.timing.seconds(FRIENDS_MIN);
+            memory.asking = false;
+            memory.not_before = self.friends_pace.asked_at.map(|at| at + wait);
+        }
     }
 
     fn fail_friends(&mut self, failed: Failed) {
@@ -1069,6 +1134,37 @@ impl Worker {
 
     // Achievements.
 
+    fn service_wait(&self, now: Instant) -> Option<ServiceWait> {
+        let wait = service_waits().get(&self.key()?).copied();
+        wait.filter(|wait| wait.until > now)
+    }
+
+    fn keep_service_wait(&self, failure: Failure, seconds: u64) {
+        let Some(key) = self.key() else {
+            return;
+        };
+        let until = Instant::now() + self.timing.seconds(seconds);
+        let mut all = service_waits();
+        if all.get(&key).is_none_or(|wait| wait.until < until) {
+            all.insert(key, ServiceWait { until, failure });
+        }
+    }
+
+    /// Not while a wait is running that another launch, or the watch, was
+    /// given. The widget then says so, unless it has a good list.
+    fn may_ask_achievements(&mut self, now: Instant) -> bool {
+        let Some(wait) = self.service_wait(now) else {
+            return true;
+        };
+        self.achievements_pace.not_before = Some(wait.until);
+        if self.achievements.status != Status::Ready {
+            self.achievements.status = wait.failure.status(None);
+            self.achievements.failure = Some(wait.failure);
+        }
+        self.say_achievements();
+        false
+    }
+
     fn got_achievements(&mut self, result: Result<Value, Failed>) {
         let now = Instant::now();
         let read = result.and_then(|value| {
@@ -1094,13 +1190,27 @@ impl Worker {
                     stale: false,
                     watching: self.achievements.watching,
                 };
+                let mut older = false;
+                for new in &self.new_unlocks {
+                    older |= self.achievements.unlock(new);
+                }
+                if older && self.unlocked_meanwhile {
+                    self.read_achievements_soon();
+                }
                 // The account answers. A watch that gave up on it can go on.
                 if self.watch.is_none() && self.watch_at.is_none() {
                     self.watch_failures = 0;
                     self.watch_at = Some(now);
                 }
             }
-            Err(failed) => self.fail_achievements(failed),
+            Err(failed) => {
+                let throttled = failed.failure == Failure::Throttled;
+                let wait = failed.retry_after;
+                if let Some(wait) = wait.or(throttled.then_some(THROTTLE_FALLBACK)) {
+                    self.keep_service_wait(failed.failure, wait);
+                }
+                self.fail_achievements(failed);
+            }
         }
         self.say_achievements();
     }
@@ -1189,7 +1299,16 @@ impl Worker {
                 self.watch_failures = 0;
                 self.set_watching(true);
             }
-            "retrying" => self.set_watching(false),
+            "retrying" => {
+                let reason = Failure::parse(event["reason"].as_str().unwrap_or_default());
+                // The other reasons are not the service's, and the wait is
+                // only the watch's own.
+                if matches!(reason, Failure::Throttled | Failure::Unavailable) {
+                    let wait = event["in"].as_u64().unwrap_or(THROTTLE_FALLBACK);
+                    self.keep_service_wait(reason, wait);
+                }
+                self.set_watching(false);
+            }
             "error" if event["fatal"] != false => {
                 self.set_watching(false);
                 // It ends on purpose now: starting it again would not help.
@@ -1222,25 +1341,23 @@ impl Worker {
         (self.updates)(Update::Unlocked(AchievementUnlocked {
             achievement: achievement.clone(),
         }));
-        // Until the list is read again. IDs of two services can be the same.
-        let state = &mut self.achievements;
-        let mut same = state.items.iter_mut().filter(|a| a.id == achievement.id);
-        if let (Some(entry), None) = (same.next(), same.next()) {
-            if !entry.unlocked {
-                state.unlocked += 1;
-                state.gamerscore.earned += achievement.gamerscore;
-            }
-            *entry = achievement;
+        self.achievements.unlock(&achievement);
+        self.new_unlocks.push(achievement);
+        self.unlocked_meanwhile |= self.achievements_pace.asking;
+        if self.achievements.status == Status::Ready {
+            self.read_achievements_soon();
         }
-        let pace = &mut self.achievements_pace;
-        if state.status == Status::Ready {
-            let soon = self.timing.seconds(ACHIEVEMENTS_MIN);
-            let soon = pace.asked_at.map(|at| at + soon);
-            pace.not_before = pace.not_before.min(soon);
-        }
-        if pace.shown {
+        if self.achievements_pace.shown {
             self.say_achievements();
         }
+    }
+
+    /// The list is known to be behind.
+    fn read_achievements_soon(&mut self) {
+        let pace = &mut self.achievements_pace;
+        let soon = self.timing.seconds(ACHIEVEMENTS_MIN);
+        let soon = pace.asked_at.map(|at| at + soon);
+        pace.not_before = pace.not_before.min(soon);
     }
 
     fn watch_ended(&mut self, mut watch: Watch) {
@@ -1257,6 +1374,7 @@ impl Worker {
     fn stop(&mut self, messages: &mpsc::Receiver<Message>) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.pictures = None;
+        self.leave_friends();
         let Some(watch) = &mut self.watch else {
             return;
         };
