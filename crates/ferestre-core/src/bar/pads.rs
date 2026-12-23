@@ -17,14 +17,18 @@ type Close = unsafe extern "C" fn(Handle);
 type Update = unsafe extern "C" fn();
 type Poll = unsafe extern "C" fn(*mut c_void) -> c_int;
 type ByHandle = unsafe extern "C" fn(Handle) -> c_int;
+type Number = unsafe extern "C" fn(Handle) -> u16;
 type Button = unsafe extern "C" fn(Handle, c_int) -> u8;
 type Axis = unsafe extern "C" fn(Handle, c_int) -> i16;
 type Hint = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
 
 const GAMECONTROLLER: u32 = 0x0000_2000;
+/// The vendor and product of the pad that Steam Input makes.
+const STEAM: (u16, u16) = (0x28de, 0x11ff);
 
-/// SDL's button numbers, as bits of [`Input::buttons`]. By place: `A` is the
-/// lower face button on every pad.
+/// SDL's button numbers, as bits of [`Input::buttons`]. By what is printed on
+/// them, as SDL 2 does unless it is told otherwise: `A` is the lower face
+/// button on most pads, and the right one on Nintendo's.
 pub const A: u16 = 1 << 0;
 pub const B: u16 = 1 << 1;
 pub const X: u16 = 1 << 2;
@@ -62,12 +66,21 @@ pub struct Sample {
     pub id: i32,
     /// SDL's controller type: 3, 4 and 7 are PlayStation 3, 4 and 5.
     pub kind: i32,
+    /// Steam Input's pad. It repeats another one, a little later and maybe with
+    /// other names for the buttons. The other one may be hidden or shown too.
+    pub copy: bool,
     pub input: Input,
+}
+
+struct Pad {
+    id: i32,
+    handle: Handle,
+    copy: bool,
 }
 
 pub struct Pads {
     library: Handle,
-    open_pads: Vec<(i32, Handle)>,
+    open_pads: Vec<Pad>,
     quit: Quit,
     count: Count,
     is_controller: ByIndex,
@@ -81,6 +94,8 @@ pub struct Pads {
     button: Button,
     axis: Axis,
     kind: Option<ByHandle>,
+    vendor: Option<Number>,
+    product: Option<Number>,
 }
 
 impl Pads {
@@ -115,6 +130,8 @@ impl Pads {
                     button: symbol(library, c"SDL_GameControllerGetButton")?,
                     axis: symbol(library, c"SDL_GameControllerGetAxis")?,
                     kind: symbol(library, c"SDL_GameControllerGetType"),
+                    vendor: symbol(library, c"SDL_GameControllerGetVendor"),
+                    product: symbol(library, c"SDL_GameControllerGetProduct"),
                 };
                 // SDL has no window of its own by which to tell whether this
                 // program is in front; whoever reads the pads decides that.
@@ -154,39 +171,42 @@ impl Pads {
             }
             (self.update)();
             let (attached, close) = (self.attached, self.close);
-            self.open_pads.retain(|(_, handle)| {
-                let there = attached(*handle) != 0;
+            self.open_pads.retain(|pad| {
+                let there = attached(pad.handle) != 0;
                 if !there {
-                    close(*handle);
+                    close(pad.handle);
                 }
                 there
             });
             for index in 0..(self.count)().clamp(0, 64) {
                 let id = (self.instance)(index);
                 if id < 0
-                    || self.open_pads.iter().any(|(present, _)| *present == id)
+                    || self.open_pads.iter().any(|pad| pad.id == id)
                     || (self.is_controller)(index) == 0
                 {
                     continue;
                 }
                 let handle = (self.open)(index);
                 if !handle.is_null() {
-                    self.open_pads.push((id, handle));
+                    let made_by = self.vendor.zip(self.product);
+                    let copy = made_by.is_some_and(|(v, p)| (v(handle), p(handle)) == STEAM);
+                    self.open_pads.push(Pad { id, handle, copy });
                 }
             }
             self.open_pads
                 .iter()
-                .map(|(id, handle)| Sample {
-                    id: *id,
-                    kind: self.kind.map_or(0, |kind| kind(*handle)),
+                .map(|pad| Sample {
+                    id: pad.id,
+                    kind: self.kind.map_or(0, |kind| kind(pad.handle)),
+                    copy: pad.copy,
                     input: Input {
                         buttons: (0..15)
-                            .filter(|button| (self.button)(*handle, *button) != 0)
+                            .filter(|button| (self.button)(pad.handle, *button) != 0)
                             .fold(0, |held, button| held | 1 << button),
-                        x: (self.axis)(*handle, 0),
-                        y: (self.axis)(*handle, 1),
-                        left: (self.axis)(*handle, 4),
-                        right: (self.axis)(*handle, 5),
+                        x: (self.axis)(pad.handle, 0),
+                        y: (self.axis)(pad.handle, 1),
+                        left: (self.axis)(pad.handle, 4),
+                        right: (self.axis)(pad.handle, 5),
                     },
                 })
                 .collect()
@@ -201,8 +221,8 @@ impl Drop for Pads {
         }
         // Safety: as in `sample`; nothing uses the library after this.
         unsafe {
-            for (_, handle) in self.open_pads.drain(..) {
-                (self.close)(handle);
+            for pad in self.open_pads.drain(..) {
+                (self.close)(pad.handle);
             }
             (self.quit)(GAMECONTROLLER);
             libc::dlclose(self.library);
@@ -252,6 +272,7 @@ mod tests {
             pads.kind = Some(ps5);
             let ours = |pads: &mut Pads| pads.sample().into_iter().find(|s| s.id == id);
             assert_eq!(ours(&mut pads).unwrap().kind, 7);
+            assert!(!ours(&mut pads).unwrap().copy);
             for button in [0, 5, 12] {
                 assert_eq!(set(joystick, button, 1), 0);
             }

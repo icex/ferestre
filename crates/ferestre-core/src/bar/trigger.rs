@@ -568,6 +568,7 @@ mod tests {
         Sample {
             id,
             kind: 0,
+            copy: false,
             input: Input {
                 buttons,
                 ..Input::default()

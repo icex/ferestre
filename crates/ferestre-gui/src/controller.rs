@@ -1600,11 +1600,13 @@ mod tests {
         let xbox = Sample {
             id: 1,
             kind: 0,
+            copy: false,
             input: Input::default(),
         };
         let mut ps = Sample {
             id: 2,
             kind: 7,
+            copy: false,
             input: Input::default(),
         };
         controllers.sample(&[xbox, ps]);

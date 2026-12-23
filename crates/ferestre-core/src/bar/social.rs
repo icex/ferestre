@@ -15,6 +15,9 @@
 //! a watch keep to a wait the watch was given. A watch that already runs has
 //! a pace of its own, and is not told of a wait the list was given.
 //!
+//! "Try again" ([`SocialCommand::RefreshFriends`]) cuts short only the waits
+//! this module chose by itself after a failure.
+//!
 //! Nothing here writes to a log. What the client says on stderr is dropped,
 //! and a field of its JSON that is not listed below is not kept.
 
@@ -147,7 +150,8 @@ pub enum Status {
     SignInNeeded,
     /// As [`Status::SignInNeeded`], but signing in is not the answer.
     Refused,
-    /// The client has no such command. The widget can be left out.
+    /// The client has no such command, which is said as soon as it is known.
+    /// The widget can be left out.
     TooOld,
     /// Xbox asked to wait, for this long from when the state was sent.
     Throttled {
@@ -297,6 +301,8 @@ pub struct AchievementUnlocked {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Update {
+    /// What the client calls the Player: their gamertag.
+    Player(String),
     Friends(FriendsState),
     Achievements(AchievementsState),
     Unlocked(AchievementUnlocked),
@@ -314,6 +320,10 @@ pub enum SocialCommand {
     /// Whether the widget is on screen. Showing it sends its state at once.
     ShowFriends(bool),
     ShowAchievements(bool),
+    /// The person asked to try again. It sends the state at once. A wait that
+    /// Xbox asked for goes on, and it then says how long that still is.
+    RefreshFriends,
+    RefreshAchievements,
     /// Get a friend's `picture` or an achievement's `icon`, to be drawn `px`
     /// wide, from the disk or from its host.
     Picture {
@@ -411,6 +421,8 @@ const ACHIEVEMENTS_MIN: u64 = 15;
 /// After a failure that only a person can fix, showing the widget again asks
 /// again, but not sooner than this.
 const ASK_AGAIN: u64 = 30;
+/// Trying again by hand is not sooner than this after the last request.
+const REFRESH_MIN: u64 = 5;
 const BACKOFF_FIRST: u64 = 30;
 const BACKOFF_LAST: u64 = 300;
 const WATCH_RESTARTS: u32 = 5;
@@ -480,7 +492,7 @@ impl Drop for Social {
 enum Message {
     Command(SocialCommand),
     Stop,
-    Probed(Result<Vec<String>, Failed>),
+    Probed(Result<About, Failed>),
     Friends(Result<Value, Failed>),
     Achievements(Result<Value, Failed>),
     /// A line of the watch with this number.
@@ -569,11 +581,30 @@ fn end_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// What the client can do.
-fn probe(client: &Path, limit: Duration, cancelled: &AtomicBool) -> Result<Vec<String>, Failed> {
+/// What the client can do, and what it calls the Player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct About {
+    capabilities: Vec<String>,
+    name: Option<String>,
+}
+
+fn probe(
+    client: &Path,
+    player: &str,
+    limit: Duration,
+    cancelled: &AtomicBool,
+) -> Result<About, Failed> {
     #[derive(Deserialize)]
     struct Client {
         capabilities: Vec<String>,
+        #[serde(default)]
+        profiles: Value,
+    }
+    #[derive(Deserialize)]
+    struct Profile {
+        id: String,
+        #[serde(deserialize_with = "text")]
+        label: Option<String>,
     }
     let mut command = Command::new(client);
     command.args(["account-profiles", "--json"]);
@@ -581,9 +612,16 @@ fn probe(client: &Path, limit: Duration, cancelled: &AtomicBool) -> Result<Vec<S
         // One from before profiles calls this a usage error, and one from
         // before capabilities does not list any.
         (_, Some(2)) => Err(Failure::ClientTooOld.into()),
-        (bytes, Some(0)) => serde_json::from_slice::<Client>(&bytes)
-            .map(|client| client.capabilities)
-            .map_err(|_| Failure::ClientTooOld.into()),
+        (bytes, Some(0)) => {
+            let client: Client =
+                serde_json::from_slice(&bytes).map_err(|_| Failure::ClientTooOld)?;
+            let profiles = entries::<Profile>(&client.profiles).unwrap_or_default();
+            let profile = profiles.into_iter().find(|p| p.id == player);
+            Ok(About {
+                capabilities: client.capabilities,
+                name: profile.and_then(|p| p.label),
+            })
+        }
         // It could not read the keyring.
         _ => Err(Failure::SignInFailed.into()),
     }
@@ -624,6 +662,9 @@ struct Pace {
     asking: bool,
     asked_at: Option<Instant>,
     not_before: Option<Instant>,
+    /// Trying again by hand does not change `not_before`: Xbox asked for the
+    /// wait, or the list is a fresh one.
+    firm: bool,
     /// Failed in a way that takes a person: wait for the widget to be shown.
     waiting: bool,
     failures: u32,
@@ -650,6 +691,7 @@ impl Pace {
     fn succeeded(&mut self, now: Instant, every: Duration) {
         self.asking = false;
         self.failures = 0;
+        self.firm = true;
         self.not_before = Some(now + every);
         // Twice the time: one late answer is not old news.
         self.old_at = Some(now + every * 2);
@@ -664,7 +706,22 @@ impl Pace {
             _ => failed.retry_after.unwrap_or(0).max(backoff(self.failures)),
         };
         self.failures = self.failures.saturating_add(1);
+        self.firm = failed.retry_after.is_some() || failed.failure == Failure::Throttled;
         self.not_before = Some(now + timing.seconds(wait));
+    }
+
+    /// The person asked to try again.
+    fn hurry(&mut self, timing: Timing) {
+        self.waiting = false;
+        if !self.firm {
+            self.not_before = hurried(self.not_before, self.asked_at, timing);
+        }
+    }
+
+    /// Whether an answer is on its way, or the request for it is about to be.
+    fn is_soon(&self, timing: Timing) -> bool {
+        let soon = Instant::now() + timing.seconds(REFRESH_MIN);
+        self.asking || self.not_before.is_none_or(|at| at <= soon)
     }
 
     fn show(&mut self, shown: bool) {
@@ -683,6 +740,16 @@ impl Pace {
     }
 }
 
+/// When to ask again after somebody has pressed "Try again".
+fn hurried(
+    not_before: Option<Instant>,
+    asked_at: Option<Instant>,
+    timing: Timing,
+) -> Option<Instant> {
+    let soon = asked_at.map(|at| at + timing.seconds(REFRESH_MIN));
+    not_before.min(soon)
+}
+
 /// What one Player's friends commands said last, for every launch of theirs:
 /// Xbox counts the requests of the account, not of the game.
 #[derive(Clone, Default)]
@@ -690,7 +757,10 @@ struct FriendsMemory {
     state: FriendsState,
     /// One of the launches is asking right now.
     asking: bool,
+    asked_at: Option<Instant>,
     not_before: Option<Instant>,
+    /// As in [`Pace`].
+    firm: bool,
     old_at: Option<Instant>,
 }
 
@@ -744,6 +814,7 @@ struct Worker {
     fetch: Fetch,
 
     capabilities: Option<Vec<String>>,
+    probing: bool,
     probe_at: Option<Instant>,
     probe_failures: u32,
 
@@ -780,6 +851,7 @@ impl Worker {
             pictures: None,
             fetch,
             capabilities: None,
+            probing: false,
             probe_at: Some(Instant::now()),
             probe_failures: 0,
             friends: FriendsState::default(),
@@ -855,9 +927,11 @@ impl Worker {
         let now = Instant::now();
         if self.probe_at.is_some_and(|at| now >= at) {
             self.probe_at = None;
+            self.probing = true;
             let client = self.config.client.clone();
+            let player = self.config.player.clone().unwrap_or_default();
             self.ask(Message::Probed, move |limit, cancelled| {
-                probe(&client, limit, cancelled)
+                probe(&client, &player, limit, cancelled)
             });
         }
         if self.ready(FRIENDS_CAPABILITY) && self.friends_pace.due(now) && self.may_ask_friends(now)
@@ -928,6 +1002,8 @@ impl Worker {
                     self.say_achievements();
                 }
             }
+            Message::Command(SocialCommand::RefreshFriends) => self.refresh_friends(),
+            Message::Command(SocialCommand::RefreshAchievements) => self.refresh_achievements(),
             Message::Command(SocialCommand::Picture { url, px }) => self.picture(url, px),
             Message::Picture(url, path) => (self.updates)(Update::Picture { url, path }),
             Message::Probed(result) => self.probed(result),
@@ -955,20 +1031,33 @@ impl Worker {
         self.probe_at = self.probe_at.map(|at| at.min(soon));
     }
 
-    fn probed(&mut self, result: Result<Vec<String>, Failed>) {
+    /// The person asked again for something this client could not do so far. It
+    /// may have been replaced, or the keyring unlocked.
+    fn probe_again(&mut self) {
+        if !self.probing && self.config.player.is_some() {
+            self.probe_at = Some(Instant::now());
+        }
+    }
+
+    fn probed(&mut self, result: Result<About, Failed>) {
+        self.probing = false;
         let failed = match result {
-            Ok(capabilities) => {
-                let lacks = |name: &str| !capabilities.iter().any(|c| c == name);
+            Ok(about) => {
+                if let Some(name) = about.name {
+                    (self.updates)(Update::Player(name));
+                }
+                let lacks = |name: &str| !about.capabilities.iter().any(|c| c == name);
                 let (friends, achievements) =
                     (lacks(FRIENDS_CAPABILITY), lacks(ACHIEVEMENTS_CAPABILITY));
-                self.capabilities = Some(capabilities);
+                self.capabilities = Some(about.capabilities);
+                self.probe_failures = 0;
                 if friends {
                     self.fail_friends(Failure::ClientTooOld.into());
                 }
                 if self.config.title_id.is_some() {
                     if achievements {
                         self.fail_achievements(Failure::ClientTooOld.into());
-                    } else {
+                    } else if self.watch.is_none() && self.watch_at.is_none() {
                         self.watch_at = Some(Instant::now());
                     }
                 }
@@ -993,11 +1082,13 @@ impl Worker {
         self.say_shown();
     }
 
+    /// To a widget that is shown. A client that is too old is said to one that
+    /// is not as well: it can be left out then.
     fn say_shown(&mut self) {
-        if self.friends_pace.shown {
+        if self.friends_pace.shown || self.friends.status == Status::TooOld {
             self.say_friends();
         }
-        if self.achievements_pace.shown {
+        if self.achievements_pace.shown || self.achievements.status == Status::TooOld {
             self.say_achievements();
         }
     }
@@ -1021,9 +1112,32 @@ impl Worker {
             self.friends = memory.state;
             self.friends_pace.old_at = memory.old_at;
         }
-        if !memory.asking {
-            self.friends_pace.not_before = self.friends_pace.not_before.max(memory.not_before);
+        if !memory.asking && memory.not_before > self.friends_pace.not_before {
+            self.friends_pace.not_before = memory.not_before;
+            self.friends_pace.firm = memory.firm;
         }
+    }
+
+    fn refresh_friends(&mut self) {
+        if !self.ready(FRIENDS_CAPABILITY) {
+            self.probe_again();
+        }
+        self.friends_pace.hurry(self.timing);
+        if let Some(key) = self.key() {
+            // The last request may have been another launch's.
+            if let Some(memory) = memories().get_mut(&key).filter(|memory| !memory.asking) {
+                if !memory.firm {
+                    memory.not_before = hurried(memory.not_before, memory.asked_at, self.timing);
+                }
+                self.friends_pace.not_before = memory.not_before;
+                self.friends_pace.firm = memory.firm;
+            }
+            if self.friends.items.is_empty() && self.friends_pace.is_soon(self.timing) {
+                self.friends.status = Status::Loading;
+                self.friends.failure = None;
+            }
+        }
+        self.say_friends();
     }
 
     /// Whether this launch may ask now. If another one of this Player has
@@ -1036,6 +1150,7 @@ impl Worker {
         let memory = all.entry(key).or_default();
         let Some(at) = memory.not_before.filter(|at| *at > now) else {
             memory.asking = true;
+            memory.asked_at = Some(now);
             // Should the other end without an answer, this passes.
             memory.not_before = Some(now + self.timing.answer);
             return true;
@@ -1049,6 +1164,7 @@ impl Worker {
         self.friends = memory.state;
         self.friends_pace.old_at = memory.old_at;
         self.friends_pace.not_before = Some(at);
+        self.friends_pace.firm = memory.firm;
         self.say_friends();
         false
     }
@@ -1083,7 +1199,9 @@ impl Worker {
                 FriendsMemory {
                     state: self.friends.clone(),
                     asking: false,
+                    asked_at: self.friends_pace.asked_at,
                     not_before: self.friends_pace.not_before,
+                    firm: self.friends_pace.firm,
                     old_at: self.friends_pace.old_at,
                 },
             );
@@ -1104,6 +1222,7 @@ impl Worker {
             let wait = self.timing.seconds(FRIENDS_MIN);
             memory.asking = false;
             memory.not_before = self.friends_pace.asked_at.map(|at| at + wait);
+            memory.firm = false;
         }
     }
 
@@ -1150,6 +1269,25 @@ impl Worker {
         }
     }
 
+    fn refresh_achievements(&mut self) {
+        let has_title = self.config.title_id.is_some();
+        if has_title && !self.ready(ACHIEVEMENTS_CAPABILITY) {
+            self.probe_again();
+        }
+        self.achievements_pace.hurry(self.timing);
+        let waits = self.service_wait(Instant::now()).is_some();
+        if has_title
+            && self.config.player.is_some()
+            && self.achievements.items.is_empty()
+            && !waits
+            && self.achievements_pace.is_soon(self.timing)
+        {
+            self.achievements.status = Status::Loading;
+            self.achievements.failure = None;
+        }
+        self.say_achievements();
+    }
+
     /// Not while a wait is running that another launch, or the watch, was
     /// given. The widget then says so, unless it has a good list.
     fn may_ask_achievements(&mut self, now: Instant) -> bool {
@@ -1157,6 +1295,7 @@ impl Worker {
             return true;
         };
         self.achievements_pace.not_before = Some(wait.until);
+        self.achievements_pace.firm = true;
         if self.achievements.status != Status::Ready {
             self.achievements.status = wait.failure.status(None);
             self.achievements.failure = Some(wait.failure);

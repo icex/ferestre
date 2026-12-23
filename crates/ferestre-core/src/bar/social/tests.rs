@@ -82,7 +82,7 @@ struct Session {
 
 impl Session {
     /// The first thing `pick` finds in the updates to come.
-    fn wait<T>(&self, what: &str, pick: impl Fn(&Update) -> Option<T>) -> T {
+    fn wait<T>(&self, what: &str, mut pick: impl FnMut(&Update) -> Option<T>) -> T {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -113,6 +113,24 @@ impl Session {
             Update::Achievements(state) if done(state) => Some(state.clone()),
             _ => None,
         })
+    }
+
+    /// Both lists, in the order they happen to come in.
+    fn both(
+        &self,
+        what: &str,
+        friends: impl Fn(&FriendsState) -> bool,
+        achievements: impl Fn(&AchievementsState) -> bool,
+    ) {
+        let mut there = [false; 2];
+        self.wait(what, |update| {
+            match update {
+                Update::Friends(state) => there[0] |= friends(state),
+                Update::Achievements(state) => there[1] |= achievements(state),
+                _ => {}
+            }
+            (there == [true; 2]).then_some(())
+        });
     }
 
     fn show_friends(&self, shown: bool) {
@@ -478,6 +496,12 @@ fn an_old_client_is_told_by_what_it_lists() {
             None => std::fs::remove_file(client.0.path().join("capabilities")).unwrap(),
         }
         let session = client.start();
+        // With nobody looking: the widgets can be left out from the start.
+        session.both(
+            "too old",
+            |s| s.status == Status::TooOld,
+            |s| s.status == Status::TooOld,
+        );
         session.show_friends(true);
         let state = session.friends("too old", |s| s.failure.is_some());
         assert_eq!((state.status, state.failure), (Status::TooOld, Some(old)));
@@ -496,6 +520,171 @@ fn an_old_client_is_told_by_what_it_lists() {
     session.show_achievements(true);
     session.achievements("too old", |s| s.status == Status::TooOld);
     session.finish();
+}
+
+#[test]
+fn trying_again_cuts_only_our_own_wait_short() {
+    let client = Client::new();
+    client.set("friends", &error("friends", "network", None));
+    client.set("list", &error("achievements", "network", None));
+    // The wait after a failure is 30 of these seconds, or 6 s. By hand it is 1 s
+    // after the last request.
+    let session = client.start_as(client.config(), Duration::from_millis(200));
+    let asked = Instant::now();
+    session.show_friends(true);
+    session.show_achievements(true);
+    session.both(
+        "offline",
+        |s| s.status == Status::Offline,
+        |s| s.status == Status::Offline,
+    );
+    client.set("friends", &friends(30));
+    client.set("list", &list(false));
+    for _ in 0..3 {
+        session.social.send(SocialCommand::RefreshFriends);
+        session.social.send(SocialCommand::RefreshAchievements);
+    }
+    let state = session.friends("an answer at once", |_| true);
+    assert_eq!((state.status, state.failure), (Status::Loading, None));
+    let in_time = |status| {
+        let waited = asked.elapsed();
+        let early = status == Status::Ready && waited < Duration::from_millis(900);
+        assert!(!early, "too soon: {waited:?}");
+        status == Status::Ready
+    };
+    session.both("the lists", |s| in_time(s.status), |s| in_time(s.status));
+    let waited = asked.elapsed();
+    assert!(waited < Duration::from_secs(4), "too late: {waited:?}");
+    // Neither does it read a fresh list again.
+    session.social.send(SocialCommand::RefreshFriends);
+    session.social.send(SocialCommand::RefreshAchievements);
+    session.both(
+        "the same lists",
+        |s| s.status == Status::Ready,
+        |s| s.status == Status::Ready,
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(client.calls("friends"), 2);
+    assert_eq!(client.calls("achievements list"), 2);
+    session.finish();
+}
+
+#[test]
+fn trying_again_keeps_a_wait_xbox_asked_for() {
+    let client = Client::new();
+    client.set("friends", &error("friends", "throttled", Some(100)));
+    client.set("list", &error("achievements", "unavailable", Some(100)));
+    let session = client.start();
+    let asked = Instant::now();
+    session.show_friends(true);
+    session.show_achievements(true);
+    let throttled = |s: &FriendsState| matches!(s.status, Status::Throttled { .. });
+    session.both("the failures", throttled, |s| s.status == Status::Offline);
+    client.set("friends", &friends(30));
+    client.set("list", &list(false));
+    std::thread::sleep(Duration::from_millis(200));
+    session.social.send(SocialCommand::RefreshFriends);
+    let state = session.friends("the wait that is left", |_| true);
+    let Status::Throttled { retry_after_s } = state.status else {
+        panic!("{state:?}");
+    };
+    assert!((1..=85).contains(&retry_after_s), "{retry_after_s}");
+    session.social.send(SocialCommand::RefreshAchievements);
+    let state = session.achievements("the same state", |_| true);
+    assert_eq!(state.failure, Some(Failure::Unavailable));
+
+    // Another game of the same Player has not asked itself.
+    let second = client.start();
+    second.social.send(SocialCommand::ShowFriends(true));
+    second.social.send(SocialCommand::RefreshFriends);
+    second.friends("the other game's wait", throttled);
+    assert_eq!(client.calls("friends"), 1);
+    assert_eq!(client.calls("achievements list"), 1);
+    session.friends("the list", |s| s.status == Status::Ready);
+    assert!(asked.elapsed() >= Duration::from_millis(950), "too soon");
+    session.finish();
+    second.finish();
+}
+
+#[test]
+fn trying_again_looks_for_a_newer_client() {
+    let client = Client::new();
+    client.set("capabilities", r#""presence-v1""#);
+    // Nothing that is waited for here would come in time by itself.
+    let session = client.start_as(client.config(), Duration::from_secs(1));
+    session.show_friends(true);
+    session.show_achievements(true);
+    session.both(
+        "too old",
+        |s| s.status == Status::TooOld,
+        |s| s.status == Status::TooOld,
+    );
+    client.set("capabilities", BOTH);
+    session.social.send(SocialCommand::RefreshFriends);
+    session.friends("loading", |s| s.status == Status::Loading);
+    session.friends("the list", |s| s.status == Status::Ready);
+    // Unlocks are reported from now on.
+    wait_for("the watch", || client.calls("achievements watch") == 1);
+    session.social.send(SocialCommand::RefreshAchievements);
+    session.achievements("the list", |s| s.status == Status::Ready);
+    session.finish();
+    assert_eq!(client.calls("achievements watch"), 1);
+
+    let client = Client::new();
+    client.set("capabilities", "locked");
+    let session = client.start_as(client.config(), Duration::from_secs(1));
+    session.show_friends(true);
+    session.friends("locked", |s| s.failure == Some(Failure::SignInFailed));
+    client.set("capabilities", BOTH);
+    session.social.send(SocialCommand::RefreshFriends);
+    session.friends("the list once it is unlocked", |s| {
+        s.status == Status::Ready
+    });
+    session.finish();
+}
+
+#[test]
+fn trying_again_without_a_player_or_a_title_changes_nothing() {
+    let client = Client::new();
+    let config = Config {
+        player: None,
+        title_id: None,
+        ..client.config()
+    };
+    let session = client.start_as(config, Duration::from_millis(10));
+    session.social.send(SocialCommand::RefreshFriends);
+    let state = session.friends("no Player", |_| true);
+    assert_eq!(state.failure, Some(Failure::NoPlayer));
+    session.social.send(SocialCommand::RefreshAchievements);
+    let state = session.achievements("no title", |_| true);
+    assert_eq!(state.failure, Some(Failure::NoTitle));
+    session.finish();
+    assert_eq!(client.calls(""), 0);
+}
+
+#[test]
+fn the_player_is_called_what_the_client_calls_them() {
+    let client = Client::new();
+    let other = r#"{"id":"ffffffffffffffffffffffffffffffff","label":"Somebody Else"}"#;
+    let own = format!(r#"{{"id":"{PLAYER}","label":" Synthetic\u202e Player\n"}}"#);
+    client.set("profiles", &format!(r#"{{"id":7}},{other},{own}"#));
+    let session = client.start();
+    let name = session.wait("the name", |update| match update {
+        Update::Player(name) => Some(name.clone()),
+        _ => None,
+    });
+    assert_eq!(name, "Synthetic Player");
+    // The odd entry above cost nothing.
+    wait_for("the watch", || client.calls("achievements watch") == 1);
+    session.finish();
+
+    let client = Client::new();
+    client.set("profiles", other);
+    let session = client.start();
+    wait_for("the watch", || client.calls("achievements watch") == 1);
+    let updates = session.finish();
+    let named = updates.iter().any(|u| matches!(u, Update::Player(_)));
+    assert!(!named, "{updates:?}");
 }
 
 #[test]
