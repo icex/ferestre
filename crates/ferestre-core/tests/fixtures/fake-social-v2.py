@@ -61,7 +61,7 @@ def message(number, text=None, sender=None, minute=0, kind='text', **more):
 
 def world():
     ids = [f'25000000000{number:05}' for number in range(100)]
-    long = [message(100 + n, f'Message {n}', ids[4] if n % 3 else None, n % 60) for n in range(45)]
+    long = [message(100 + n, f'Message {n}', ids[4] if n % 3 else None, n // 4) for n in range(45)]
     anna = {
         'people': [
             friend(1, 'Amber Fox#118', 'Online', 'Example Quest: In the lobby', real_name='Mira L.', in_party=True,
@@ -126,6 +126,8 @@ def is_unread(chat):
 
 
 def folder(chats):
+    # The newest first, like the client.
+    chats = sorted(chats, key=lambda c: c['messages'][-1]['at'] if c['messages'] else '', reverse=True)
     entries = [{'id': c['id'], 'type': c['type'], 'people': c['people'], 'unread': is_unread(c),
                 'muted': c['muted'], **({'last': c['messages'][-1]} if c['messages'] else {})} for c in chats]
     return {'total': len(chats), 'unread': sum(e['unread'] for e in entries), 'truncated': False,

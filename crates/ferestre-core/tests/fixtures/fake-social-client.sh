@@ -14,7 +14,9 @@
 #   hang-on-stop   the watch does not stop
 #
 # The `social` commands are fake-social-v2.py's, which says how to steer them. A
-# test that wants them lists "social-v2" in `capabilities`.
+# test that wants them lists "social-v2" in `capabilities`. With the client's test
+# program in FERESTRE_TEST_XODUS the client answers them itself, see
+# real-social-client.py.
 #
 # friends-PLAYER, list-TITLE and watch-TITLE are for that one alone.
 #
@@ -48,7 +50,11 @@ case "$1 $3 $4" in
     printf '{"schema":1,"capabilities":[%s],"default_profile":null,"profiles":[%s]}\n' \
         "$(cat "$dir/capabilities")" "$profiles"
     ;;
-"--profile social "*) exec "$(dirname "$(readlink -f "$0")")/fake-social-v2.py" "$dir" "$@" ;;
+"--profile social "*)
+    social=fake-social-v2.py
+    [ -z "$FERESTRE_TEST_XODUS" ] || social=real-social-client.py
+    exec "$(dirname "$(readlink -f "$0")")/$social" "$dir" "$@"
+    ;;
 "--profile friends "*) answer "$(of friends "$2")" ;;
 "--profile achievements list")
     if [ -e "$dir/list-wait" ]; then

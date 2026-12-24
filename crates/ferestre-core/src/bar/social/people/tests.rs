@@ -443,6 +443,70 @@ fn a_request_is_accepted_once_and_the_person_is_a_friend() {
 }
 
 #[test]
+fn every_other_change_is_made_and_shown() {
+    let client = Client::new();
+    let session = client.start();
+    let who = id(COMET);
+    session.lists();
+    session.people.send(Command::OpenCard(who.clone()));
+    let change = |label: &str, command: &str, done: &dyn Fn(&Person) -> bool| {
+        // The card of somebody who is no friend has to be read first.
+        let has_it = |view: &View| {
+            let items = view.card_menu(&who).concat();
+            view.busy.is_empty() && items.iter().any(|item| item.label == label)
+        };
+        let view = session.view(label, has_it);
+        session.press(&view.card_menu(&who).concat(), label);
+        let notice = session.notice();
+        assert!(notice.good, "{}", notice.text);
+        session.view(command, |view| view.person(&who).is_some_and(done));
+        assert_eq!(client.count(ANNA, command), 1);
+    };
+    change("Unfavorite", "unfavorite", &|p| p.favorite == Some(false));
+    change("Favorite", "favorite", &|p| p.favorite == Some(true));
+    change("Remove friend", "remove-friend", &|p| {
+        p.friend == Some(false)
+    });
+    change("Block", "block", &|p| p.blocked == Some(true));
+    change("Unblock", "unblock", &|p| p.blocked == Some(false));
+}
+
+#[test]
+fn long_lists_come_whole() {
+    let client = Client::new();
+    let program = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fake-social-v2.py"
+    );
+    let mut init = std::process::Command::new(program);
+    let folder = client.path("client").parent().unwrap().to_path_buf();
+    assert!(init.arg(folder).arg("--init").status().unwrap().success());
+    let world = std::fs::read_to_string(client.path("world.json")).unwrap();
+    let mut world: Value = serde_json::from_str(&world).unwrap();
+    let anna = &mut world[ANNA];
+    let person = anna["people"][0].clone();
+    let several = |request: bool, first: usize, count: usize| {
+        (first..first + count).map(move |n| {
+            let mut one = person.clone();
+            one["xuid"] = json!(format!("25000000001{n:05}"));
+            one["gamertag"] = json!(format!("Harbour Watch {n:05}"));
+            one["plain_gamertag"] = one["gamertag"].clone();
+            one["friend"] = json!(!request);
+            one["request_received"] = json!(request);
+            one
+        })
+    };
+    let friends = several.clone()(false, 0, 1000);
+    anna["people"] = friends.chain(several(true, 2000, 200)).collect();
+    client.set("world.json", &world.to_string());
+    let session = client.start();
+    let view = session.lists();
+    assert_eq!(view.friends.items.len(), 1000);
+    assert_eq!(view.requests.items.len(), 200);
+    assert_eq!(view.requests_received, Some(200));
+}
+
+#[test]
 fn an_answer_from_before_a_change_does_not_undo_it() {
     let client = Client::new();
     client.rules(json!({"friends": {"refresh_after": 1}, "requests": {"refresh_after": 1}}));
