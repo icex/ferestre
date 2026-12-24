@@ -125,6 +125,7 @@ summary="Synthetic account fixture"
     write(home/"cache/ferestre/bar-pictures"/("ab"*32),"picture")
     for player in (OWNER,PLAYER):
         write(home/"cache/ferestre/bar-lists"/player/"friends.json","{}")
+        write(home/"state/ferestre/xbox-page"/player/"Cookies","sign-in")
     env=dict(os.environ,HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),XDG_STATE_HOME=str(home/"state"),XDG_CACHE_HOME=str(home/"cache"),
         XODUS_CLI_DIR=str(home/"client"),XODUS_GAMES_DIR=str(home/"games"),XODUS_PROTON_DIR=str(home/"runtime"),XODUS_RUNTIME_DIR=str(home/"s"),
         FERESTRE_TITLES=str(home/"titles"),GTK_A11Y="atspi",HTTPS_PROXY="http://127.0.0.1:9",HTTP_PROXY="http://127.0.0.1:9",ALL_PROXY="http://127.0.0.1:9")
@@ -241,7 +242,7 @@ def main():
         s.click_named(dialog,"Sign out Player Fixture")
         s.wait_for(app,lambda root:s.find_all(root,name="Sign out Player Fixture?"),"account-specific sign-out confirmation",time.monotonic()+20)
         s.check(json.loads((home/"profiles.json").read_text())["profiles"][1]["signed_in"],"opening confirmation keeps credentials")
-        s.check(any("Discord and Xbox sign-ins of its chat" in t for t in s.texts(app)),"it says that the chat's sign-ins go too",app)
+        s.check(any("Discord in the in-game bar and to Xbox's page" in t for t in s.texts(app)),"it says that the chat's sign-ins go too",app)
         s.click_named(app,"Cancel")
         s.wait_for(app,lambda root:not s.find_all(root,name="Sign out Player Fixture?"),"cancelled sign-out",time.monotonic()+20)
         s.check(json.loads((home/"profiles.json").read_text())["profiles"][1]["signed_in"],"Cancel preserves the selected account")
@@ -256,6 +257,8 @@ def main():
         s.check(not list((home/"cache/ferestre/bar-pictures").iterdir()),"and the pictures of the Player's friends")
         lists=lambda:[p.name for p in (home/"cache/ferestre/bar-lists").iterdir()]
         s.check(lists()==[OWNER],"and the Player's friends and achievements, but nobody else's")
+        pages=lambda:[p.name for p in (home/"state/ferestre/xbox-page").iterdir() if p.is_dir()]
+        s.check(pages()==[OWNER],"and the Player's sign-in to Xbox's page, but nobody else's")
         s.wait_for(frame,lambda root:any("Store: Owner Fixture" in t for t in s.texts(root)),"Store identity after Player sign-out",time.monotonic()+20)
         s.check(any("Purchased" in t for t in s.texts(frame)),"Player sign-out preserves Store library access labels",frame)
         s.wait_for(frame,lambda root:any("Player Fixture (signed out)" in t for t in s.texts(root)),"signed-out Player label",time.monotonic()+20)
@@ -273,6 +276,7 @@ def main():
         chat=[json.loads(line) for line in (home/"chat.log").read_text().splitlines()]
         s.check(chat[2:]==[{"args":["--forget-player",OWNER],"signed_in":[OWNER]}],"signing out in the account menu forgets that account's chat too")
         s.check(lists()==[],"and its lists")
+        s.check(pages()==[],"and its sign-in to Xbox's page")
         s.wait_for(frame,lambda root:any("Store: signed out" in t for t in s.texts(root)),"signed-out Store label",time.monotonic()+20)
         s.click_named(frame,"Close")
         s.check(gui.wait(timeout=10)==0,"account test window closes")

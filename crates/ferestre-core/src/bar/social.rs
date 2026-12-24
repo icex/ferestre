@@ -20,9 +20,14 @@
 //! "Try again" ([`SocialCommand::RefreshFriends`]) cuts short only the waits
 //! this module chose by itself after a failure.
 //!
+//! A client with [`people::CAPABILITY`] can do more with friends. [`people`]
+//! has that, for the bar and the main window. The list here is then read only
+//! while it is shown.
+//!
 //! Nothing here writes to a log. What the client says on stderr is dropped,
 //! and a field of its JSON that is not listed below is not kept.
 
+pub mod people;
 mod pictures;
 mod saved;
 
@@ -34,7 +39,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +50,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const FRIENDS_CAPABILITY: &str = "friends-v1";
 pub const ACHIEVEMENTS_CAPABILITY: &str = "achievements-v1";
 
-/// Why there is no fresh answer. The first eleven are the client's codes.
+/// Why there is no fresh answer. Down to `NotAccepting` they are the client's
+/// codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Failure {
@@ -64,6 +70,14 @@ pub enum Failure {
     Unavailable,
     Refused,
     BadResponse,
+    // These seven only `social` commands give.
+    InvalidInput,
+    NotFound,
+    FriendsFull,
+    PeopleFull,
+    NeedsParent,
+    OtherListFull,
+    NotAccepting,
     /// The client is older than this feature.
     ClientTooOld,
     /// The client could not be started.
@@ -103,6 +117,13 @@ impl Failure {
             | Failure::Forbidden
             | Failure::Refused
             | Failure::BadResponse
+            | Failure::InvalidInput
+            | Failure::NotFound
+            | Failure::FriendsFull
+            | Failure::PeopleFull
+            | Failure::NeedsParent
+            | Failure::OtherListFull
+            | Failure::NotAccepting
             | Failure::ClientMissing
             | Failure::NoTitle => Status::Refused,
             Failure::SignInFailed
@@ -137,6 +158,13 @@ impl Failure {
             Failure::Unavailable => "Xbox is unavailable",
             Failure::Refused => "Xbox did not accept the request",
             Failure::BadResponse => "Xbox sent an answer that could not be read",
+            Failure::InvalidInput => "The Xodus client did not understand the request",
+            Failure::NotFound => "Xbox does not know this person",
+            Failure::FriendsFull => "Your friends list is full",
+            Failure::PeopleFull => "Your list of people is full",
+            Failure::NeedsParent => "A parent has to agree to this first",
+            Failure::OtherListFull => "Their friends list is full",
+            Failure::NotAccepting => "This person's settings don't allow friend requests",
             Failure::ClientTooOld => "Update the Xodus client to see this",
             Failure::ClientMissing => "The Xodus client could not be started",
             Failure::NoPlayer => "This game was started without an Xbox Player",
@@ -348,16 +376,19 @@ pub enum SocialCommand {
 const MAX_TEXT: usize = 500;
 
 fn clean(text: &str) -> Option<String> {
-    let text: String = text
-        .chars()
+    let text = clean_line(text, MAX_TEXT);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn clean_line(text: &str, most: usize) -> String {
+    text.chars()
         // Control characters, and those that turn the text around them.
         .filter(|c| {
             !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
-        .take(MAX_TEXT)
-        .collect();
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
+        .take(most)
+        .collect()
 }
 
 fn text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
@@ -541,18 +572,29 @@ impl From<Failure> for Failed {
 
 // Running the client.
 
-/// What the client wrote and its exit code, or why there is nothing.
+/// What the client wrote and its exit code, or why there is nothing. `input`
+/// is a line for its stdin.
 fn output(
     mut command: Command,
+    input: Option<String>,
     limit: Duration,
     cancelled: &AtomicBool,
 ) -> Result<(Vec<u8>, Option<i32>), Failure> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| Failure::ClientMissing)?;
+    if let (Some(line), Some(mut stdin)) = (input, child.stdin.take()) {
+        // Short enough for the pipe. A client that does not read it says so.
+        let _ = writeln!(stdin, "{line}");
+    }
     let (done, read) = mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
@@ -631,7 +673,7 @@ fn probe(
     }
     let mut command = Command::new(client);
     command.args(["account-profiles", "--json"]);
-    match output(command, limit, cancelled)? {
+    match output(command, None, limit, cancelled)? {
         // One from before profiles calls this a usage error, and one from
         // before capabilities does not list any.
         (_, Some(2)) => Err(Failure::ClientTooOld.into()),
@@ -657,7 +699,7 @@ fn read(
     limit: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Value, Failed> {
-    let (bytes, _) = output(command, limit, cancelled)?;
+    let (bytes, _) = output(command, None, limit, cancelled)?;
     answer(&bytes, which)
 }
 
@@ -1123,6 +1165,8 @@ impl Worker {
                     (self.updates)(Update::Player(name));
                 }
                 let lacks = |name: &str| !about.capabilities.iter().any(|c| c == name);
+                // Then `people` reads the friends before anybody looks.
+                self.friends_pace.ahead &= lacks(people::CAPABILITY);
                 let (friends, achievements) =
                     (lacks(FRIENDS_CAPABILITY), lacks(ACHIEVEMENTS_CAPABILITY));
                 self.capabilities = Some(about.capabilities);

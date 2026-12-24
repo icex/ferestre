@@ -79,7 +79,7 @@ bar's own settings. The line at the bottom names the keys for what you are doing
   what you just unlocked.
 - **Friends**: who is online and what they play. They are the friends of the
   Player that the game was started with.
-- **Chat**: Discord or Xbox chat, see [below](#chat-and-calls).
+- **Chat**: Discord, see [below](#chat-and-calls).
 
 The two lists and their pictures are fetched when an Xbox game starts, and the
 lists are read again while you look at them. For the notices your unlocks are
@@ -99,12 +99,11 @@ While the screen is locked nothing of the bar is shown, and it does not open.
 
 ## Chat and calls
 
-**Chat** opens the web pages of Discord and Xbox. It is new: it was tested
-against stand-ins for the two sites, and not yet with real accounts. Whether
-Xbox's page offers party chat here is not known.
+**Chat** opens the web page of Discord. It is new: it was tested against a
+stand-in for the site, and not yet with a real account.
 
-- **Sign in** on the page. Discord and Xbox each have a sign-in of their own
-  there, apart from your browser and from the account Ferestre plays with.
+- **Sign in** on the page. It has a sign-in of its own, apart from your browser
+  and from the account Ferestre plays with.
 - **Each Player has their own.** In a game of another Player the chat is that
   Player's. Games without a Player, such as those you added yourself, share one:
   whoever plays them sees the same signed-in chat.
@@ -134,12 +133,57 @@ there the chat has messages only and says so.
 - When the game ends, a call goes on in a small window with the same two
   buttons. Hang up ends it, and so does signing out, turning the bar off or a
   crash of the chat.
-- One site is heard at a time.
 - Some older games, those in exclusive fullscreen with Direct3D 9, minimize
   themselves as soon as another window has the keyboard. The chat cannot open
   over them. A call that you are in goes on, and the bar has its two buttons.
 
-How it works, and what each site may do, is in [CHAT.md](CHAT.md).
+How it works, and what the site may do, is in [CHAT.md](CHAT.md).
+
+## Xbox's page
+
+Ferestre can read your Xbox chats but not write in them, and it cannot take part
+in a party. What needs that, such as **Message on Xbox.com**, opens Xbox's own
+page, `play.xbox.com`, in a window of your browser.
+
+- **It has a sign-in of its own**, once for each Player, apart from Ferestre's and
+  from your browser's. Sign in there as the Player you play with. Ferestre says so
+  before it opens the page for the first time. It gives the page nothing but the
+  address and never reads what the page stores.
+- It needs Chrome, Chromium, Brave, Edge, Vivaldi or Thorium from your system's
+  packages: the desktop's default browser if it is one of them, else another one
+  that is installed. Those from **Flatpak and Snap are left out**, as their
+  sandboxes do not reach the folder that keeps each Player's sign-in apart.
+- That folder is `~/.local/state/ferestre/xbox-page/`, one for each Player, which
+  only you can read. The browser keeps the sign-in there without the desktop's
+  keyring, so that it never asks for the keyring's password over a game.
+- **Signing out** of an account in Ferestre closes that Player's window of the page
+  and deletes the folder.
+
+## For developers: friends and chats
+
+`bar/social/people.rs` in `ferestre-core` has everything about friends, requests,
+chats, cards, parties and invites, for the bar and for the main window. It draws
+nothing. Its documentation (`cargo doc -p ferestre-core`) is the reference; in
+short:
+
+- `People::start(Config, updates)` starts a worker for one Player. `updates` is
+  called on the worker's thread; pass the `Update` on to the thread that draws and
+  give it to `People::take` there, which drops what is about an earlier Player.
+- `News::View` is everything to draw, as a whole, and `View` has the texts and the
+  order: `sections(search)`, `Person::{name, suffix, line, badge}`, `chat_name`,
+  `party_name`, `Conversation::preview`, `nothing(part)`. `News::Notice` is a
+  sentence to show for a moment.
+- `View::{menu, card_menu, request_buttons, message_button, invite_button,
+  page_button}` give `Item`s. Draw their `label`s in their order. If an item has a
+  `question`, ask it first. Then `People::press(&item)`.
+- `Command::Show` names what is on the screen. Only that is read again.
+- `People::set_player` for another Player, `People::signed_out` when one signs out.
+- With `Support::TooOld` the client has no `social-v2`: the bar goes on with
+  `bar::social::Social`, as before.
+
+IDs of people, chats and messages never appear in a `Debug` text. Use a `PersonId`
+as the key of a row, never as a text. To try it without an account see
+[TESTING.md](TESTING.md#the-bars-volume-friends-and-achievements).
 
 ## Where it works
 

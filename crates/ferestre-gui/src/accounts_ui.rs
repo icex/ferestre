@@ -374,8 +374,8 @@ fn confirm_logout(ui: &Ui, parent: &adw::Window, id: String, label: &str) {
     let dialog = adw::AlertDialog::new(
         Some(&format!("Sign out {label}?")),
         Some(
-            "This removes this account's sign-in from this computer, and the Discord and \
-             Xbox sign-ins of its chat in the in-game bar. Downloaded games and local \
+            "This removes this account's sign-in from this computer, and its sign-ins to \
+             Discord in the in-game bar and to Xbox's page. Downloaded games and local \
              saves stay on disk. Sign in again before using this account to launch games.",
         ),
     );
