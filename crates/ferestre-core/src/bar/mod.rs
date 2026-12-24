@@ -30,6 +30,7 @@
 //! name or path is ever sent.
 
 pub mod audio;
+pub mod chat;
 pub mod desktop;
 pub mod launch;
 pub mod layer_shell;

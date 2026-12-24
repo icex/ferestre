@@ -179,6 +179,18 @@ class Overlay(Home):
         self.assertGreater(time.monotonic() - ended, 8)
         self.assertEqual(overlay.process.wait(10), 0)
 
+    def test_the_window_can_have_the_chat_ended(self):
+        overlay = self.overlay()
+        for end in ({"why": "turned-off"}, {"why": "signed-out", "player": "ab" * 16},
+                    {"why": "signed-out", "player": None}):
+            with self.subTest(end), socket.socket(socket.AF_UNIX) as stream:
+                stream.settimeout(10)
+                stream.connect(str(self.run_dir / "ferestre/bar/trigger.sock"))
+                stream.sendall(json.dumps(dict(end, version=1, ask="end-chat")).encode() + b"\n")
+                self.assertEqual(json.loads(stream.makefile().readline())["version"], 1)
+                self.assertEqual(overlay.next("end-chat")["end"], end)
+        self.assertEqual(overlay.toggles(), [])
+
     def test_there_is_one_overlay(self):
         self.overlay()
         second = Stand(self.env)

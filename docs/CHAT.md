@@ -16,10 +16,13 @@ Nothing here has been tried with a real account or against the real sites.
 
 `ferestre-chat --forget-player ID` deletes everything the chat stored for a
 Player: exit code 0 if it is gone or was never there, 3 if a chat of that Player is
-open, 1 for an error. Whoever removes a Player has to call it.
+open, 1 for an error. Ferestre's window calls it when an account signs out, before
+the client does, and first has the bar end that Player's chat (`bar/chat.rs` in
+`ferestre-core`). A sign-out with the client alone, in a terminal, does not.
 `ferestre-chat --forget-player none` does the same for games that run without a
 Player. Those share one folder, so whoever plays such a game on this account
-gets the same signed-in chat, until this is called.
+gets the same signed-in chat, until this is called. The window does that only
+where the client knows no profiles.
 
 The crate is a Cargo workspace of its own. GTK 3's and GTK 4's bindings cannot
 be in the same one, as both link GLib:

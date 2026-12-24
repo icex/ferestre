@@ -4447,7 +4447,8 @@ fn confirm_sign_out(ui: &Ui) {
     let dialog = adw::AlertDialog::new(
         Some("Sign out?"),
         Some(
-            "This signs the Store account out of this computer. Downloaded games and \
+            "This signs the Store account out of this computer, and removes the Discord \
+             and Xbox sign-ins of its chat in the in-game bar. Downloaded games and \
              local saves stay on disk. Sign in again or choose another signed-in \
              Store account before launching games.",
         ),
@@ -4508,6 +4509,7 @@ fn sign_out(ui: &Ui) {
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
+        bar_ui::forget_player(&ui, &client, leaving.clone()).await;
         presence_ui::stop_for(&ui, leaving.as_deref()).await;
         let mut logout = scope_store(account::logout_command(&client), roles.as_ref());
         let failed = move |e: std::io::Error| format!("{}: {e}", client.display());

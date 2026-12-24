@@ -1236,6 +1236,10 @@ pub enum ChatPhase {
     /// It said why, or did not start.
     Unavailable(String),
     Crashed,
+    /// Its Player signed out, and what it kept is deleted.
+    SignedOut,
+    /// The bar was turned off, but this game keeps it.
+    TurnedOff,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1331,6 +1335,19 @@ impl ChatRoom {
                 "warning",
                 "The chat stopped",
                 "The game and the rest of the bar are not affected. A call has ended.",
+                again("Start it again"),
+            )),
+            // Without a way to start it: that would keep something again.
+            ChatPhase::SignedOut => self.hole.append(&message(
+                "account",
+                "This Player signed out",
+                "The chat has ended, and its sign-ins are removed from this computer.",
+                None,
+            )),
+            ChatPhase::TurnedOff => self.hole.append(&message(
+                "chat",
+                "The in-game bar was turned off",
+                "This game keeps it until it ends, but the chat has ended, and a call in it.",
                 again("Start it again"),
             )),
         }

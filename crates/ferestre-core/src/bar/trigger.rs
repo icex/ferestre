@@ -10,7 +10,8 @@
 //! button.lock     held by the process that acts on the button
 //! button.bar      held by the overlay while it wants the button
 //! trigger.sock    where the overlay takes `ferestre bar toggle`, and is told
-//!                 that the shortcut in Settings has changed
+//!                 that the shortcut in Settings has changed or that the chat
+//!                 has to end
 //! ```
 //!
 //! The Library holds the button whenever the overlay does not want it, and the
@@ -283,7 +284,7 @@ impl Lock {
     }
 }
 
-/// The overlay's end of `ferestre bar toggle` and of a changed shortcut.
+/// The overlay's end of `ferestre bar toggle` and of what the window tells it.
 pub struct Commands {
     listener: UnixListener,
     socket: PathBuf,
@@ -297,12 +298,24 @@ struct Request {
 }
 
 /// What the overlay may be asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "kebab-case")]
 enum Ask {
     Toggle(Toggle),
     /// Take the shortcut from Settings again.
     Shortcut,
+    EndChat(ChatEnd),
+}
+
+/// Why the chat has to end, and a call in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "kebab-case")]
+pub enum ChatEnd {
+    /// The player turned the bar off, which a game that runs keeps.
+    TurnedOff,
+    /// This Player signs out. Without one it is the chat that games without a
+    /// Player share.
+    SignedOut { player: Option<String> },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -315,12 +328,14 @@ struct Answer {
 
 impl Commands {
     /// Listen in this login's `XDG_RUNTIME_DIR`, and call, from a thread of
-    /// this module's, `act` for each toggle and `shortcut` when the setting
-    /// has changed. Only for the process that is the login's overlay: it takes
-    /// the place of whatever listened before.
+    /// this module's, `act` for each toggle, `end_chat` when the chat has to
+    /// end, and `shortcut` when the setting has changed. Only for the process
+    /// that is the login's overlay: it takes the place of whatever listened
+    /// before.
     pub fn listen(
         runtime_dir: &Path,
         act: impl Fn(Toggle) + Send + 'static,
+        end_chat: impl Fn(ChatEnd) + Send + 'static,
         shortcut: impl Fn() -> Option<ShortcutState> + Send + 'static,
     ) -> std::io::Result<Commands> {
         let socket = private_root(runtime_dir)?.join(TRIGGER_SOCKET);
@@ -336,7 +351,7 @@ impl Commands {
                 // Ends when `drop` shuts the socket down.
                 while let Ok((stream, _)) = accepting.accept() {
                     if is_own(&stream) {
-                        serve(&stream, &act, &shortcut);
+                        serve(&stream, &act, &end_chat, &shortcut);
                     }
                 }
             })?;
@@ -347,6 +362,7 @@ impl Commands {
 fn serve(
     stream: &UnixStream,
     act: &impl Fn(Toggle),
+    end_chat: &impl Fn(ChatEnd),
     shortcut: &impl Fn() -> Option<ShortcutState>,
 ) {
     if stream.set_write_timeout(Some(ANSWER_WITHIN)).is_err() {
@@ -358,6 +374,10 @@ fn serve(
         let shortcut = match request.ask {
             Ask::Toggle(toggle) => {
                 act(toggle);
+                None
+            }
+            Ask::EndChat(why) => {
+                end_chat(why);
                 None
             }
             Ask::Shortcut => shortcut(),
@@ -386,6 +406,13 @@ pub fn request_toggle(runtime_dir: &Path) -> std::io::Result<()> {
 /// An error of kind `NotFound` when there is no overlay.
 pub fn request_shortcut(runtime_dir: &Path) -> std::io::Result<Option<ShortcutState>> {
     request(runtime_dir, Ask::Shortcut).map(|answer| answer.shortcut)
+}
+
+/// Have the running overlay end its chat. It answers before the chat's program
+/// is gone. An error of kind `NotFound` when there is no overlay, and so no
+/// chat.
+pub fn request_end_chat(runtime_dir: &Path, why: ChatEnd) -> std::io::Result<()> {
+    request(runtime_dir, Ask::EndChat(why)).map(drop)
 }
 
 fn request(runtime_dir: &Path, ask: Ask) -> std::io::Result<Answer> {
@@ -771,16 +798,29 @@ mod tests {
             problem: None,
         };
         let answer = state.clone();
+        let (ending, ended) = std::sync::mpsc::channel();
         let commands = Commands::listen(
             run.path(),
             move |toggle| {
                 let _ = sender.send(toggle);
             },
+            move |why| {
+                let _ = ending.send(why);
+            },
             move || Some(answer.clone()),
         )
         .unwrap();
         assert_eq!(request_shortcut(run.path()).unwrap(), Some(state));
-        assert!(received.try_recv().is_err(), "that is not a toggle");
+        let signed_out = |player| ChatEnd::SignedOut { player };
+        for why in [
+            ChatEnd::TurnedOff,
+            signed_out(None),
+            signed_out(Some("ab12".into())),
+        ] {
+            request_end_chat(run.path(), why.clone()).unwrap();
+            assert_eq!(ended.try_recv(), Ok(why));
+        }
+        assert!(received.try_recv().is_err(), "none of that is a toggle");
         request_toggle(run.path()).unwrap();
         let toggle = Toggle {
             source: Source::Command,

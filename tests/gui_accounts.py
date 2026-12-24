@@ -67,6 +67,18 @@ with socket.socket(socket.AF_UNIX) as server:
 '''
 
 
+# In place of the in-game bar's chat, which is open the first time.
+CHAT = r'''#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['HOME']);log=root/'chat.log';first=not log.exists()
+profiles=json.loads((root/'profiles.json').read_text())['profiles']
+with log.open('a') as out:
+ out.write(json.dumps({'args':sys.argv[1:],'signed_in':[p['id'] for p in profiles if p['signed_in']]})+'\n')
+if first:sys.exit(3)
+'''
+
+
 def write(path, text, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -108,6 +120,9 @@ summary="Synthetic account fixture"
     (home/"bin").mkdir()
     shutil.copy2(binary,home/"bin/ferestre-gui")
     (home/"bin/ferestre").symlink_to(binary.with_name("ferestre"))
+    write(home/"bin/ferestre-chat",CHAT,True)
+    # A picture of a friend, from the in-game bar.
+    write(home/"cache/ferestre/bar-pictures"/("ab"*32),"picture")
     env=dict(os.environ,HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),XDG_STATE_HOME=str(home/"state"),XDG_CACHE_HOME=str(home/"cache"),
         XODUS_CLI_DIR=str(home/"client"),XODUS_GAMES_DIR=str(home/"games"),XODUS_PROTON_DIR=str(home/"runtime"),XODUS_RUNTIME_DIR=str(home/"s"),
         FERESTRE_TITLES=str(home/"titles"),GTK_A11Y="atspi",HTTPS_PROXY="http://127.0.0.1:9",HTTP_PROXY="http://127.0.0.1:9",ALL_PROXY="http://127.0.0.1:9")
@@ -222,6 +237,7 @@ def main():
         s.click_named(dialog,"Sign out Player Fixture")
         s.wait_for(app,lambda root:s.find_all(root,name="Sign out Player Fixture?"),"account-specific sign-out confirmation",time.monotonic()+20)
         s.check(json.loads((home/"profiles.json").read_text())["profiles"][1]["signed_in"],"opening confirmation keeps credentials")
+        s.check(any("Discord and Xbox sign-ins of its chat" in t for t in s.texts(app)),"it says that the chat's sign-ins go too",app)
         s.click_named(app,"Cancel")
         s.wait_for(app,lambda root:not s.find_all(root,name="Sign out Player Fixture?"),"cancelled sign-out",time.monotonic()+20)
         s.check(json.loads((home/"profiles.json").read_text())["profiles"][1]["signed_in"],"Cancel preserves the selected account")
@@ -231,6 +247,9 @@ def main():
         s.click_named(app,"Sign out")
         s.wait_for(frame,lambda root:not json.loads((home/"profiles.json").read_text())["profiles"][1]["signed_in"],"Player-only logout",time.monotonic()+20)
         s.check(json.loads((home/"profiles.json").read_text())["profiles"][0]["signed_in"],"Player sign-out preserves Store credentials")
+        chat=[json.loads(line) for line in (home/"chat.log").read_text().splitlines()]
+        s.check(chat==[{"args":["--forget-player",PLAYER],"signed_in":[OWNER,PLAYER]}]*2,"the Player's chat was forgotten first, once it had closed")
+        s.check(not list((home/"cache/ferestre/bar-pictures").iterdir()),"and the pictures of the Player's friends")
         s.wait_for(frame,lambda root:any("Store: Owner Fixture" in t for t in s.texts(root)),"Store identity after Player sign-out",time.monotonic()+20)
         s.check(any("Purchased" in t for t in s.texts(frame)),"Player sign-out preserves Store library access labels",frame)
         s.wait_for(frame,lambda root:any("Player Fixture (signed out)" in t for t in s.texts(root)),"signed-out Player label",time.monotonic()+20)
@@ -239,6 +258,15 @@ def main():
         s.click(play)
         s.wait_for(frame,lambda root:any("Player account is signed out" in t for t in s.texts(root)),"signed-out Player refusal",time.monotonic()+20)
         s.check(not (home/"launched.json").exists(),"signed-out Player cannot launch using Store identity")
+        s.click(s.wait_for(frame,lambda root:next(iter(s.find_all(root,role="button",name_contains="Owner Fixture")),None),"account button",time.monotonic()+20))
+        s.wait_for(app,lambda root:s.find_all(root,name="Sign out"),"account menu",time.monotonic()+20)
+        s.click_named(app,"Sign out")
+        s.wait_for(app,lambda root:s.find_all(root,name="Sign out?"),"Store sign-out confirmation",time.monotonic()+20)
+        s.click_named(app,"Sign out")
+        s.wait_for(frame,lambda root:not json.loads((home/"profiles.json").read_text())["profiles"][0]["signed_in"],"Store sign-out",time.monotonic()+20)
+        chat=[json.loads(line) for line in (home/"chat.log").read_text().splitlines()]
+        s.check(chat[2:]==[{"args":["--forget-player",OWNER],"signed_in":[OWNER]}],"signing out in the account menu forgets that account's chat too")
+        s.wait_for(frame,lambda root:any("Store: signed out" in t for t in s.texts(root)),"signed-out Store label",time.monotonic()+20)
         s.click_named(frame,"Close")
         s.check(gui.wait(timeout=10)==0,"account test window closes")
         profiles=json.loads((home/"profiles.json").read_text())

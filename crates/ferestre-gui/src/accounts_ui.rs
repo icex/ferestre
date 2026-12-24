@@ -374,9 +374,9 @@ fn confirm_logout(ui: &Ui, parent: &adw::Window, id: String, label: &str) {
     let dialog = adw::AlertDialog::new(
         Some(&format!("Sign out {label}?")),
         Some(
-            "This removes this account's sign-in from this computer. Downloaded games \
-             and local saves stay on disk. Sign in again before using this account \
-             to launch games.",
+            "This removes this account's sign-in from this computer, and the Discord and \
+             Xbox sign-ins of its chat in the in-game bar. Downloaded games and local \
+             saves stay on disk. Sign in again before using this account to launch games.",
         ),
     );
     dialog.set_heading_use_markup(false);
@@ -408,6 +408,7 @@ fn logout(ui: &Ui, id: String) {
     let worker_id = id.clone();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
+        bar_ui::forget_player(&ui, &client, Some(id.clone())).await;
         // A Player's runners need its token to tell Xbox goodbye.
         presence_ui::stop_for(&ui, Some(&id)).await;
         let result = gio::spawn_blocking(move || {

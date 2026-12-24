@@ -60,7 +60,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use backend::{Backend, Offer};
 use ferestre_core::bar::start::Idle;
-use ferestre_core::bar::trigger::Source;
+use ferestre_core::bar::trigger::{ChatEnd, Source};
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_util::StreamExt;
 use gtk::{gdk, glib};
@@ -119,6 +119,8 @@ pub enum Control {
     Toggle {
         source: Source,
     },
+    /// The window wants the chat to end.
+    EndChat(ChatEnd),
     State(Box<state::Update>),
     /// From a worker of the login's bar.
     News(service::News),
@@ -278,6 +280,7 @@ fn run() -> Result<()> {
                     emit(json!({"event": "toggle", "source": source}));
                     bar.toggle();
                 }
+                Control::EndChat(why) => bar.end_chat_for(&why),
                 Control::State(update) => bar.update(*update),
                 Control::News(news) => {
                     if let Some(update) = workers.as_ref().and_then(|all| all.hear(news)) {

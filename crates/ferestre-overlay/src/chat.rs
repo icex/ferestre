@@ -7,17 +7,15 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use ferestre_core::bar::chat::program;
 use futures_channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use serde::{Deserialize, Serialize};
 
 const VERSION: u32 = 1;
-/// Names another program, for a test or a package.
-const PROGRAM_VAR: &str = "FERESTRE_CHAT";
 const MAX_LINE: u64 = 64 * 1024;
 /// How long it may take to end a call and close by itself.
 const QUIT_WITHIN: Duration = Duration::from_secs(3);
@@ -122,17 +120,6 @@ pub enum FromChat {
 pub struct Chat {
     child: Child,
     lines: Option<mpsc::Sender<ToChat>>,
-}
-
-fn program() -> PathBuf {
-    if let Some(path) = std::env::var_os(PROGRAM_VAR) {
-        return path.into();
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("ferestre-chat")))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| "ferestre-chat".into())
 }
 
 impl Chat {

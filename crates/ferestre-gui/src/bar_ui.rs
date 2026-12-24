@@ -1,11 +1,12 @@
 //! Settings, "In-game bar": the switch, what opens the bar, and why it cannot
-//! be used on this desktop when it cannot.
+//! be used on this desktop when it cannot. Also what becomes of the bar's chat
+//! when an account signs out.
 
 use super::*;
 use ferestre_core::bar::desktop::Desktop;
-use ferestre_core::bar::layer_shell;
-use ferestre_core::bar::trigger::{Button, Shortcut, ShortcutState};
+use ferestre_core::bar::trigger::{Button, ChatEnd, Shortcut, ShortcutState};
 use ferestre_core::bar::PAD_CAPABILITY;
+use ferestre_core::bar::{chat, layer_shell, social};
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
 
@@ -288,6 +289,9 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
             for row in &depend {
                 row.set_sensitive(on);
             }
+            if !on {
+                end_chat(&ui, &paths);
+            }
             // Asked now, with the player here, and not when a game starts.
             let known =
                 ferestre_trigger::state(paths.state_dir()).is_some_and(|s| s.keys.is_some());
@@ -297,6 +301,50 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         }
     ));
     group
+}
+
+/// The bar was turned off. A game that runs keeps it, but no call goes on in
+/// it.
+fn end_chat(ui: &Ui, paths: &Paths) {
+    let Some(runtime) = runtime_dir(paths) else {
+        return;
+    };
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let ended = gio::spawn_blocking(move || chat::end(&runtime, ChatEnd::TurnedOff)).await;
+        if let Ok(Err(error)) = ended {
+            ui.toasts.add_toast(toast(format!(
+                "The in-game bar did not end its chat: {error}"
+            )));
+        }
+    });
+}
+
+fn runtime_dir(paths: &Paths) -> Option<PathBuf> {
+    let dir = PathBuf::from(paths.var("XDG_RUNTIME_DIR")?);
+    dir.is_absolute().then_some(dir)
+}
+
+/// Before an account signs out: ends its chat in the bar, with a call in it,
+/// and deletes what that kept for it and the pictures of its friends. `None`
+/// is an account the window cannot name yet, but the client may.
+pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) {
+    let Some(paths) = ui.model.borrow().paths.clone() else {
+        return;
+    };
+    let client = client.to_path_buf();
+    let forgotten = gio::spawn_blocking(move || {
+        let player = player.or_else(|| accounts::fetch(&client).ok()?.default_profile);
+        social::forget_pictures(&social::picture_dir(paths.cache_dir()));
+        let runtime = runtime_dir(&paths);
+        chat::forget(runtime.as_deref(), &chat::program(), player.as_deref())
+    })
+    .await;
+    if let Ok(Err(why)) = forgotten {
+        ui.toasts.add_toast(toast(format!(
+            "The chat sign-ins of this account were not deleted: {why}"
+        )));
+    }
 }
 
 /// On X11 the keys are typed here.

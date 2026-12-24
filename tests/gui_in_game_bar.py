@@ -3,9 +3,10 @@
 
 Off by default; turning it on agrees on a shortcut, with the X server or with a
 stand-in for the desktop's shortcut service, and shows the keys it got; the
-controller button is kept; the command to bind is this Ferestre's; and where
-the bar cannot work, the switch says why and cannot be turned on. No game, no
-overlay and no real desktop service is involved.
+controller button is kept; the command to bind is this Ferestre's; where the
+bar cannot work, the switch says why and cannot be turned on; and turning it off
+ends a call in a bar that runs. No game, no overlay and no real desktop service
+is involved.
 
     tests/gui_in_game_bar.py [--binary target/debug/ferestre-gui]
 """
@@ -14,9 +15,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import gui_smoke as s
@@ -27,6 +30,26 @@ REASON = "This package of Ferestre comes without the in-game bar."
 
 def deadline():
     return time.monotonic() + s.TIMEOUT
+
+
+def running_bar(folder):
+    """Stands in for a bar that runs. Returns what the window tells it."""
+    for path in (folder.parent, folder):
+        path.mkdir(mode=0o700, exist_ok=True)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(folder / "trigger.sock"))
+    listener.listen()
+    told = []
+
+    def serve():
+        while True:
+            stream, _ = listener.accept()
+            with stream:
+                told.append(json.loads(stream.makefile().readline()))
+                stream.sendall(b'{"version": 1}\n')
+
+    threading.Thread(target=serve, daemon=True).start()
+    return told
 
 
 class Window:
@@ -177,9 +200,12 @@ def main():
         settings.write_text("[in-game-bar]\nenabled = true\n")
         window = Window(home, program, **wayland)
         s.check(window.switch()[1], "one turned on earlier shows as on", window.frame)
+        told = running_bar(home / "run/ferestre/bar")
         window.point_at_switch()
         until(lambda: "enabled = false" in saved() or "enabled" not in saved(),
               "and the same click turns it off")
+        until(lambda: told == [{"version": 1, "ask": "end-chat", "why": "turned-off"}],
+              "and ends a call in the bar that runs")
         log = (home / "gui.log").read_text()
         s.check("panicked" not in log, "no window panicked")
         s.check("Gtk-CRITICAL" not in log and "GLib-GObject-CRITICAL" not in log,

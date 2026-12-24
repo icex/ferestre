@@ -130,11 +130,15 @@ impl Workers {
     /// that waits for the controller's button reads the pads for the bar too.
     pub fn listen(&self, feed: &Arc<Feed>) {
         let (send, writer) = (self.send.clone(), feed.writer());
+        let ending = self.send.clone();
         let triggers = ferestre_trigger::start(
             &self.dirs,
             move |toggle| {
                 let source = toggle.source;
                 let _ = send.unbounded_send(Control::Toggle { source });
+            },
+            move |why| {
+                let _ = ending.unbounded_send(Control::EndChat(why));
             },
             move |pads| writer.add(pads),
         );

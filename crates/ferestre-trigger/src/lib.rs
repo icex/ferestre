@@ -2,8 +2,9 @@
 //!
 //! The overlay calls [`start`] on its GLib main loop and gets one [`Toggle`]
 //! for each press of the controller button, of the keyboard shortcut, and for
-//! each `ferestre bar toggle`. The window uses [`set_up`] to agree on the
-//! shortcut with the desktop while the player is there to answer.
+//! each `ferestre bar toggle`, and is told when the window wants its chat to
+//! end. The window uses [`set_up`] to agree on the shortcut with the desktop
+//! while the player is there to answer.
 //!
 //! The shortcut comes from the desktop's GlobalShortcuts portal, or on an X11
 //! session from a passive key grab. Where there is neither, the player binds
@@ -14,8 +15,8 @@ mod portal;
 
 use ferestre_core::bar::pads::{Pads, Sample};
 use ferestre_core::bar::trigger::{
-    request_shortcut, Button, Commands, Owner, Presses, Shortcut, ShortcutState, Source, Toggle,
-    XboxButton,
+    request_shortcut, Button, ChatEnd, Commands, Owner, Presses, Shortcut, ShortcutState, Source,
+    Toggle, XboxButton,
 };
 use ferestre_core::settings;
 use futures_channel::mpsc;
@@ -110,12 +111,13 @@ struct Shared {
 /// Start listening. Only for the process that is the login's one overlay, and
 /// on the thread that runs GLib's main loop, where `act` is called.
 ///
-/// `pads` gets every sample of every controller, from a thread of its own.
+/// `end_chat` is called from another thread. `pads` gets every sample of every controller, from a thread of its own.
 /// SDL is meant to be used from one thread, so the overlay should move through
 /// the bar with these rather than read the pads again.
 pub fn start(
     dirs: &Dirs,
     act: impl Fn(Toggle) + 'static,
+    end_chat: impl Fn(ChatEnd) + Send + 'static,
     pads: impl Fn(&[Sample]) + Send + 'static,
 ) -> Triggers {
     let shared = Arc::new(Shared::default());
@@ -140,6 +142,7 @@ pub fn start(
         move |toggle| {
             let _ = to.unbounded_send(toggle);
         },
+        end_chat,
         move || changed.refresh(),
     )
     .map_err(|e| eprintln!("ferestre bar toggle will not work: {e}"))

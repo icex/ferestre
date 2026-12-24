@@ -1967,9 +1967,86 @@ def two_players(rig):
     rig.stop()
 
 
+def signed_out(rig):
+    """The window has a chat ended when its Player signs out, and when the bar is
+    turned off."""
+    tree = Tree()
+    (rig.chat / 'heard').write_text('')
+    env = login(rig, 'signed-out')
+    mine, other = 'aa' * 16, 'bb' * 16
+    game = FakeLaunch(rig, 61, player=mine)
+    until('the launch', lambda: game.said, 5)
+    rig.game = rig.scene('signed-out', game.dir)
+
+    def ask(why, **more):
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.settimeout(5)
+            stream.connect(str(rig.runtime / 'ferestre/bar/trigger.sock'))
+            stream.sendall((json.dumps(dict(more, version=1, ask='end-chat', why=why)) + '\n').encode())
+            assert json.loads(stream.makefile().readline())['version'] == 1
+        rest(.4)
+
+    commands = lambda: [line['cmd'] for line in told(rig)]
+    running = lambda: subprocess.run(['pgrep', '-f', 'fake_chat.py'], stdout=subprocess.DEVNULL).returncode == 0
+    toggle(rig, env)
+    opened(rig, 'command')
+    rig.tab('Chat')
+    until('the chat', lambda: 'show' in commands(), 5)
+    rig.say(event='call', site='discord', state='active', muted=False)
+    ask('signed-out', player=other)
+    ask('signed-out', player=None)
+    rig.check('another Player who signs out leaves the call alone', 'quit' not in commands() and running()
+              and 'Hang up' in tree.names(), (commands(), tree.names()))
+    ask('signed-out', player=mine)
+    found = tree.names()
+    rig.check('the chat and its call end when its Player signs out', commands()[-1] == 'quit' and soon(lambda: not running())
+              and 'Hang up' not in found, (commands(), found))
+    # The sound's widget has a "Try again" of its own here.
+    rig.check('the bar says so and stays open, without a way to start it', 'This Player signed out' in found
+              and len(tree.sensitive('Try again')) == 1 and 'Start it again' not in found
+              and not rig.overlay.is_closed(), found)
+    rig.shot('chat-signed-out')
+    (rig.chat / 'heard').write_text('')
+    toggle(rig, env)
+    rig.overlay.wait('closed')
+    toggle(rig, env)
+    opened(rig, 'command')
+    rig.check('it does not start again by itself', not told(rig) and 'This Player signed out' in tree.names(), told(rig))
+    game.end()
+
+    # Another game, and the switch in Settings.
+    end_game(rig)
+    game = FakeLaunch(rig, 62, player=other)
+    until('the launch', lambda: game.said, 5)
+    rig.game = rig.scene('turned-off', game.dir)
+    toggle(rig, env)
+    opened(rig, 'command')
+    until('the next chat', lambda: 'show' in commands(), 5)
+    rig.say(event='call', site='discord', state='active', muted=False)
+    toggle(rig, env)
+    rig.overlay.wait('closed')
+    ask('turned-off')
+    rig.check('turning the bar off ends a call, also in the closed bar', commands()[-1] == 'quit'
+              and soon(lambda: not running()), commands())
+    (rig.chat / 'heard').write_text('')
+    toggle(rig, env)
+    opened(rig, 'command')
+    rig.check('the running game keeps the bar, which says so', not told(rig)
+              and 'The in-game bar was turned off' in tree.names(), (told(rig), tree.names()))
+    for _ in range(12):
+        if tree.focus() == 'Start it again':
+            break
+        rig.pad.press('rb')
+    rig.pad.press('a')
+    rig.check('and there it can be started again', soon(lambda: 'show' in commands()), commands())
+    game.end()
+    rig.stop()
+
+
+# The last ones end the picture that stands for the game.
 CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, lists,
           chat, again, leaving, players, in_use, locking, unlocking, lockers, service, workers, sound, launched,
-          minimizing, desktops, two_players)
+          minimizing, desktops, two_players, signed_out)
 
 
 def run(rig):

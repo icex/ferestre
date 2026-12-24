@@ -44,6 +44,7 @@ fn main() {
     let triggers = ferestre_trigger::start(
         &dirs,
         |toggle| say(json!({"event": "toggle", "source": toggle.source})),
+        |end| say(json!({"event": "end-chat", "end": end})),
         {
             let before = std::sync::Mutex::new(usize::MAX);
             move |pads| {

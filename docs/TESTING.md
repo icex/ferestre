@@ -115,9 +115,9 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 |---|---|
 | `gui_smoke.py` | the main window end to end, including the recipe editor and its launch settings |
 | `gui_local_games.py` | a local game's row, menu, anti-cheat caution, Add to Steam and forget-only removal |
-| `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts |
+| `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts, and that signing out first has the in-game bar's chat forget the account (a stand-in for `ferestre-chat`) |
 | `gui_presence.py` | "Show me online" while a game runs |
-| `gui_in_game_bar.py` | Settings, "In-game bar": off by default, the shortcut on X11 and from a stand-in portal that refuses and then grants it, and the reason where the bar cannot work |
+| `gui_in_game_bar.py` | Settings, "In-game bar": off by default, the shortcut on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off ends a call in a bar that runs (a stand-in for the bar) |
 | `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
 | `gui_notifications.py` | notifications stack: three fired together are all on screen at once in a 1280x900 window, newest at the bottom; Dismiss notification, a failed launch replacing its own "Starting", and F6 then Escape from the keyboard |
@@ -243,6 +243,8 @@ Some checks run the login's own bar, as `ferestre run` starts it:
 - `service`, `minimizing`, `desktops`, `two_players`: made-up launches, one or
   two at once, and a game that minimizes itself without the focus. On KWin and
   GNOME that takes a restart of the bar.
+- `signed_out`: what Ferestre's window tells the bar when an account signs out
+  and when the bar is turned off, both during a call.
 - `workers`: two games of two Players. A stand-in for the Xodus client
   (`crates/ferestre-core/tests/fixtures/fake-social-client.sh`) gives the
   friends, the achievements and the unlocks, and the pictures are on the disk

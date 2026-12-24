@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use ferestre_core::bar::overlay::Overlay;
-use ferestre_core::bar::trigger::Shortcut;
+use ferestre_core::bar::trigger::{ChatEnd, Shortcut};
 use ferestre_core::bar::{Launch, PAD_CAPABILITY};
 use ferestre_core::frames::Reader;
 use futures_util::StreamExt;
@@ -1111,6 +1111,35 @@ impl Bar {
     fn start_chat_afresh(self: &Rc<Self>) {
         self.end_chat();
         self.start_chat_if_shown();
+    }
+
+    /// The window wants it ended, with a call in it. It does not start again by
+    /// itself in the same game.
+    pub fn end_chat_for(self: &Rc<Self>, why: &ChatEnd) {
+        let is_meant = |of: &Option<String>| match why {
+            ChatEnd::TurnedOff => true,
+            ChatEnd::SignedOut { player } => of == player,
+        };
+        let ends = {
+            let side = self.chat.borrow();
+            side.chat.is_some() && is_meant(&side.player)
+        };
+        if ends {
+            self.end_chat();
+        }
+        let plays = {
+            let context = self.context.borrow();
+            context.as_ref().is_some_and(|c| is_meant(&c.launch.player))
+        };
+        if plays && self.chat.borrow().chat.is_none() {
+            self.set_chat_phase(match why {
+                ChatEnd::TurnedOff => ChatPhase::TurnedOff,
+                ChatEnd::SignedOut { .. } => ChatPhase::SignedOut,
+            });
+        }
+        // It may have been in the way of this game's own.
+        self.start_chat_if_shown();
+        self.follow_page();
     }
 
     /// The chat is for one Player. With a game of another one it starts afresh,
