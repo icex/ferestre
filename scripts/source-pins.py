@@ -39,9 +39,11 @@ def load_packages(path=ROOT / 'sources.lock.json'):
     if not isinstance(packages, dict) or set(packages) != PACKAGES:
         raise ValueError('source lock must name exactly the packages ' + ', '.join(sorted(PACKAGES)))
     for name, pin in packages.items():
-        check_pin(name, pin, ('version', 'package_version', 'hosts'))
+        check_pin(name, pin, ('version', 'package_version', 'license_sha256', 'hosts'))
         if not re.fullmatch(r'\d+(\.\d+){2,3}', str(pin['version'])):
             raise ValueError(name + ': version must be a release number')
+        if not re.fullmatch('[0-9a-f]{64}', str(pin['license_sha256'])):
+            raise ValueError(name + ': license_sha256 must be a complete SHA-256')
         # Ferestre's own number for what it hosts: another build of the same
         # upstream version gets one more part.
         if not re.fullmatch(re.escape(pin['version']) + r'(\.\d+)?', str(pin['package_version'])):

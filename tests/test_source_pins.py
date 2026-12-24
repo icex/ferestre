@@ -58,6 +58,8 @@ class SourcePinsTests(unittest.TestCase):
             'no hosts':lambda d:package(d).pop('hosts'),
             'a host missing':lambda d:package(d)['hosts'].pop('reshade'),
             'a host too many':lambda d:package(d)['hosts'].update(other=dict(reshade(d))),
+            'no checksum of its own licence':lambda d:package(d).pop('license_sha256'),
+            'half a checksum of its own licence':lambda d:package(d).update(license_sha256='ab12'),
             'half a checksum':lambda d:reshade(d).update(sha256='ab12'),
             'no checksum of the licence':lambda d:reshade(d).pop('license_sha256'),
             'a branch':lambda d:reshade(d).update(commit='main'),

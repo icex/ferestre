@@ -194,5 +194,6 @@ jobs:
           | ReShade | BSD-3-Clause |
           | Vulkan-Loader v1.4.357 | Apache-2.0; the changes are in \`vulkan/PATCHES.diff\` |
 
-          Each licence text is inside the tarball beside the component.
+          Each licence text is inside the tarball: DLSSNR-AMD's is
+          \`DLSSNR-AMD-LICENSE.txt\`, the others are beside their component.
           "

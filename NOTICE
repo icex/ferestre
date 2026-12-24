@@ -85,7 +85,8 @@ DLSSNR-AMD package (released as dlssnr-<version>, not in this tree)
   patches in scripts/dlssnr-patches:
     0001-follow-the-vkDestroyDevice-OptiScaler-gives-out.patch
     0002-leave-8-bit-vulkan-back-buffers-alone.patch
-  The package bundles, each with its licence text beside it:
+  DLSSNR-AMD's licence is in the package as DLSSNR-AMD-LICENSE.txt. The package
+  bundles, each with its licence text beside it:
     OptiScaler      GPL-3.0, shipped unmodified from its nightly-20261224
                     release; source:
                     https://github.com/optiscaler/OptiScaler

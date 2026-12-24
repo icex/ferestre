@@ -301,6 +301,7 @@
       "commit": "9503f6b180df45305b38fbd21cd9f705164f2ab1",
       "version": "0.0.9",
       "package_version": "0.0.9.1",
+      "license_sha256": "729c77c3b5ca38587835df4c18803dcfa1dff7ab5c207e22d88aa333a5703592",
       "hosts": {
         "optiscaler": {
           "version": "nightly-20261224",

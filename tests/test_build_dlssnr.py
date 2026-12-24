@@ -24,6 +24,8 @@ PATCHES = ROOT / 'scripts/dlssnr-patches'
 # Pins of no real release, so that a version the script takes from anywhere
 # but the lock shows.
 OPTISCALER_LICENCE, RESHADE_LICENCE = b'OptiScaler licence', b'ReShade licence'
+# DLSSNR-AMD's own, which its build does not pack.
+LICENCE, LICENCE_NAME = b'MIT License\n\nCopyright (c) someone\n', 'DLSSNR-AMD-LICENSE.txt'
 PACKAGE_VERSION = '0.0.9.77'
 HOSTS = {
     'optiscaler': {
@@ -132,8 +134,10 @@ class BuildDlssnrTests(unittest.TestCase):
             files = {'install.sh': b'#!/bin/sh\n', 'dlssnr-amd/a.txt': b'a', 'reshade/b.dll': b'b'}
             make_tarball(tmp / 'one.tar.gz', files, 1000)
             make_tarball(tmp / 'two.tar.gz', dict(reversed(list(files.items()))), 2000)
+            (tmp / 'LICENSE').write_bytes(LICENCE)
             for name in ('one', 'two'):
-                result = call('repack', str(tmp / f'{name}.tar.gz'), str(tmp / f'{name}.out.tar.gz'), '1794517079')
+                result = call('repack', str(tmp / f'{name}.tar.gz'), str(tmp / f'{name}.out.tar.gz'), '1794517079',
+                              str(tmp / 'LICENSE'))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 time.sleep(1.1)  # a gzip timestamp would differ
             one = (tmp / 'one.out.tar.gz').read_bytes()
@@ -141,6 +145,7 @@ class BuildDlssnrTests(unittest.TestCase):
                              hashlib.sha256((tmp / 'two.out.tar.gz').read_bytes()).digest())
             with tarfile.open(tmp / 'one.out.tar.gz') as tar:
                 members = tar.getmembers()
+                self.assertEqual(tar.extractfile('./' + LICENCE_NAME).read(), LICENCE)
             names = [m.name for m in members]
             self.assertEqual(names, sorted(names))
             self.assertIn('./install.sh', names)
@@ -156,13 +161,14 @@ class BuildDlssnrTests(unittest.TestCase):
             self.assertIn('not empty', result.stderr)
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['stale'])
 
-    def run_with_fake_engine(self, tmp, files, commit=None, tmpdir=None):
+    def run_with_fake_engine(self, tmp, files, commit=None, tmpdir=None, licence=LICENCE):
         """main(), with the made-up pins, against an engine whose `run` only
         reads the script and whose `cp` hands back prepared upstream tarballs."""
         tmp = Path(tmp)
         lock = json.loads((ROOT / 'sources.lock.json').read_text())
         pin = lock['packages']['dlssnr-amd']
-        pin.update(package_version=PACKAGE_VERSION, hosts=HOSTS)
+        pin.update(package_version=PACKAGE_VERSION, hosts=HOSTS,
+                   license_sha256=hashlib.sha256(LICENCE).hexdigest())
         root = tmp / 'root'
         (root / 'scripts').mkdir(parents=True)
         for name in ('build-dlssnr.sh', 'source-pins.py'):
@@ -174,6 +180,8 @@ class BuildDlssnrTests(unittest.TestCase):
         for arch in ('x86_64', 'i686'):
             make_tarball(result / f'DLSSNR-AMD-Vulkan-Linux-{pin["version"]}-{arch}.tar.gz', package(arch, files), 5)
         (result / 'commit').write_text((commit or pin['commit']) + '\n')
+        if licence is not None:
+            (result / 'LICENSE').write_bytes(licence)
         (result / 'mtime').write_text('1794517079\n')
         engine = tmp / 'engine'
         engine.write_text('#!/bin/bash\n'
@@ -201,7 +209,13 @@ class BuildDlssnrTests(unittest.TestCase):
             self.assertEqual(sorted(listed), sorted(names))
             subprocess.run(['sha256sum', '--strict', '-c', 'SHA256SUMS'], cwd=out, check=True,
                            capture_output=True)
+            # Each package has DLSSNR-AMD's licence beside the files upstream packed.
+            for arch in ('x86_64', 'i686'):
+                with tarfile.open(out / f'ferestre-dlssnr-{PACKAGE_VERSION}-{arch}.tar.gz') as built:
+                    packed = {m.name.removeprefix('./'): built.extractfile(m).read() for m in built if m.isfile()}
+                self.assertEqual(packed, {**package(arch), LICENCE_NAME: LICENCE})
             sources = (out / 'SOURCES.txt').read_text()
+            self.assertIn(LICENCE_NAME, sources)
             self.assertIn(f'package {PACKAGE_VERSION}', sources)
             self.assertIn('9503f6b180df45305b38fbd21cd9f705164f2ab1', sources)
             self.assertIn('OptiScaler nightly-20300102 (GPL-3.0)', sources)
@@ -256,6 +270,14 @@ class BuildDlssnrTests(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0)
             self.assertIn('pinned commit', run.stderr)
             self.assertEqual(list(out.iterdir()), [])
+
+    def test_a_build_without_dlssnr_amds_licence_is_refused(self):
+        for licence in (None, b'', b'another'):
+            with self.subTest(licence=licence), tempfile.TemporaryDirectory() as tmp:
+                run, out, _ = self.run_with_fake_engine(tmp, {}, licence=licence)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn('DLSSNR-AMD licence', run.stderr)
+                self.assertEqual(list(out.iterdir()), [])
 
     def test_a_package_with_another_optiscaler_or_reshade_is_refused(self):
         env = {f'{name.upper()}_{key.upper()}': host[key] for name, host in HOSTS.items()
@@ -363,6 +385,7 @@ class BuildDlssnrTests(unittest.TestCase):
                        'package dlssnr-amd version', 'package dlssnr-amd package_version',
                        'apply_patches "$src" "$patches"\n    cd -- "$src"\n',
                        'bash fetch_deps.sh\n    use_pinned_hosts /work/hosts\n',
+                       'git show HEAD:LICENSE >"$result/LICENSE"',
                        'bash linux/build/build_vulkan_loader.sh',
                        'NR_VERSION=$DLSSNR_VERSION NR_ARCH=$arch NR_SIGN=1 bash linux/build/build_package.sh',
                        'ARCHES=(x86_64 i686)', '${FERESTRE_CONTAINER:-docker}'):

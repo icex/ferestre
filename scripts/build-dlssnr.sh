@@ -2,7 +2,8 @@
 # Build the DLSSNR-AMD Linux package Ferestre hosts, from the commit pinned in
 # sources.lock.json (`packages.dlssnr-amd`), with the OptiScaler and ReShade
 # pinned there (`hosts`) in place of the versions upstream packs, and with the
-# patches in scripts/dlssnr-patches that DLSSNR-AMD needs to fit them.
+# patches in scripts/dlssnr-patches that DLSSNR-AMD needs to fit them. Upstream
+# does not pack its own licence; each package gets it as LICENCE_NAME.
 #
 #   scripts/build-dlssnr.sh <output dir>
 #
@@ -49,6 +50,8 @@ ARCHES=(x86_64 i686)
 # CC_SMALL_FP8_EXPERIMENTAL.bin). Upstream's own check looks only for the
 # dlssnr names. A `.bin.sha256` beside one is a hash, not a model, and passes.
 MODEL_PATTERN='^(cc_[a-z0-9_]+|dlssnr[-a-z0-9_]*)\.bin$'
+# DLSSNR-AMD's licence, at the top of each package.
+LICENCE_NAME=DLSSNR-AMD-LICENSE.txt
 PACKAGES=(ca-certificates git curl cmake ninja-build mingw-w64 g++-multilib python3 p7zip-full openssl osslsigncode)
 # The pins of the two hosts, read from the lock into OPTISCALER_VERSION,
 # RESHADE_SHA256 and so on; the container is handed the same.
@@ -101,12 +104,13 @@ check_hosts() {
     check_licence "$1" optiscaler/OptiScaler_LICENSE.txt "$OPTISCALER_LICENSE_SHA256"
 }
 
-# repack <source tarball> <destination> <unix time>: the same files, packed so
-# that equal contents give an equal tarball.
+# repack <source tarball> <destination> <unix time> <licence>: the same files
+# and DLSSNR-AMD's licence, packed so that equal contents give an equal tarball.
 repack() {
-    local src=$1 dest=$2 mtime=$3 dir
+    local src=$1 dest=$2 mtime=$3 licence=$4 dir
     dir=$(mktemp -d "${TMPDIR:-/tmp}/ferestre-dlssnr-repack.XXXXXX")
     tar -xzf "$src" -C "$dir" --no-same-owner
+    cp -- "$licence" "$dir/$LICENCE_NAME"
     tar --format=gnu --sort=name --owner=0 --group=0 --numeric-owner \
         --mode='u+rwX,go+rX,go-w' --mtime="@$mtime" \
         -C "$dir" -cf - . | gzip -n -9 >"$dest"
@@ -153,8 +157,8 @@ apply_patches() {
 
 # Inside the container: install upstream's build packages, fetch exactly the
 # pinned commit, patch it, run upstream's release build with the pinned hosts,
-# and leave the packages, the commit and its time in /work/result for the host
-# to copy out.
+# and leave the packages, upstream's licence, the commit and its time in
+# /work/result for the host to copy out.
 inside() {
     local src=/work/src result=/work/result arch patches
     patches=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/dlssnr-patches
@@ -180,6 +184,7 @@ inside() {
         NR_VERSION=$DLSSNR_VERSION NR_ARCH=$arch NR_SIGN=1 bash linux/build/build_package.sh
         cp -- "linux/package/DLSSNR-AMD-Vulkan-Linux-$DLSSNR_VERSION-$arch.tar.gz" "$result/"
     done
+    git show HEAD:LICENSE >"$result/LICENSE"
     git rev-parse HEAD >"$result/commit"
     git show -s --format=%ct HEAD >"$result/mtime"
 }
@@ -206,7 +211,7 @@ main() {
     fi
     [[ $# -eq 1 && -n $1 && $1 != -* ]] || die "usage: scripts/build-dlssnr.sh <output dir>"
 
-    local root pins repository commit version package host field name value
+    local root pins repository commit version package licence host field name value
     local out work engine container arch built mtime patches
     local -a host_env=()
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -215,6 +220,7 @@ main() {
     commit=$(python3 "$pins" package dlssnr-amd commit)
     version=$(python3 "$pins" package dlssnr-amd version)
     package=$(python3 "$pins" package dlssnr-amd package_version)
+    licence=$(python3 "$pins" package dlssnr-amd license_sha256)
     for host in "${HOSTS[@]}"; do
         for field in "${HOST_FIELDS[@]}"; do
             name=${host^^}_${field^^}
@@ -255,6 +261,8 @@ main() {
     [[ $(cat -- "$work/result/commit") == "$commit" ]] || die "the build did not use the pinned commit"
     mtime=$(cat -- "$work/result/mtime")
     [[ $mtime =~ ^[0-9]+$ ]] || die "no commit time from the build"
+    [[ -f $work/result/LICENSE && $(sha256sum <"$work/result/LICENSE") == "$licence  -" ]] ||
+        die "the build brought no DLSSNR-AMD licence, or not the pinned one"
     # Both are checked before either is written, so a refused build leaves
     # nothing in the output dir.
     for arch in "${ARCHES[@]}"; do
@@ -265,12 +273,13 @@ main() {
     done
     for arch in "${ARCHES[@]}"; do
         repack "$work/result/DLSSNR-AMD-Vulkan-Linux-$version-$arch.tar.gz" \
-            "$out/ferestre-dlssnr-$package-$arch.tar.gz" "$mtime"
+            "$out/ferestre-dlssnr-$package-$arch.tar.gz" "$mtime" "$work/result/LICENSE"
+        check_licence "$out/ferestre-dlssnr-$package-$arch.tar.gz" "$LICENCE_NAME" "$licence"
     done
 
     {
         echo "DLSSNR-AMD package $package for Ferestre"
-        echo "DLSSNR-AMD $version (MIT), built from $repository at $commit in $IMAGE"
+        echo "DLSSNR-AMD $version (MIT), built from $repository at $commit in $IMAGE; licence: $LICENCE_NAME"
         echo "Ferestre's patches to DLSSNR-AMD, from scripts/ in https://github.com/icex/ferestre: ${patches// /, }"
         echo "OptiScaler $OPTISCALER_VERSION (GPL-3.0), unmodified, from $OPTISCALER_URL; source: $OPTISCALER_REPOSITORY at $OPTISCALER_COMMIT"
         echo "ReShade $RESHADE_VERSION (BSD-3-Clause), unmodified, from $RESHADE_URL; source: $RESHADE_REPOSITORY at $RESHADE_COMMIT"
