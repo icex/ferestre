@@ -2,7 +2,7 @@
 """The in-game bar's frame counter layer, against real Vulkan drivers.
 
     tests/run-frames-layer-tests.py [--reader BIN] [--device NAME]... [--cost]
-                                    [--wine DXVK]
+                                    [--wine DXVK] [--only mock|cost|wine]
 
 Builds native/bar-layer and two test programs into a scratch directory, then:
 
@@ -24,8 +24,10 @@ checked too, and it gives the environment:
     cargo build -p ferestre-core --example frames
 
 Needs cc, the Vulkan and xcb headers, a Vulkan driver, Xvfb, and the Khronos
-validation layer; for --wine also wine and x86_64-w64-mingw32-gcc. Presents only to a headless surface, or to an Xvfb it starts
-itself where the driver has none (older Mesa). Meant for a container, see
+validation layer; for --wine also wine and x86_64-w64-mingw32-gcc. Presents
+only to a headless surface, or to an Xvfb it starts itself where the driver has
+none (older Mesa). `--only mock`, which CI runs, is the first part alone and
+needs no more than cc and the Vulkan headers. Meant for a container, see
 docs/TESTING.md. Exits 1 if a check fails.
 """
 import argparse
@@ -403,19 +405,20 @@ def main():
     parser.add_argument("--device", action="append")
     parser.add_argument("--cost", action="store_true")
     parser.add_argument("--wine", type=Path, metavar="DXVK")
-    parser.add_argument("--only", choices=["cost", "wine"], help="just that part")
+    parser.add_argument("--only", choices=["mock", "cost", "wine"], help="just that part")
     options = parser.parse_args()
     reader = options.reader.resolve() if options.reader else None
     with tempfile.TemporaryDirectory(prefix="ferestre-frames-", dir="/var/tmp") as work:
         suite = Suite(Path(work), reader)
         subprocess.run([REPO / "native/bar-layer/build.sh", suite.layer], check=True)
-        build_present(suite.present)
-        if not options.only:
+        if options.only != "mock":
+            build_present(suite.present)
+        if options.only in (None, "mock"):
             mock(suite)
         server = None
         try:
             devices = options.device or ["llvmpipe"]
-            for number, device in enumerate(devices if options.only != "wine" else []):
+            for number, device in enumerate(devices if options.only not in ("mock", "wine") else []):
                 base = ("--device", device, "--surface", "headless")
                 try:
                     result, _, _ = suite.run(*base, "--frames", 2, layer=False)
@@ -434,7 +437,7 @@ def main():
                         small_words(suite, base)
                 if options.cost or options.only == "cost":
                     cost(suite, base)
-            if options.wine and options.only != "cost":
+            if options.wine and options.only not in ("mock", "cost"):
                 server = server or start_x(suite)
                 wine(suite, options.wine.resolve(), devices)
         finally:

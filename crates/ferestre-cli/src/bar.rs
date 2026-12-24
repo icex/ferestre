@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use ferestre_core::accounts::{Profiles, Selection};
 use ferestre_core::bar::launch::{Folder, Game, Prefix, Session};
 use ferestre_core::bar::start::{self as overlay_start, keep_overlay, Program};
-use ferestre_core::bar::{self, trigger, DIR_ENV};
+use ferestre_core::bar::{self, layer_shell, trigger, DIR_ENV};
 use ferestre_core::frames;
 use ferestre_core::launch;
 use ferestre_core::paths::Paths;
@@ -227,6 +227,13 @@ fn overlay_file(paths: &Paths) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
+/// Whether an AppImage's folder is what `--appimage-extract-and-run` makes, by
+/// the name the AppImage runtime gives it.
+fn is_unpacked_image(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("appimage_extracted_"))
+}
+
 fn overlay_program(paths: &Paths) -> Option<Program> {
     let file = overlay_file(paths)?;
     let mut program = Program {
@@ -237,10 +244,12 @@ fn overlay_program(paths: &Paths) -> Option<Program> {
         as_service: true,
     };
     // The overlay may outlive this launch, and the AppImage this runs from is
-    // mounted only as long as the launch. It gets a mount of its own.
+    // mounted only as long as the launch. It gets a mount of its own. Without
+    // FUSE the image was unpacked for the launch, and could not be mounted for
+    // the overlay either, which then uses the launch's files.
     let image = paths.var("APPIMAGE").map(PathBuf::from);
     let mount = paths.var("APPDIR").map(PathBuf::from);
-    let mount = mount.filter(|dir| file.starts_with(dir));
+    let mount = mount.filter(|dir| file.starts_with(dir) && !is_unpacked_image(dir));
     if let (Some(image), Some(mount)) = (image.filter(|image| image.is_file()), mount) {
         program.path = image;
         // The one in the new mount.
@@ -283,6 +292,7 @@ pub fn cmd_overlay(file: Option<PathBuf>) -> Result<ExitCode> {
     let error = std::process::Command::new(&file)
         .env_clear()
         .envs(env)
+        .envs(layer_shell::environment(&paths))
         // systemd starts a user's services in the home folder.
         .current_dir("/")
         .exec();

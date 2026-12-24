@@ -1,0 +1,107 @@
+# Ferestre @VERSION@: a preview
+
+For trying out on your own PC. It is not a release: nothing here is signed, and
+its client and controller driver come from commits that are not published yet,
+so please do not pass it on.
+
+| File | What it is |
+|---|---|
+| `ferestre-@VERSION@-x86_64.AppImage` | Ferestre with the in-game bar, its chat and the client |
+| `ferestre-TEST-bar-input-runtime.tar.xz` | runtime @RUNTIME@ with a controller driver that can keep the controller from the game while the bar is open |
+| `SHA256SUMS` | checksums of the other files |
+
+Built from Ferestre @FERESTRE@, client @CLIENT@ and Wine @WINE@.
+
+The commands are for a terminal, one block after the other. If you have set
+`XDG_STATE_HOME`, use that folder in them instead of `~/.local/state`.
+
+## Before you start
+
+Close every game and Ferestre itself, and wait ten seconds for the in-game bar
+to go. Then this prints nothing. What it does print is still open:
+
+```sh
+pgrep -a 'ferestre|wineserver' | grep -v keep-awake-watch
+```
+
+(`keep-awake-watch` runs from login on where Ferestre keeps the screen on. It
+can stay.)
+
+Then, in the folder with this file:
+
+```sh
+sha256sum -c SHA256SUMS
+```
+
+## Install
+
+**Ferestre.** The first line keeps the one you have, for Undo. The others put
+the new one in its place.
+
+```sh
+[ -e ~/.local/bin/ferestre.AppImage.before-@VERSION@ ] || cp -a ~/.local/bin/ferestre.AppImage ~/.local/bin/ferestre.AppImage.before-@VERSION@
+install -m 755 ferestre-@VERSION@-x86_64.AppImage ~/.local/bin/ferestre.AppImage.new
+command mv -f ~/.local/bin/ferestre.AppImage.new ~/.local/bin/ferestre.AppImage
+~/.local/bin/ferestre.AppImage version
+```
+
+The last line prints `@VERSION@`. Your shortcut opens the new one. Ferestre
+goes on offering updates: any release newer than @BASE@, which then replaces
+the preview.
+
+**The test runtime.** It goes beside the others and changes none of them:
+
+```sh
+mkdir -p ~/.local/state/ferestre/runtimes
+if [ -e ~/.local/state/ferestre/runtimes/TEST-bar-input ]; then echo "There is one already."; else tar -xf ferestre-TEST-bar-input-runtime.tar.xz -C ~/.local/state/ferestre/runtimes; fi
+```
+
+If there is one already, from an earlier preview, remove it first with the last
+line under Undo.
+
+**Turn the bar on.** In Ferestre: Settings, In-game bar.
+
+## Use the test runtime for a game
+
+Nothing uses it until you say so, for each game:
+
+1. Open the game's page, **Edit launch settings**, **Proton**.
+2. Under **Runtime** choose the entry with **TEST-bar-input**, then **Save**.
+3. Start the game from Ferestre.
+
+With any other runtime the bar works too, but the game goes on reading the
+controller while the bar is open, so there the bar takes only the keyboard and
+the mouse.
+
+For one start from a terminal, without saving anything:
+
+```sh
+XODUS_PROTON_DIR=~/.local/state/ferestre/runtimes/TEST-bar-input ~/.local/bin/ferestre.AppImage run ID
+```
+
+`ID` is the game's name in `~/.local/bin/ferestre.AppImage titles`. This counts
+only if no runtime is chosen for the game or in Settings.
+
+## Undo
+
+1. **First** set **Runtime** back to **Default** for every game that has
+   TEST-bar-input. A game whose chosen runtime is gone does not start.
+2. Turn the bar off in Settings, unless you want to keep it.
+3. Close the games and Ferestre, as above. Then:
+
+```sh
+command mv -f ~/.local/bin/ferestre.AppImage.before-@VERSION@ ~/.local/bin/ferestre.AppImage
+command rm -rf ~/.local/state/ferestre/runtimes/TEST-bar-input
+```
+
+The first line brings back what you had. If that was an earlier preview, its
+own INSTALL.md undoes that one.
+
+A game goes back to its earlier runtime by itself with its next start. Its saves
+and its Windows folder are the same with both.
+
+The bar leaves these files, which you may remove too:
+`~/.local/state/ferestre/bar.json` (where its widgets are),
+`~/.local/state/ferestre/in-game-bar-shortcut.json`,
+`~/.local/state/ferestre/overlay.log` and
+`~/.local/state/ferestre/chat` (the chat's sign-ins).

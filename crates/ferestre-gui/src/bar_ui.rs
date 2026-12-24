@@ -3,12 +3,11 @@
 
 use super::*;
 use ferestre_core::bar::desktop::Desktop;
+use ferestre_core::bar::layer_shell;
 use ferestre_core::bar::trigger::{Button, Shortcut, ShortcutState};
 use ferestre_core::bar::PAD_CAPABILITY;
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
-
-const LAYER_LIBRARY: &str = "libgtk4-layer-shell.so.0";
 
 /// The choices for the controller, in [`Button::ALL`]'s order.
 const BUTTONS: [&str; 4] = [
@@ -75,9 +74,7 @@ fn desktop(paths: &Paths) -> Desktop {
                 .is_ok_and(|name| name.eq_ignore_ascii_case("gamescope")),
         layer_shell,
         // Only looked for where it matters.
-        layer_library: layer_shell
-            && (set("FERESTRE_LAYER_SHELL_LIBRARY")
-                || ferestre_core::sdl::is_installed(LAYER_LIBRARY)),
+        layer_library: layer_shell && layer_shell::GTK4.find(paths).is_some(),
         x11: set("DISPLAY"),
         sway: set("SWAYSOCK"),
     }

@@ -62,13 +62,14 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_real_path_image_view.py`, `test_caller_ids_image_view.py` | the private real-path view of a licensed image (needs unprivileged user namespaces) |
 | `test_proton_wine_shim.py`, `test_launch_gdk.py`, `test_fix_xcurl.py`, `test_install_xodus_proton.py` | the launch scripts in `scripts/` |
 | `test_run_already_running.py` | `ferestre run` refuses, with exit code 4, a title already running in its prefix (a fake `FakeGame.exe` in a throwaway prefix under `/var/tmp`), or one another `run` is still starting (it holds `<prefix>/.ferestre-run.lock`); `--force` does not get past it, `--dry-run` does not check; the refusal is appended to the launch log and, outside the window, sent to a fake `gdbus` as a desktop notification |
-| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders); Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat |
+| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat |
 | `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
 | `test_keep_awake_watch.py` | `ferestre keep-awake-watch` on a private D-Bus with a fake desktop and a fake Epic game: it asks for the screen while the game runs, lets go after, and runs once per user |
 | `test_game_session.py` | display path, HDR and performance-profile selection |
 | `test_no_nvidia_urls.py` | no address of an NVIDIA file anywhere in the repository (also its own `guards` workflow) |
 | `test_build_dlssnr.py` | `scripts/build-dlssnr.sh`: the pinned DLSSNR-AMD commit, the packaged layout, and no NVIDIA model in it |
-| `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build |
+| `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices is refused |
+| `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in the controller driver, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
 | `tools/test_tool_hygiene.py`, `tools/test_xsts_probe.py` | the developer tools below (`python3 -m unittest discover -s tools -p 'test_*.py'`) |
@@ -319,6 +320,40 @@ it the keyboard: `and leaves the bar open` can fail for that reason alone.
 
 It does not contact Xbox or Discord, and does not show that they work.
 
+### A preview, before anybody installs it
+
+**`tests/run-preview-tests.sh PREVIEW`** tries the folder that
+[`packaging/preview/build-preview.sh`](../packaging/preview/README.md) made: the
+AppImage and the runtime as they would be handed out, and not a build tree. It
+needs Docker. Nothing in it reaches this machine's Ferestre or its desktop.
+
+```sh
+tests/run-preview-tests.sh ~/ferestre-preview                # everything
+tests/run-preview-tests.sh ~/ferestre-preview install kwin   # only these; --list names them
+```
+
+- `install`: the commands of `INSTALL.md` in a zsh that asks before it
+  overwrites, twice where that must do no harm, and Undo. In between, which
+  runtime a launch would take.
+- `bare`, `bare-unpacked`: Ubuntu 24.04 without GTK, WebKitGTK, layer-shell and
+  PulseAudio, with FUSE and without. The command line works, and launches go on
+  with the bar on and off (with the stand-ins of `test_bar_launch.py`).
+- `kwin`: on Arch, which lacks only `gtk-layer-shell` there. The installed
+  AppImage starts the program of the overlay tests with the test runtime's
+  Proton. The bar opens over it, then its chat, then a page in WebKit's sandbox.
+  `/proc` tells which files each of them has loaded, and that nothing is left
+  running or mounted.
+- `sway`: the same on Ubuntu 24.04, with only what
+  [DEPENDENCIES.md](DEPENDENCIES.md) asks for. Its Sway 1.9 puts the chat under
+  the bar, so no page is opened there.
+- `frames`: the same program with Direct3D 9, whose frames the bar's Vulkan layer
+  counts.
+
+The other tests here look at the bar itself more closely. This one is for what
+packaging can get wrong. On a very busy machine the bar can close again at
+first, because it gives itself five seconds to appear; the test then opens it
+once more.
+
 ### README screenshots
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from
@@ -365,6 +400,7 @@ checks formatting:
 | `test` | self-hosted, one build slot (`FERESTRE_RUNNER_LABELS`) | always: clippy, the workspace tests and every offline script test, in a build directory that outlives the job |
 | `msrv` | hosted | when `crates/`, `Cargo.toml` or `Cargo.lock` change; `cargo +1.88 check --all-targets` instead of the full test run |
 | `gui-build`, then `gui` ×4 | hosted | when the crates, `titles/`, `tests/fixtures/`, the GUI tests, their drivers, `run_gui_ci.py` or `gui_ci.json` change; built once, tested in four shards at once |
+| `bar` | hosted | when the chat's crate, `native/`, `packaging/layer-shell/` or the frame counter's tests change: the chat's clippy and tests and its check with Rust 1.88, the frame counter for 64 and 32 bits against its stand-in driver, and the layer-shell libraries |
 | `sources` | hosted | when `sources.lock.json`, `.gitmodules`, `third_party/`, `scripts/check-sources.sh`, `scripts/source-pins.py` or the license fixtures change |
 | `ci-ok` | hosted | always, last: fails unless `preflight` and `test` passed and every other job passed or was skipped; the one check to require |
 
@@ -453,7 +489,8 @@ and its group to test a real GPU. Run it in an Ubuntu 20.04 container as well,
 without `--reader`: its Vulkan loader (1.2.131) is from before several of the
 variables newer ones know. On a busy machine a failed "the test program kept
 it up" means that the rate was not reached, not that it was measured wrongly.
-CI does not run this script yet.
+CI runs only the first part, with `--only mock`, which needs a C compiler and
+the Vulkan headers and no Vulkan driver.
 
 That the Gamescope a launch starts does not load the layer is checked in
 `tests/test_game_session.py`.

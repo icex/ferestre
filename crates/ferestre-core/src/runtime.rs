@@ -1602,6 +1602,35 @@ hangs"""
         assert_eq!(runtimes[0].path.file_name().unwrap(), "11.0.20261023.1");
     }
 
+    /// The TEST runtime of a preview (packaging/preview/test-runtime.sh) has a
+    /// name without a number, so that it is only ever used where it is chosen.
+    #[test]
+    fn a_runtime_without_a_number_in_its_name_is_never_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let provides = br#"["loader.memfd-main-image", "gameinput.v2"]"#;
+        for (name, version) in [
+            ("11.0.20260907", "1788000000\n"),
+            ("TEST-bar-input", "1798017703 TEST-bar-input\n"),
+        ] {
+            let root = dir.path().join(name);
+            let manifest = root.join(MANIFEST_PATH);
+            std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            std::fs::write(root.join("proton"), b"#!/bin/sh\n").unwrap();
+            std::fs::write(root.join("version"), version).unwrap();
+            std::fs::write(manifest, provides).unwrap();
+        }
+        let test = dir.path().join("TEST-bar-input");
+        let runtimes = installed(dir.path());
+        assert_eq!(runtimes.last().unwrap().path, test);
+        let recipe = Recipe::parse(RECIPE).unwrap();
+        let choice = choose(&recipe, &runtimes, None, None).unwrap();
+        assert_eq!(choice.runtime.path, dir.path().join("11.0.20260907"));
+        let choice = choose(&recipe, &runtimes, Some(&test), None).unwrap();
+        assert_eq!(choice.runtime.path, test);
+        // Nor does it stand in the way of installing a release.
+        assert_eq!(newer_installed(dir.path(), "11.0.20260907"), None);
+    }
+
     /// The gate after the choice decides whether to launch; the choice itself
     /// must hand it a runtime and the reasons, not refuse first.
     #[test]

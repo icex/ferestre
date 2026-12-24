@@ -89,6 +89,12 @@ options
 
 environment
   FERESTRE_BIN, FERESTRE_CLIENT_BIN, FERESTRE_RUNTIME_DIR, FERESTRE_OUT_DIR, FERESTRE_VERSION, FERESTRE_APP_ID, FERESTRE_UPDATE_INFO
+  FERESTRE_GUI_BIN           the window            (default: autodetect in target)
+  FERESTRE_OVERLAY_BIN       the in-game bar       (default: autodetect in target)
+  FERESTRE_CHAT_BIN          its chat              (default: autodetect in crates/ferestre-chat/target)
+  FERESTRE_BAR_LAYER_DIR     its frame counter, from native/bar-layer/build.sh   (default: build/bar-layer, if there)
+  FERESTRE_LAYER_SHELL_DIR   its libraries, from packaging/layer-shell/build.sh  (default: build/layer-shell, if there)
+                             "none" for one of these four leaves that part out
   FERESTRE_CACHE_DIR         build-tool cache      (default \${XDG_CACHE_HOME:-\$HOME/.cache}/ferestre-appimage)
   FERESTRE_BUILD_DIR         AppDir staging        (default $REPO/build/appimage)
   FERESTRE_APPIMAGETOOL      a local appimagetool AppImage, instead of downloading
@@ -268,6 +274,25 @@ if [ -z "$GUI_BIN" ]; then
         if [ -x "$cand" ]; then GUI_BIN=$cand; break; fi
     done
 fi
+# The in-game bar, optional in the same way, and what belongs to it. Each part
+# may be missing: a bar without its chat, frame counter or libraries says so
+# where it matters, and games start all the same.
+bar_part() { # VALUE candidate...
+    local value=$1 cand
+    shift
+    case "$value" in
+        none) ;;
+        '') for cand in "$@"; do
+                if [ -e "$cand" ]; then printf '%s\n' "$cand"; break; fi
+            done ;;
+        *) printf '%s\n' "$value" ;;
+    esac
+}
+OVERLAY_BIN=$(bar_part "${FERESTRE_OVERLAY_BIN:-}" "$REPO"/target/{release,debug}/ferestre-overlay)
+# Its own workspace, with its own target directory.
+CHAT_BIN=$(bar_part "${FERESTRE_CHAT_BIN:-}" "$REPO"/crates/ferestre-chat/target/{release,debug}/ferestre-chat)
+BAR_LAYER=$(bar_part "${FERESTRE_BAR_LAYER_DIR:-}" "$REPO/build/bar-layer")
+LAYER_SHELL=$(bar_part "${FERESTRE_LAYER_SHELL_DIR:-}" "$REPO/build/layer-shell")
 if [ -n "$LAUNCHER_BIN" ]; then
     [ -x "$LAUNCHER_BIN" ] || die "not an executable: $LAUNCHER_BIN"
     say "launcher: $LAUNCHER_BIN"
@@ -337,6 +362,74 @@ if [ -n "$GUI_BIN" ]; then
     install -m 0755 "$GUI_BIN"      "$APPDIR/usr/bin/ferestre-gui"
 else
     warn "no window binary; this AppImage is command-line only"
+fi
+
+# --- the in-game bar ---------------------------------------------------------
+if [ -z "$OVERLAY_BIN" ]; then
+    warn "no ferestre-overlay; this AppImage has no in-game bar"
+else
+    [ -x "$OVERLAY_BIN" ] || die "not an executable: $OVERLAY_BIN"
+    say "in-game bar: $OVERLAY_BIN"
+    install -m 0755 "$OVERLAY_BIN" "$APPDIR/usr/bin/ferestre-overlay"
+
+    if [ -z "$CHAT_BIN" ]; then
+        warn "no ferestre-chat; the in-game bar has no chat"
+    else
+        [ -x "$CHAT_BIN" ] || die "not an executable: $CHAT_BIN"
+        # The bar starts ferestre-chat, and that the window beside it.
+        CHAT_VIEW=$(dirname "$CHAT_BIN")/ferestre-chat-view
+        [ -x "$CHAT_VIEW" ] || die \
+            "there is no executable ferestre-chat-view beside $CHAT_BIN" \
+            "build both: cargo build --release --manifest-path crates/ferestre-chat/Cargo.toml"
+        # A test build gives every page a pretend microphone, camera and
+        # screen. Only that build uses this WebKit function.
+        if grep -qa webkit_settings_set_enable_mock_capture_devices "$CHAT_VIEW"; then
+            die "$CHAT_VIEW was built for tests, with pretend devices" \
+                "build it again without --features pretend-devices"
+        fi
+        say "chat: $CHAT_BIN"
+        install -m 0755 "$CHAT_BIN"  "$APPDIR/usr/bin/ferestre-chat"
+        install -m 0755 "$CHAT_VIEW" "$APPDIR/usr/bin/ferestre-chat-view"
+    fi
+
+    if [ -z "$BAR_LAYER" ]; then
+        warn "no frame counter; the in-game bar shows no frame rate"
+    else
+        # A private folder, which only a launch with the bar names to Vulkan.
+        # A manifest without its library would be an error in every game.
+        manifests=share/vulkan/implicit_layer.d
+        for bits in 64 32; do
+            lib=lib$bits/libferestre_frames.so
+            json=$manifests/ferestre_frames_$bits.json
+            if [ "$bits" = 32 ] && [ ! -e "$BAR_LAYER/$lib" ] && [ ! -e "$BAR_LAYER/$json" ]; then
+                warn "no 32-bit frame counter; 32-bit games show no frame rate"
+                continue
+            fi
+            for file in "$lib" "$json"; do
+                [ -f "$BAR_LAYER/$file" ] || die \
+                    "the frame counter is not complete: there is no $BAR_LAYER/$file" \
+                    "build it: native/bar-layer/build.sh $BAR_LAYER"
+            done
+            install -Dm644 "$BAR_LAYER/$json" "$APPDIR/usr/lib/ferestre/bar-layer/$json"
+            install -Dm755 "$BAR_LAYER/$lib"  "$APPDIR/usr/lib/ferestre/bar-layer/$lib"
+        done
+        say "frame counter: $BAR_LAYER"
+    fi
+
+    # Used only where the system has none. Not on any library path: the bar is
+    # told of them by name.
+    if [ -z "$LAYER_SHELL" ]; then
+        warn "no layer-shell libraries; on Wayland the in-game bar needs the system's"
+    else
+        for file in libgtk4-layer-shell.so.0 libgtk-layer-shell.so.0 SOURCES.txt; do
+            [ -f "$LAYER_SHELL/$file" ] || die \
+                "there is no $file in $LAYER_SHELL" \
+                "build them: packaging/layer-shell/build.sh $LAYER_SHELL"
+        done
+        say "layer-shell: $LAYER_SHELL"
+        mkdir -p "$APPDIR/usr/lib/ferestre/layer-shell"
+        install -m 0644 "$LAYER_SHELL"/{*.so.0,*.txt} "$APPDIR/usr/lib/ferestre/layer-shell/"
+    fi
 fi
 
 # The packaged command reports the version the package was built with rather

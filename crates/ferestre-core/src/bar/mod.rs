@@ -32,6 +32,7 @@
 pub mod audio;
 pub mod desktop;
 pub mod launch;
+pub mod layer_shell;
 pub mod overlay;
 pub mod pads;
 pub mod social;

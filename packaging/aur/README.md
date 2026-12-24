@@ -10,7 +10,7 @@ by a compatibility tool showing up in `compatibilitytools.d`.
 |---|---|---|---|
 | [`ferestre-runtime-bin`](ferestre-runtime-bin/) | the patched Proton, prebuilt, into `/usr/share/steam/compatibilitytools.d/ferestre` | ~344 MiB download, ~1.4 GB installed | Wine or `xgameruntime.dll` changes |
 | [`ferestre-client`](ferestre-client/) | the pinned Xodus fork: `xodus-cli`, `xodus-service` | ~15 MB | the fork rebases |
-| [`ferestre-git`](ferestre-git/) | the front end: `ferestre`, the launch scripts, the docs | ~400 KB | constantly |
+| [`ferestre-git`](ferestre-git/) | the front end: `ferestre`, its window, the in-game bar with its chat, the launch scripts, the docs | ~8 MB download, ~20 MB installed | constantly |
 
 `ferestre-git` depends on the other two, so `paru -S ferestre-git`
 installs the lot. The other two are independently useful: the runtime is a
@@ -35,10 +35,11 @@ weight:
    field and its own source, keeps that separation visible in the packaging
    instead of only in a document. Aggregation would be legal in one package —
    this is about it staying obvious.
-2. **Build cost.** The client links `webkit2gtk-4.1` (its Microsoft sign-in
-   window is a `wry`/`tao` webview). The launcher's window links GTK4 and
-   libadwaita but not WebKit. Nobody should rebuild webkit-linked Rust to pick
-   up a launcher fix.
+2. **Build cost.** The client is a dependency tree of its own, with the
+   cryptography, protocol buffers and webview crates that the launcher has no
+   use for. Nobody should rebuild it to pick up a launcher fix. (Both link
+   `webkit2gtk-4.1`: the client for Microsoft's sign-in window, `ferestre-git`
+   for the chat in the in-game bar.)
 3. **Provenance.** It is someone else's project, carried as a fork that
    [cannot be upstreamed](../../NOTICE). It moves on its own schedule.
 
@@ -50,8 +51,12 @@ both, so nobody has to know the structure to install it.
 
 ```
 /usr/bin/ferestre                                   front end
+/usr/bin/ferestre-gui                               its window
+/usr/bin/ferestre-overlay                           the in-game bar
+/usr/bin/ferestre-chat, /usr/bin/ferestre-chat-view its chat
 /usr/bin/xodus-cli, /usr/bin/xodus-service      client
 /usr/lib/ferestre/scripts/                          the launch path
+/usr/lib/ferestre/bar-layer/                        the bar's frame counter
 /usr/lib/ferestre/sources.lock.json                 exact source-fork commits
 /usr/lib/ferestre/VERSION
 /usr/share/steam/compatibilitytools.d/ferestre/     the runtime
@@ -61,6 +66,10 @@ both, so nobody has to know the structure to install it.
 The layout under `/usr/lib/ferestre` is the AppImage's AppDir layout, deliberately:
 The launcher finds its scripts through `$0/../lib/ferestre/scripts`, so the same
 command behaves identically whether it came from an AppImage or from pacman.
+
+One folder is missing here on purpose: `layer-shell`, the AppImage's copies of
+gtk4-layer-shell and gtk-layer-shell. Arch has both as packages, so they are
+optional dependencies.
 
 ### One thing the packaging cannot do for you
 

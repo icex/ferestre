@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Decide which Rust workflow jobs a pull request needs, and write the answers
-# to $GITHUB_OUTPUT as rust=, gui= and sources= (true or false).
+# to $GITHUB_OUTPUT as rust=, gui=, bar= and sources= (true or false).
 #
 #   ci-changes.sh pull_request    # in a checkout of the PR's merge commit
 #   ci-changes.sh <other event>   # everything runs
@@ -18,17 +18,17 @@ out=${GITHUB_OUTPUT:-/dev/stdout}
 event=${1:?event name}
 
 if [ "$event" != pull_request ]; then
-    printf 'rust=true\ngui=true\nsources=true\n' >> "$out"
+    printf 'rust=true\ngui=true\nbar=true\nsources=true\n' >> "$out"
     echo "$event: every job runs"
     exit 0
 fi
 
-rust=false gui=false sources=false
+rust=false gui=false bar=false sources=false
 while IFS= read -r path; do
     case "$path" in
         # The workflow and these helpers change how every job runs.
         .github/workflows/rust.yml|.github/scripts/ci-*.sh)
-            rust=true gui=true sources=true ;;
+            rust=true gui=true bar=true sources=true ;;
     esac
     case "$path" in
         crates/*|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml)
@@ -44,6 +44,12 @@ while IFS= read -r path; do
             gui=true ;;
     esac
     case "$path" in
+        # What the in-game bar has outside the workspace.
+        crates/ferestre-chat/*|native/*|packaging/layer-shell/*|\
+        tests/run-frames-layer-tests.py|tests/frames_*.c)
+            bar=true ;;
+    esac
+    case "$path" in
         # The source lock, the pinned forks, the scripts that check them and
         # the fixtures the client's offline tests use.
         sources.lock.json|.gitmodules|third_party/*|scripts/check-sources.sh|\
@@ -53,7 +59,7 @@ while IFS= read -r path; do
     esac
 done < <(git diff --name-only HEAD^1 HEAD)
 
-printf 'rust=%s\ngui=%s\nsources=%s\n' "$rust" "$gui" "$sources" >> "$out"
+printf 'rust=%s\ngui=%s\nbar=%s\nsources=%s\n' "$rust" "$gui" "$bar" "$sources" >> "$out"
 echo "changed:"
 git diff --name-only HEAD^1 HEAD | sed 's/^/  /'
-printf 'rust (msrv)=%s gui=%s sources=%s\n' "$rust" "$gui" "$sources"
+printf 'rust (msrv)=%s gui=%s bar=%s sources=%s\n' "$rust" "$gui" "$bar" "$sources"
