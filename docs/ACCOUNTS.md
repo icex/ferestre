@@ -41,6 +41,6 @@ My Library lists account titles and local installations. Browse the separate Gam
 
 Choose the account's **Sign out** action and review the in-app confirmation. **Cancel** is selected first and keeps the account signed in. Check which account you selected before confirming.
 
-The account's chat in the [in-game bar](IN-GAME-BAR.md#chat-and-calls) ends with it, also during a call, and its Discord and Xbox sign-ins there are deleted from this computer. If that fails, a message says so.
+The account's chat in the [in-game bar](IN-GAME-BAR.md#chat-and-calls) ends with it, also during a call, and its Discord and Xbox sign-ins there are deleted from this computer. If that fails, a message says so. The friends and achievements that the bar kept for the account are deleted too.
 
 For runtime and launcher implementation details, see the [original account-role design](ACCOUNT-SHARING-PROPOSAL.md).

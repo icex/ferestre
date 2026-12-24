@@ -196,7 +196,7 @@ Running game cards show **Resume** and **Stop**. Resume returns to the existing 
 
 If a game is already running from somewhere else, such as a Steam shortcut, **Play** does not start a second copy. Ferestre asks instead: **Leave It Running**, **Close It**, or **Close and Start Again**. Closing asks the game to quit and ends it after 15 seconds if it has not, so unsaved progress may be lost.
 
-Keep Ferestre open while playing to use the controller's **Xbox/Home** or **PS** button to return to the launcher. Select another game, resume one already running, or stop it from its card. With the [in-game bar](#open-a-bar-over-the-game) turned on, that button opens the bar during a game.
+During a game the controller's **Xbox/Home** or **PS** button opens the [in-game bar](#open-a-bar-over-the-game). With the bar turned off, or another button chosen for it, that button returns to the launcher: keep Ferestre open while playing. Then select another game, resume one already running, or stop it from its card.
 
 ### Use a controller or handheld PC
 
@@ -208,15 +208,15 @@ Use the header's fullscreen button or **F11** to enter the handheld layout. Butt
 | Select | A | ✕ |
 | Back / cancel | B | ○ |
 | Game options | Menu | Options |
-| Return to Ferestre | Xbox/Home | PS |
+| Return to Ferestre, or open the in-game bar during a game | Xbox/Home | PS |
 
 Text entry, destination selection, installation, queues and confirmation dialogs work inside the app. PlayStation controllers need the [host SDL2 library](docs/DEPENDENCIES.md#sdl2-for-playstation-controllers).
 
 ### Open a bar over the game
 
-Turn on **Settings → In-game bar**, then press the controller's **Xbox** or **PS** button, or **Super+Shift+G**, in a game started after that. The bar shows the game's volume, its frame rate, your achievements and which friends are online, and has Discord and Xbox chat. Pin the frame rate to keep it on screen while you play. It works on KDE Plasma, GNOME, Sway and X11.
+Press the controller's **Xbox** or **PS** button during a game. On X11 **Super+Shift+G** opens the bar too; on Wayland set a shortcut up in **Settings → In-game bar (experimental)**. The bar shows the game's volume, its frame rate, your achievements and which friends are online, and has Discord and Xbox chat. Pin the frame rate to keep it on screen while you play. It works on KDE Plasma, GNOME, Sway and X11.
 
-It is new and off by default. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how chat and calls treat your microphone and sign-ins, and where it does not work.
+The bar is experimental. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how chat and calls treat your microphone and sign-ins, and where it does not work.
 
 ### Update Ferestre and its runtime
 
@@ -317,7 +317,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Updates](docs/UPDATES.md) | Signed application/runtime updates and recovery |
 | [Desktop integration](docs/DESKTOP-INTEGRATION.md) | HDR, scaling, refresh rate, window controls and performance helpers |
 | [Accounts](docs/ACCOUNTS.md) | Sign-in, Store/Player selection, saves and sign-out |
-| [In-game bar](docs/IN-GAME-BAR.md) | Opening the bar over a game, its controls, chat and calls, and where it works |
+| [In-game bar](docs/IN-GAME-BAR.md) | Experimental: opening the bar over a game, its controls, chat and calls, and where it works |
 | [Online presence](docs/PRESENCE.md) | What Xbox friends see while you play |
 | [Neural rendering](docs/NEURAL-RENDERING.md) | Experimental DLSS 5 neural rendering on RX 9000 cards, per game |
 | [Pinned source forks](docs/SOURCES.md) | Component repositories, commits and source verification |

@@ -4,7 +4,8 @@ tests/overlay_widgets.py. It writes down every key, button and motion it gets.
     scene.py light|busy X,Y,WIDTH,HEIGHT LOG [TITLE]
 
 With FERESTRE_TEST_MINIMIZES set it minimizes itself when it loses the focus,
-as games in exclusive fullscreen do.
+as games in exclusive fullscreen do. With FERESTRE_TEST_WINDOW it is a window
+of that size.
 """
 import os
 import random
@@ -53,7 +54,12 @@ def main():
     window.change_property(atom('_NET_WM_PID'), Xatom.CARDINAL, 32, [os.getpid()])
     window.set_wm_client_machine(os.uname().nodename)
     window.set_wm_protocols([atom('WM_DELETE_WINDOW')])
-    window.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_FULLSCREEN')])
+    if os.environ.get('FERESTRE_TEST_WINDOW'):
+        # Of no other size: Sway would fill the screen with it.
+        window.set_wm_normal_hints(flags=Xutil.PMinSize | Xutil.PMaxSize, min_width=width, max_width=width,
+                                   min_height=height, max_height=height)
+    else:
+        window.change_property(atom('_NET_WM_STATE'), Xatom.ATOM, 32, [atom('_NET_WM_STATE_FULLSCREEN')])
     pixels = window.create_pixmap(width, height, screen.root_depth)
     context = pixels.create_gc()
     image = picture(kind, width, height)

@@ -101,8 +101,11 @@ label { color: inherit; }
 .face { background: #4a4a50; color: #f3f3f4; border-radius: 18px; min-width: 36px; min-height: 36px; font-weight: 700; }
 .face.done { background: @bar_accent; color: #161617; }
 .photo { border-radius: 18px; }
-.photo.locked { filter: grayscale(1) brightness(0.5); }
-.tick { min-width: 12px; min-height: 12px; border-radius: 8px; background: @bar_accent; color: #161617; border: 2px solid #262628; }
+.tile, .art { border-radius: 6px; min-width: 104px; min-height: 58px; background: #4a4a50; }
+.tile.done { background: @bar_accent; color: #161617; }
+.art { background: #1c1c1e; }
+.art.locked { filter: saturate(0.75) brightness(0.82); }
+.lock { min-width: 20px; min-height: 20px; border-radius: 10px; margin: 4px; background: rgba(18, 18, 20, 0.85); }
 .dot { min-width: 10px; min-height: 10px; border-radius: 7px; background: #8a8a8f; border: 2px solid #262628; }
 .dot.online { background: #6ccb5f; }
 .dot.away { background: #f0b429; }
@@ -134,7 +137,7 @@ window.passive.square { background: #1c1c1e; }
 .counter .value { font-weight: 700; font-size: 16px; font-feature-settings: 'tnum'; }
 .microphone { padding: 5px; border-radius: 15px; background: rgba(28, 28, 30, 0.78); color: #ff9d96; }
 .square .microphone { border-radius: 0; }
-.notice { padding: 12px 18px 12px 14px; border-radius: 34px; }
+.notice { padding: 10px 20px 10px 10px; border-radius: 14px; }
 .square .notice { border-radius: 0; }
 ";
 

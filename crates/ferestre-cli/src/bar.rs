@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::{bail, Context, Result};
 use ferestre_core::accounts::{Profiles, Selection};
+use ferestre_core::bar::desktop::{overlay_file, Desktop};
 use ferestre_core::bar::launch::{Folder, Game, Prefix, Session};
 use ferestre_core::bar::start::{self as overlay_start, keep_overlay, Program};
 use ferestre_core::bar::{self, layer_shell, trigger, DIR_ENV};
@@ -51,7 +52,8 @@ impl Prepared {
     }
 }
 
-/// Make the launch's folder, when the bar is on and the launch may have it.
+/// Make the launch's folder, when the bar is on, the launch may have it and
+/// this desktop can show it. Otherwise nothing is made, waited for or changed.
 /// `wait_for_wine` waits a little for a Wine session an earlier launch left in
 /// the prefix, and says whether there is none any more.
 pub fn prepare(
@@ -65,6 +67,12 @@ pub fn prepare(
         false
     });
     if !bar::eligible(enabled, options) {
+        return None;
+    }
+    // Whether the compositor really has layer-shell is for the overlay to see.
+    let wayland = paths.var("WAYLAND_DISPLAY").is_some();
+    if let Some(problem) = Desktop::of_session(paths, wayland).problem() {
+        eprintln!("-- the in-game bar is off for this launch. {problem}");
         return None;
     }
     let folder = runtime_dir(paths).and_then(|dir| Folder::create(&dir));
@@ -185,8 +193,8 @@ fn count_frames(plan: &mut launch::Plan, paths: &Paths, of: &Launching) {
         let own = || paths.var(name).map(str::to_string);
         recipe.env.get(name).cloned().or_else(own)
     };
+    // The bar's own widget says that there is no frame rate, and why.
     if wrapped || !frames::allowed(of.game_dir, &recipe.executable, requested) {
-        eprintln!("-- the in-game bar shows no frame rate for this game");
         return;
     }
     let ours = layer.to_string_lossy().into_owned();
@@ -215,17 +223,6 @@ fn layer_dir(paths: &Paths) -> Option<PathBuf> {
     dir.join("share/vulkan/implicit_layer.d")
         .is_dir()
         .then_some(dir)
-}
-
-/// The overlay beside this program, or named by `FERESTRE_OVERLAY`.
-fn overlay_file(paths: &Paths) -> Option<PathBuf> {
-    let file = match paths.var("FERESTRE_OVERLAY") {
-        Some(file) => PathBuf::from(file),
-        None => std::env::current_exe()
-            .ok()?
-            .with_file_name("ferestre-overlay"),
-    };
-    file.is_file().then_some(file)
 }
 
 /// Whether an AppImage's folder is what `--appimage-extract-and-run` makes, by

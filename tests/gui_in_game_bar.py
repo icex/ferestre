@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Settings, "In-game bar", through the real window.
 
-Off by default; turning it on agrees on a shortcut, with the X server or with a
-stand-in for the desktop's shortcut service, and shows the keys it got; the
-controller button is kept; the command to bind is this Ferestre's; where the
-bar cannot work, the switch says why and cannot be turned on; and turning it off
-ends a call in a bar that runs. No game, no overlay and no real desktop service
-is involved.
+On by default; the first window says so once, with a button that leads there;
+turning it off is kept, ends a call in a bar that runs, and is undone by
+turning it on again. Nothing asks for a shortcut by itself: the player sets one
+up with the X server or with a stand-in for the desktop's shortcut service, and
+the keys it got are shown. The controller button is kept; the command to bind is
+this Ferestre's; and where the bar cannot work, Settings says why. No game, no
+overlay and no real desktop service is involved.
 
     tests/gui_in_game_bar.py [--binary target/debug/ferestre-gui]
 """
@@ -25,6 +26,7 @@ import time
 import gui_smoke as s
 from controller_driver import start_window_manager
 
+NEWS = "New: the in-game bar (experimental)."
 REASON = "This package of Ferestre comes without the in-game bar."
 
 
@@ -53,7 +55,7 @@ def running_bar(folder):
 
 
 class Window:
-    def __init__(self, home, binary, **extra):
+    def __init__(self, home, binary, settings=True, **extra):
         self.home = home
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
                    XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
@@ -66,7 +68,7 @@ class Window:
         for name in ("http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY"):
             env[name] = "http://127.0.0.1:9"
         for name in ("APPDIR", "APPIMAGE", "SWAYSOCK", "GAMESCOPE_WAYLAND_DISPLAY",
-                     "XDG_CURRENT_DESKTOP"):
+                     "XDG_CURRENT_DESKTOP", "FERESTRE_OVERLAY"):
             if name not in extra:
                 env.pop(name, None)
         with (home / "gui.log").open("ab") as log:
@@ -74,14 +76,19 @@ class Window:
         self.app = s.find_app(self.process.pid, deadline())
         self.frame = self.wait(lambda r: next(iter(s.find_all(r, role="frame")), None), "window",
                                self.app)
-        s.select_in_list(self.frame, "Runtime")
-        self.shows("In-game bar")
+        if settings:
+            s.select_in_list(self.frame, "Runtime")
+            self.shows("In-game bar (experimental)")
 
     def wait(self, check, what, root=None):
         return s.wait_for(root or self.frame, check, what, deadline())
 
     def shows(self, text):
         return self.wait(lambda r: any(text in t for t in s.texts(r)), f"“{text}”")
+
+    def news(self):
+        """The notifications about the bar."""
+        return s.find_all(self.frame, role="alert", name_contains=NEWS)
 
     def switch(self):
         """The row's switch, and whether it is on."""
@@ -98,11 +105,24 @@ class Window:
         node = self.wait(find, "the in-game bar's switch")
         return node, node.get_state_set().contains(s.Atspi.StateType.CHECKED)
 
-    def point_at_switch(self):
-        """Click it with the pointer: whether that does anything says more
-        than the state GTK exports."""
-        s.press(self.switch()[0], self.process.pid)
-        time.sleep(0.7)
+    def is_in_view(self, node):
+        box, frame = (n.get_component_iface().get_extents(s.Atspi.CoordType.WINDOW)
+                      for n in (node, self.frame))
+        return box.height > 0 and box.y > 0 and box.y + box.height < frame.height
+
+    def key(self, keysym):
+        s.Atspi.generate_keyboard_event(keysym, None, s.Atspi.KeySynthType.SYM)
+
+    def type_shortcut(self, keys):
+        """With Tab from the switch to the row that X11 has, and Enter."""
+        def focused(root):
+            return next((n for n in s.find_all(root, role="text")
+                         if "Keyboard shortcut" in (n.get_name() or "")
+                         and n.get_state_set().contains(s.Atspi.StateType.FOCUSED)), None)
+        self.key(0xff09)
+        entry = self.wait(focused, "the shortcut's entry to have the focus")
+        s.Atspi.EditableText.set_text_contents(entry.get_editable_text_iface(), keys)
+        self.key(0xff0d)
 
     def close(self):
         self.process.terminate()
@@ -131,8 +151,13 @@ def main():
     shutil.copy2(binary, home / "bin/ferestre-gui")
     program = home / "bin/ferestre-gui"
     settings = home / "config/ferestre/settings.toml"
+    kept = home / "config/ferestre/window.json"
+    kept.parent.mkdir(parents=True)
+    # Lower than the Settings page.
+    kept.write_text('{"size": [1000, 600]}')
     state = home / "state/ferestre/in-game-bar-shortcut.json"
     saved = lambda: settings.read_text() if settings.exists() else ""  # noqa: E731
+    shortcut = lambda giver: json.loads(state.read_text()).get(giver) if state.exists() else None  # noqa: E731
     wm = window = portal = None
 
     def until(check, what):
@@ -147,22 +172,33 @@ def main():
         wm = start_window_manager()
 
         print("on X11")
-        window = Window(home, program)
+        window = Window(home, program, settings=False)
+        [news] = window.wait(lambda _: window.news(), "the notification about the bar")
+        s.check("press the xbox or ps button or super+shift+g in a game" in news.get_name().lower(),
+                f"the first window says that the bar is there, and how to open it: {news.get_name()}")
+        s.click_named(news, "Settings")
+        window.shows("In-game bar (experimental)")
         node, on = window.switch()
-        s.check(not on, "the bar is off until it is turned on", window.frame)
-        s.check("enabled" not in saved(), "and nothing was written")
+        s.check(on, "the bar is on from the start", window.frame)
+        window.wait(lambda _: window.is_in_view(window.switch()[0]), "its switch to come into view")
+        s.check(not window.news(), "the notification has gone")
         window.shows(f"{home}/bin/ferestre bar toggle")
-        s.check(not state.exists(), "no shortcut is asked for while it is off")
-        s.click(node)
-        until(lambda: "enabled = true" in saved(), "turning it on is kept")
-        until(lambda: state.exists() and json.loads(state.read_text())["x11"]["keys"] == "Super+Shift+G",
-              "and the shortcut was tried and is free")
+        s.check(not saved(), "nothing was written")
+        window.type_shortcut("Ctrl+Alt+F9")
+        until(lambda: 'shortcut = "Ctrl+Alt+F9"' in saved()
+              and shortcut("x11") == {"keys": "Ctrl+Alt+F9", "problem": None},
+              "keys that are typed are kept, tried and free")
+        s.click(window.switch()[0])
+        until(lambda: "enabled = false" in saved(), "turning the bar off is kept")
         window.close()
 
         window = Window(home, program)
-        _, on = window.switch()
-        s.check(on, "it is still on in the next window", window.frame)
+        s.check(not window.switch()[1], "it is still off in the next window", window.frame)
+        s.check(not window.news(), "which does not announce it")
+        s.click(window.switch()[0])
+        until(lambda: "enabled" not in saved(), "and can be turned on again")
         window.close()
+        s.check(json.loads(kept.read_text())["size"] == [1000, 600], "the window's size was left alone")
 
         print("with the desktop's shortcut service")
         # What X11 gave stays there, and is not shown for this service.
@@ -176,34 +212,39 @@ def main():
         wayland = {"WAYLAND_DISPLAY": "not-there"}
         portal.stdin.write("answer 1\n")
         window = Window(home, program, **wayland)
+        s.check(not window.news(), "the bar is announced once, and not in every window")
+        for turned in ("enabled = false", ""):
+            s.click(window.switch()[0])
+            until(lambda: turned in saved() and bool(turned) == ("enabled" in saved()),
+                  f"turned {'off' if turned else 'on'}")
+        time.sleep(1)
         window.shows("Not set up yet")
-        s.click(window.switch()[0])
+        s.check(not (home / "portal/calls").exists(), "the desktop was asked for nothing yet")
+        s.click_named(window.frame, "Set up…")
         window.shows("No keys were set: the desktop's question was cancelled or turned down.")
-        s.check("enabled = true" in saved(), "a refused shortcut leaves the bar on")
+        s.check(window.switch()[1] and not saved(), "a refused shortcut leaves the bar on")
         portal.stdin.write("answer 0\n")
         time.sleep(0.3)
         s.click_named(window.frame, "Set up…")
         window.shows("Meta+Shift+G")
-        s.check(True, "the keys the desktop gave are shown")
-        s.check(json.loads(state.read_text())["portal:"]["keys"] == "Meta+Shift+G", "and kept")
+        s.check(shortcut("portal:")["keys"] == "Meta+Shift+G", "the keys the desktop gave are shown, and kept")
         window.close()
 
         print("where it cannot work")
-        settings.unlink()
+        kept.unlink()
         (home / "bin/ferestre-overlay").unlink()
         window = Window(home, program, **wayland)
         window.shows(REASON)
-        window.point_at_switch()
-        s.check(not window.switch()[1] and not saved(), "it says why and cannot be turned on",
-                window.frame)
+        s.check(not window.news() and "announced" not in (kept.read_text() if kept.exists() else ""),
+                "it says why, and is not announced", window.frame)
         window.close()
+        # As it was written while the bar was off by default.
         settings.write_text("[in-game-bar]\nenabled = true\n")
         window = Window(home, program, **wayland)
-        s.check(window.switch()[1], "one turned on earlier shows as on", window.frame)
+        s.check(window.switch()[1], "one turned on earlier is on", window.frame)
         told = running_bar(home / "run/ferestre/bar")
-        window.point_at_switch()
-        until(lambda: "enabled = false" in saved() or "enabled" not in saved(),
-              "and the same click turns it off")
+        s.press(window.switch()[0], window.process.pid)
+        until(lambda: "enabled = false" in saved(), "a click turns it off")
         until(lambda: told == [{"version": 1, "ask": "end-chat", "why": "turned-off"}],
               "and ends a call in the bar that runs")
         log = (home / "gui.log").read_text()

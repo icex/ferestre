@@ -3,17 +3,18 @@
 what its game gets.
 
 The shipped CLI starts a local game through the shipped scripts, with stand-ins
-for Proton, Wine and the overlay. With the bar turned on in settings.toml the
-launch makes a private folder under XDG_RUNTIME_DIR, names it to the game, and
-registers with the overlay's socket; the overlay may ask for the game to be
-closed, which is one `taskkill` without `/F` and nothing after it. The rest is
-what must not happen: a socket or lock reaching the game, a launch waiting for
-an overlay that is missing, stuck or gone, a bar for a launch that keeps
-Steam's overlay, or any trace of it while the setting is off.
+for Proton, Wine and the overlay. The launch makes a private folder under
+XDG_RUNTIME_DIR, names it to the game, and registers with the overlay's socket;
+the overlay may ask for the game to be closed, which is one `taskkill` without
+`/F` and nothing after it. The rest is what must not happen: a socket or lock
+reaching the game, a launch waiting for an overlay that is stuck or gone, a bar
+for a launch that keeps Steam's overlay, or any trace of it with the bar turned
+off in settings.toml or on a desktop that cannot show it.
 
 The "game" is `sleep` under a Windows image name. Everything lives in a
-throwaway HOME and runtime folder under /var/tmp, no display or session bus is
-used, and the test ends only processes it started.
+throwaway HOME and runtime folder under /var/tmp, no session bus is used, the
+display the launch is told of is not there, and the test ends only processes it
+started.
 
     FERESTRE_BINARY=target/debug/ferestre python3 tests/test_bar_launch.py
 
@@ -162,7 +163,7 @@ class BarLaunch(unittest.TestCase):
         self.root = self.run_dir / "ferestre/bar"
         self.settings = home / "config/ferestre/settings.toml"
         self.settings.parent.mkdir(parents=True)
-        self.turn(True)
+        self.script(home / "no-bar", "#!/bin/sh\nexit 1\n")
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("XODUS_", "FERESTRE_", "STEAM_", "WINE", "XDG_"))
                     and k not in ("DISPLAY", "WAYLAND_DISPLAY")}
@@ -173,7 +174,7 @@ class BarLaunch(unittest.TestCase):
             XODUS_PROTON_DIR=str(runtime), XODUS_GAMES_DIR=str(self.games),
             XODUS_STEAM_DIR=str(home / "steam"), FERESTRE_TITLES=str(home / "titles"),
             XODUS_REPO_DIR=str(REPO), DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/no-bus",
-            FERESTRE_OVERLAY=str(home / "no-overlay"),
+            FERESTRE_OVERLAY=str(home / "no-bar"), DISPLAY=":not-there",
             # No screen, power or graphics questions to the machine.
             FERESTRE_NO_KEEP_AWAKE="1", FERESTRE_PERFORMANCE_READY="1", PROTON_USE_WINED3D="0")
 
@@ -198,8 +199,8 @@ state = "untested"
 summary = "Private fixture"
 ''')
 
-    def turn(self, on):
-        self.settings.write_text("[in-game-bar]\nenabled = true\n" if on else "")
+    def turn_off(self):
+        self.settings.write_text("[in-game-bar]\nenabled = false\n")
 
     def overlay(self):
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -359,7 +360,7 @@ summary = "Private fixture"
         self.assertEqual(self.calls("wine-calls"), "")
 
     def test_a_missing_stuck_or_crashed_overlay_does_not_hold_a_launch(self):
-        # Missing at first. The game starts, and is registered once there is
+        # Not there at first. The game starts, and is registered once there is
         # one, again after that one crashed.
         run = self.launch()
         self.seen(run)
@@ -398,15 +399,52 @@ summary = "Private fixture"
         self.assertNotEqual(first, second)
         self.assertEqual([p.name for p in self.folders()], [second])
 
+    def whole(self, *args, **env):
+        """A launch from its start to its end: what its game saw, and what it
+        said."""
+        run = self.launch(*args, **env)
+        seen = self.seen(run)
+        self.end_game()
+        self.assertEqual(run.wait(25), 0, self.errors())
+        # A pipe has another number in every launch.
+        fds = {fd: to.split(":")[0] for fd, to in seen["fds"].items()}
+        return {"env": seen["env"], "fds": fds}, self.errors().splitlines()
+
     def test_there_is_no_bar_when_off_or_when_steams_overlay_is_kept(self):
-        for enabled, args in ((False, ()), (True, ("--steam",))):
-            with self.subTest(enabled=enabled, args=args):
-                self.turn(enabled)
-                run = self.launch(*args, FERESTRE_BAR_DIR="/run/another/launch")
-                self.assertNotIn("FERESTRE_BAR_DIR", self.seen(run)["env"])
+        for args in (("--steam",), ()):
+            with self.subTest(args=args):
+                if not args:
+                    self.turn_off()
+                seen, said = self.whole(*args, FERESTRE_BAR_DIR="/run/another/launch")
+                self.assertNotIn("FERESTRE_BAR_DIR", seen["env"])
                 self.assertFalse(self.root.exists(), "a folder was made")
-                self.end_game()
-                run.wait(25)
+                self.assertNotIn("in-game bar", "\n".join(said))
+
+    def test_where_it_cannot_be_shown_a_launch_says_so_once_and_is_as_with_it_off(self):
+        # A system without the layer-shell library.
+        (self.home / "bin").mkdir()
+        self.script(self.home / "bin/ldconfig", "#!/bin/sh\necho '0 libs found'\n")
+        self.env["PATH"] = f"{self.home}/bin:{self.env['PATH']}"
+        self.layer()
+        cases = {
+            "comes without the in-game bar": {"FERESTRE_OVERLAY": str(self.home / "no-overlay")},
+            "does not work in a Gamescope session": {"XDG_CURRENT_DESKTOP": "gamescope"},
+            "no way to show something over a game": {"DISPLAY": ""},
+            "needs the gtk4-layer-shell library": {"SWAYSOCK": "/not-there",
+                                                   "WAYLAND_DISPLAY": "not-there"},
+            "XDG_RUNTIME_DIR is not set": {"XDG_RUNTIME_DIR": ""},
+        }
+        on = {says: self.whole(**env) for says, env in cases.items()}
+        self.assertFalse(self.root.exists(), "a folder was made")
+        self.turn_off()
+        for says, env in cases.items():
+            with self.subTest(says):
+                seen, said = on[says]
+                about = [line for line in said if "in-game bar" in line]
+                self.assertEqual(len(about), 1, said)
+                self.assertIn(says, about[0])
+                said.remove(about[0])
+                self.assertEqual((seen, said), self.whole(**env))
 
     def test_a_bar_that_cannot_be_set_up_does_not_fail_the_launch(self):
         self.root.mkdir(parents=True)
@@ -492,8 +530,10 @@ with open({str(out)!r}, "a") as f:
 
     def test_the_overlay_is_started_with_only_what_it_needs(self):
         starts = self.overlay_program("sys.exit(1)")
-        run = self.launch(SWAYSOCK="/run/sway.sock", LD_PRELOAD="", STEAM_COMPAT_APP_ID="1",
-                          XDG_CURRENT_DESKTOP="sway", MY_SECRET="private")
+        run = self.launch(SWAYSOCK="/run/sway.sock", WAYLAND_DISPLAY="not-there",
+                          FERESTRE_LAYER_SHELL_LIBRARY="/not-there", LD_PRELOAD="",
+                          STEAM_COMPAT_APP_ID="1", XDG_CURRENT_DESKTOP="sway",
+                          MY_SECRET="private")
         game = self.seen(run)["pid"]
         self.until(lambda: "this desktop cannot show it" in self.errors())
         [[args, env, cwd, own_group, fds]] = starts()
@@ -770,7 +810,7 @@ exec {second}/AppRun "$@"
 
     def test_the_frame_counter_is_off_with_the_bar(self):
         self.layer()
-        self.turn(False)
+        self.turn_off()
         run = self.launch(FERESTRE_BAR_FRAMES="1")
         self.assertNotIn("FERESTRE_BAR_FRAMES", self.seen(run)["env"])
 

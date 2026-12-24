@@ -3,9 +3,9 @@
 //! Today `[dlssnr] dll-url`, the one place a download URL for
 //! `nvngx_dlssnr.dll` may come from besides [`DLL_URL_ENV`] (this repository
 //! never holds such a URL), and `[dlssnr] menu-key`, the key that opens
-//! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled` turns
-//! the in-game bar on; it is off until then. `[in-game-bar] shortcut` and
-//! `button` say what opens it.
+//! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled = false`
+//! turns the in-game bar off; it is on until then. `[in-game-bar] shortcut`
+//! and `button` say what opens it.
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
@@ -112,11 +112,11 @@ pub fn dlssnr_menu_key(config_dir: &Path) -> Result<String> {
 }
 
 /// `[in-game-bar] enabled`: whether games are started with the in-game bar.
-/// Off unless the file says `true`.
+/// On unless the file says `false`.
 pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
     let table = read(config_dir)?;
     match table.get(BAR).and_then(|t| t.get(ENABLED)) {
-        None => Ok(false),
+        None => Ok(true),
         Some(value) => value.as_bool().ok_or_else(|| {
             anyhow!(
                 "{}: [{BAR}] {ENABLED} is not true or false",
@@ -126,10 +126,10 @@ pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
     }
 }
 
-/// Turn the in-game bar on or off for the games started from now on. Off is
-/// the default, so it removes the key.
+/// Turn the in-game bar on or off for the games started from now on. On is the
+/// default, so it removes the key.
 pub fn set_in_game_bar(config_dir: &Path, on: bool) -> Result<()> {
-    set(config_dir, BAR, ENABLED, on.then_some(true))
+    set(config_dir, BAR, ENABLED, (!on).then_some(false))
 }
 
 /// One key of `[in-game-bar]` that is text, read by `parse`.
@@ -328,17 +328,17 @@ mod tests {
             in_game_bar_shortcut(c).unwrap().to_string(),
             Shortcut::DEFAULT
         );
-        set_in_game_bar(c, true).unwrap();
+        set_in_game_bar(c, false).unwrap();
         set_in_game_bar_button(c, Button::ViewMenu).unwrap();
         set_in_game_bar_shortcut(c, &Shortcut::parse("ctrl+f9").unwrap()).unwrap();
-        assert!(in_game_bar(c).unwrap());
+        assert!(!in_game_bar(c).unwrap());
         assert_eq!(in_game_bar_button(c).unwrap(), Button::ViewMenu);
         assert_eq!(in_game_bar_shortcut(c).unwrap().to_string(), "Ctrl+F9");
         set_in_game_bar_button(c, Button::Xbox).unwrap();
         set_in_game_bar_shortcut(c, &default_shortcut()).unwrap();
         assert_eq!(
             std::fs::read_to_string(c.join(FILE)).unwrap(),
-            "[in-game-bar]\nenabled = true\n"
+            "[in-game-bar]\nenabled = false\n"
         );
         std::fs::write(
             c.join(FILE),
@@ -354,18 +354,23 @@ mod tests {
     }
 
     #[test]
-    fn the_in_game_bar_is_off_until_turned_on() {
+    fn the_in_game_bar_is_on_until_turned_off() {
         let config = tempfile::tempdir().unwrap();
         let c = config.path();
-        assert!(!in_game_bar(c).unwrap(), "off by default");
+        assert!(in_game_bar(c).unwrap(), "on by default");
         set_dlssnr_menu_key(c, Some("End")).unwrap();
+        assert!(in_game_bar(c).unwrap());
+        set_in_game_bar(c, false).unwrap();
         assert!(!in_game_bar(c).unwrap());
+        let text = std::fs::read_to_string(c.join(FILE)).unwrap();
+        assert!(text.contains("enabled = false"), "{text}");
+        assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
         set_in_game_bar(c, true).unwrap();
         assert!(in_game_bar(c).unwrap());
         assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
-        set_in_game_bar(c, false).unwrap();
-        assert!(!in_game_bar(c).unwrap());
-        assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
+        // As it was written while the bar was off by default.
+        std::fs::write(c.join(FILE), "[in-game-bar]\nenabled = true\n").unwrap();
+        assert!(in_game_bar(c).unwrap());
         std::fs::write(c.join(FILE), "[in-game-bar]\nenabled = \"yes\"\n").unwrap();
         let err = in_game_bar(c).unwrap_err().to_string();
         assert!(err.contains("enabled"), "{err}");

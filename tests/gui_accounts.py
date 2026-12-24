@@ -121,8 +121,10 @@ summary="Synthetic account fixture"
     shutil.copy2(binary,home/"bin/ferestre-gui")
     (home/"bin/ferestre").symlink_to(binary.with_name("ferestre"))
     write(home/"bin/ferestre-chat",CHAT,True)
-    # A picture of a friend, from the in-game bar.
+    # What the in-game bar keeps: a picture of a friend, and the last lists.
     write(home/"cache/ferestre/bar-pictures"/("ab"*32),"picture")
+    for player in (OWNER,PLAYER):
+        write(home/"cache/ferestre/bar-lists"/player/"friends.json","{}")
     env=dict(os.environ,HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),XDG_STATE_HOME=str(home/"state"),XDG_CACHE_HOME=str(home/"cache"),
         XODUS_CLI_DIR=str(home/"client"),XODUS_GAMES_DIR=str(home/"games"),XODUS_PROTON_DIR=str(home/"runtime"),XODUS_RUNTIME_DIR=str(home/"s"),
         FERESTRE_TITLES=str(home/"titles"),GTK_A11Y="atspi",HTTPS_PROXY="http://127.0.0.1:9",HTTP_PROXY="http://127.0.0.1:9",ALL_PROXY="http://127.0.0.1:9")
@@ -131,6 +133,8 @@ summary="Synthetic account fixture"
     # Its own application id, so a Ferestre already open on this desktop
     # is not the instance that receives the activation.
     env["FERESTRE_APPLICATION_ID"]="io.github.icex.ferestre.AccountTest"
+    # The in-game bar is on unless it is turned off: none for these launches.
+    env["FERESTRE_OVERLAY"]=str(home/"no-bar")
     return env
 
 
@@ -250,6 +254,8 @@ def main():
         chat=[json.loads(line) for line in (home/"chat.log").read_text().splitlines()]
         s.check(chat==[{"args":["--forget-player",PLAYER],"signed_in":[OWNER,PLAYER]}]*2,"the Player's chat was forgotten first, once it had closed")
         s.check(not list((home/"cache/ferestre/bar-pictures").iterdir()),"and the pictures of the Player's friends")
+        lists=lambda:[p.name for p in (home/"cache/ferestre/bar-lists").iterdir()]
+        s.check(lists()==[OWNER],"and the Player's friends and achievements, but nobody else's")
         s.wait_for(frame,lambda root:any("Store: Owner Fixture" in t for t in s.texts(root)),"Store identity after Player sign-out",time.monotonic()+20)
         s.check(any("Purchased" in t for t in s.texts(frame)),"Player sign-out preserves Store library access labels",frame)
         s.wait_for(frame,lambda root:any("Player Fixture (signed out)" in t for t in s.texts(root)),"signed-out Player label",time.monotonic()+20)
@@ -266,6 +272,7 @@ def main():
         s.wait_for(frame,lambda root:not json.loads((home/"profiles.json").read_text())["profiles"][0]["signed_in"],"Store sign-out",time.monotonic()+20)
         chat=[json.loads(line) for line in (home/"chat.log").read_text().splitlines()]
         s.check(chat[2:]==[{"args":["--forget-player",OWNER],"signed_in":[OWNER]}],"signing out in the account menu forgets that account's chat too")
+        s.check(lists()==[],"and its lists")
         s.wait_for(frame,lambda root:any("Store: signed out" in t for t in s.texts(root)),"signed-out Store label",time.monotonic()+20)
         s.click_named(frame,"Close")
         s.check(gui.wait(timeout=10)==0,"account test window closes")

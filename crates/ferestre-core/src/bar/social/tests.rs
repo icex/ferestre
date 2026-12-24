@@ -51,9 +51,28 @@ impl Client {
             client: self.program(),
             player: Some(PLAYER.into()),
             title_id: Some("1805377176".into()),
-            pictures: self.0.path().join("pictures"),
+            cache: self.0.path().join("cache"),
             language: None,
         }
+    }
+
+    /// As the next process would: it remembers nothing of this one.
+    fn next(&self) -> Client {
+        let next = Client::new();
+        let cache = next.0.path().join("cache");
+        std::os::unix::fs::symlink(self.0.path().join("cache"), cache).unwrap();
+        next
+    }
+
+    /// What is on the disk for the Player.
+    fn saved(&self) -> Vec<String> {
+        let dir = saved::dir(&self.config().cache, PLAYER);
+        let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let mut names: Vec<String> = files
+            .map(|file| file.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     fn start(&self) -> Session {
@@ -61,6 +80,10 @@ impl Client {
     }
 
     fn start_as(&self, config: Config, second: Duration) -> Session {
+        self.start_with(config, second, |_| Err(Miss::Gone))
+    }
+
+    fn start_with(&self, config: Config, second: Duration, fetch: Fetch) -> Session {
         let (sender, updates) = mpsc::channel();
         let timing = Timing {
             second,
@@ -70,7 +93,7 @@ impl Client {
         let send = move |update| {
             let _ = sender.send(update);
         };
-        let social = Social::start_with(config, timing, |_| None, Box::new(send)).unwrap();
+        let social = Social::start_with(config, timing, fetch, Box::new(send)).unwrap();
         Session { social, updates }
     }
 }
@@ -131,6 +154,27 @@ impl Session {
             }
             (there == [true; 2]).then_some(())
         });
+    }
+
+    /// Both lists, as they are read when the game starts.
+    fn first_lists(&self) {
+        self.both(
+            "the first lists",
+            |s| s.status != Status::Loading,
+            |s| s.status != Status::Loading,
+        );
+    }
+
+    /// Forget what came so far.
+    fn drain(&self) {
+        self.updates.try_iter().for_each(drop);
+    }
+
+    fn picture(&self, what: &str) -> Option<PathBuf> {
+        self.wait(what, |update| match update {
+            Update::Picture { path, .. } => Some(path.clone()),
+            _ => None,
+        })
     }
 
     fn show_friends(&self, shown: bool) {
@@ -199,17 +243,25 @@ fn error(command: &str, code: &str, retry_after: Option<u64>) -> String {
 }
 
 #[test]
-fn a_shown_widget_gets_the_list_and_a_hidden_one_asks_for_nothing() {
+fn the_lists_are_read_once_when_the_game_starts() {
     let client = Client::new();
     let session = client.start();
-    wait_for("the watch", || client.calls("achievements watch") == 1);
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(client.calls("friends"), 0);
-    assert_eq!(client.calls("achievements list"), 0);
+    let mut both = (None, None);
+    let (state, achievements) = session.wait("the lists", |update| {
+        match update {
+            Update::Friends(state) => both.0 = Some(state.clone()),
+            Update::Achievements(state) => both.1 = Some(state.clone()),
+            _ => {}
+        }
+        both.0.clone().zip(both.1.clone())
+    });
+    // Their widgets are hidden: 30 of the test's seconds are 300 ms.
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(client.calls("friends"), 1);
+    assert_eq!(client.calls("achievements list"), 1);
+    assert_eq!(client.calls("achievements watch"), 1);
 
-    session.show_friends(true);
-    session.friends("loading", |s| s.status == Status::Loading);
-    let state = session.friends("the list", |s| s.status == Status::Ready);
+    assert_eq!(state.status, Status::Ready);
     assert_eq!(state.items.len(), 2, "one odd entry cost the rest");
     assert_eq!(state.online(), 1);
     let first = &state.items[0];
@@ -218,9 +270,8 @@ fn a_shown_widget_gets_the_list_and_a_hidden_one_asks_for_nothing() {
     assert_eq!(state.items[1].state, None, "hidden is not offline");
     assert!(state.as_of.is_some() && !state.stale && state.failure.is_none());
 
-    session.show_achievements(true);
-    let state = session.achievements("the list", |s| s.status == Status::Ready);
-    assert_eq!(state.items.len(), 3);
+    let state = achievements;
+    assert_eq!((state.items.len(), state.status), (3, Status::Ready));
     assert_eq!((state.unlocked, state.gamerscore.possible), (0, 60));
     assert_eq!(state.items[1].progress.as_ref().unwrap().percent, 40);
     assert_eq!(state.items[2].name, None);
@@ -231,6 +282,30 @@ fn a_shown_widget_gets_the_list_and_a_hidden_one_asks_for_nothing() {
         "--profile {PLAYER} achievements list --json --title-id 1805377176\n"
     )));
     session.finish();
+
+    let client = Client::new();
+    client.set("friends", "hang");
+    let session = client.start();
+    session.show_friends(true);
+    let state = session.friends("loading", |_| true);
+    assert_eq!((state.status, state.stale), (Status::Loading, false));
+    session.finish();
+}
+
+#[test]
+fn a_first_read_that_fails_is_tried_again_but_not_for_ever() {
+    let client = Client::new();
+    client.set("friends", &error("friends", "network", None));
+    client.set("list", &error("achievements", "forbidden", None));
+    // The waits are 30, 60, 120 and 240 of these seconds.
+    let session = client.start_as(client.config(), Duration::from_millis(1));
+    wait_for("the last try", || client.calls("friends") == 5);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(client.calls("friends"), 5);
+    assert_eq!(client.calls("achievements list"), 1, "it takes a person");
+    session.show_friends(true);
+    wait_for("another try", || client.calls("friends") > 5);
+    session.finish();
 }
 
 #[test]
@@ -238,10 +313,11 @@ fn a_list_is_read_again_at_the_pace_asked_for_and_only_while_shown() {
     let client = Client::new();
     client.set("friends", &friends(50));
     let session = client.start();
-    session.show_friends(true);
     session.friends("the list", |s| s.status == Status::Ready);
     // 50 of the test's seconds are 500 ms.
     let first = Instant::now();
+    session.show_friends(true);
+    session.friends("the same list", |s| s.status == Status::Ready);
     session.friends("the next", |s| s.status == Status::Ready);
     assert!(first.elapsed() >= Duration::from_millis(450), "too soon");
     session.show_friends(false);
@@ -263,9 +339,10 @@ fn a_short_refresh_after_is_not_believed() {
     let client = Client::new();
     client.set("friends", &friends(0));
     let session = client.start();
-    session.show_friends(true);
     session.friends("the list", |s| s.status == Status::Ready);
     let first = Instant::now();
+    session.show_friends(true);
+    session.friends("the same list", |s| s.status == Status::Ready);
     session.friends("the next", |s| s.status == Status::Ready);
     assert!(first.elapsed() >= Duration::from_millis(250), "too soon");
     session.finish();
@@ -355,9 +432,8 @@ fn an_answer_that_makes_no_sense_is_a_bad_response() {
 fn a_wait_xbox_asks_for_is_kept_across_closing_and_other_games() {
     let client = Client::new();
     client.set("friends", &error("friends", "throttled", Some(100)));
-    let session = client.start();
-    session.show_friends(true);
     let started = Instant::now();
+    let session = client.start();
     let throttled = |s: &FriendsState| matches!(s.status, Status::Throttled { .. });
     session.friends("throttled", throttled);
     client.set("friends", &friends(30));
@@ -388,9 +464,8 @@ fn a_wait_for_achievements_is_kept_for_the_next_game() {
     let throttled = |s: &AchievementsState| matches!(s.status, Status::Throttled { .. });
     let client = Client::new();
     client.set("list", &error("achievements", "throttled", Some(200)));
-    let session = client.start();
     let shown = Instant::now();
-    session.show_achievements(true);
+    let session = client.start();
     session.achievements("throttled", throttled);
     session.finish();
     client.set("list", &list(false));
@@ -416,20 +491,26 @@ fn a_wait_the_watch_was_given_holds_for_the_list() {
         ("network", false),
     ] {
         let client = Client::new();
+        // One that is not tried again until somebody looks.
+        client.set("list", &error("achievements", "forbidden", None));
+        let session = client.start();
+        let forbidden = Some(Failure::Forbidden);
+        session.achievements("the first read", |s| s.failure == forbidden);
+        client.set("list", &list(false));
+        let started = Instant::now();
         let retrying = json!({"event": "retrying", "reason": reason, "in": 200});
+        client.add_to_watch(&retrying.to_string());
         // What follows it shows that it was read.
         let next = json!({"event": "unlocked", "achievement": achievement("9", true)});
-        client.set("watch", &format!("{retrying}\n{next}\n"));
-        let started = Instant::now();
-        let session = client.start();
+        client.add_to_watch(&next.to_string());
         session.wait("the next line", |update| {
             matches!(update, Update::Unlocked(_)).then_some(())
         });
         session.show_achievements(true);
-        let state = session.achievements("an answer", |s| s.status != Status::Loading);
+        let state = session.achievements("an answer", |s| s.failure != forbidden);
         if waits {
             assert_eq!(state.failure, Some(Failure::parse(reason)));
-            assert_eq!(client.calls("achievements list"), 0, "{reason}");
+            assert_eq!(client.calls("achievements list"), 1, "{reason}");
             session.achievements("the list", |s| s.status == Status::Ready);
             let waited = started.elapsed();
             assert!(waited >= Duration::from_secs(2), "{reason}: {waited:?}");
@@ -531,6 +612,7 @@ fn trying_again_cuts_only_our_own_wait_short() {
     // after the last request.
     let session = client.start_as(client.config(), Duration::from_millis(200));
     let asked = Instant::now();
+    session.first_lists();
     session.show_friends(true);
     session.show_achievements(true);
     session.both(
@@ -583,6 +665,7 @@ fn trying_again_keeps_a_wait_xbox_asked_for() {
     client.set("friends", &friends(30));
     client.set("list", &list(false));
     std::thread::sleep(Duration::from_millis(200));
+    session.drain();
     session.social.send(SocialCommand::RefreshFriends);
     let state = session.friends("the wait that is left", |_| true);
     let Status::Throttled { retry_after_s } = state.status else {
@@ -830,8 +913,10 @@ fn stopping_waits_for_the_last_unlock() {
     let last = json!({"event": "unlocked", "achievement": achievement("1", true)});
     client.set("last", &format!("{last}\n"));
     let session = client.start();
+    let is_list = |u: &Update| matches!(u, Update::Friends(_) | Update::Achievements(_));
     wait_for("the watch", || client.calls("achievements watch") == 1);
-    let updates = session.finish();
+    let mut updates = session.finish();
+    updates.retain(|update| !is_list(update));
     assert!(
         matches!(&updates[..], [Update::Unlocked(_), Update::Finished]),
         "{updates:?}"
@@ -844,7 +929,7 @@ fn stopping_waits_for_the_last_unlock() {
     let Session { social, updates } = client.start();
     wait_for("the watch", || client.calls("achievements watch") == 1);
     drop(social);
-    let updates: Vec<Update> = updates.iter().collect();
+    let updates: Vec<Update> = updates.iter().filter(|update| !is_list(update)).collect();
     assert!(matches!(
         &updates[..],
         [Update::Unlocked(_), Update::Finished]
@@ -865,7 +950,8 @@ fn a_watch_that_does_not_stop_is_ended() {
         let _ = sender.send(update);
     };
     let config = client.config();
-    let social = Social::start_with(config, timing, |_| None, Box::new(send)).unwrap();
+    let fetch: Fetch = |_| Err(Miss::Gone);
+    let social = Social::start_with(config, timing, fetch, Box::new(send)).unwrap();
     wait_for("the watch", || client.calls("achievements watch") == 1);
     std::thread::sleep(Duration::from_millis(100));
     let started = Instant::now();
@@ -891,12 +977,14 @@ fn a_watch_that_crashes_is_started_again_and_one_that_gives_up_is_not() {
     let fatal = r#"{"schema":1,"event":"error","fatal":true,"code":"signed-out"}"#;
     client.set("watch", &format!("{fatal}\n"));
     client.set("watch-exit", "1");
+    client.set("list", &error("achievements", "signed-out", None));
     let session = client.start();
     wait_for("the watch", || client.calls("achievements watch") == 1);
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(client.calls("achievements watch"), 1);
     // The account works again.
     client.set("watch", "{\"schema\":1,\"event\":\"baseline\"}\n");
+    client.set("list", &list(false));
     std::fs::remove_file(client.0.path().join("watch-exit")).unwrap();
     session.show_achievements(true);
     session.achievements("the watch", |s| s.watching);
@@ -936,8 +1024,15 @@ fn neither_a_token_nor_an_xuid_gets_through() {
         said += &serde_json::to_string(&update).unwrap();
         said += &format!("{update:?}");
     }
-    assert!(said.contains("Synthetic One"));
-    assert!(!said.contains("2533274800000001") && !said.contains("secret of"));
+    let private = |said: &str| said.contains("2533274800000001") || said.contains("secret of");
+    assert!(said.contains("Synthetic One") && !private(&said));
+    let saved = client.saved();
+    assert_eq!(saved, ["1805377176.json", "friends.json"]);
+    for name in saved {
+        let file = saved::dir(&client.config().cache, PLAYER).join(name);
+        let kept = std::fs::read_to_string(file).unwrap();
+        assert!(kept.contains("items") && !private(&kept), "{kept}");
+    }
 }
 
 /// They name the Store account, which must not decide whose friends these are.
@@ -948,7 +1043,7 @@ fn a_launchs_account_variables_do_not_reach_the_client() {
     let worker = Worker::new(
         client.config(),
         TIMING,
-        |_| None,
+        |_| Err(Miss::Gone),
         Box::new(|_| {}),
         messages,
     );
@@ -979,120 +1074,407 @@ fn states_survive_json() {
     );
 }
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of it";
+// What stays on the disk.
 
-#[test]
-fn only_https_hosts_on_the_internet_are_asked_for_pictures() {
-    let ok = |url| picture_url(url);
-    assert_eq!(
-        ok("https://images-eds-ssl.xboxlive.com/image?url=a.B_c").as_deref(),
-        Some("https://images-eds-ssl.xboxlive.com/image?url=a.B_c")
-    );
-    assert_eq!(
-        ok("http://Pictures.example.com/1").as_deref(),
-        Some("https://pictures.example.com/1")
-    );
-    for url in [
-        "",
-        "file:///etc/passwd",
-        "ftp://pictures.example.com/1",
-        "https://",
-        "https://localhost/1",
-        "https://printer.local/1",
-        "https://127.0.0.1/1",
-        "https://127.1/1",
-        "https://0x7f.0.0.0x1/1",
-        "https://[::1]/1",
-        "https://pictures.example.com:8443/1",
-        "https://user@pictures.example.com/1",
-        "https://pictures.example.com\\@127.0.0.1/1",
-        "https://pictures..com/1",
-    ] {
-        assert_eq!(picture_url(url), None, "{url}");
-    }
+/// Changes one of the files as time does, or an accident.
+fn change(client: &Client, name: &str, change: impl FnOnce(&mut Value)) {
+    let path = saved::dir(&client.config().cache, PLAYER).join(name);
+    let mut file = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut file);
+    std::fs::write(path, file.to_string()).unwrap();
 }
 
-#[test]
-fn xboxs_own_host_is_asked_for_a_size_it_makes() {
-    let url = "https://images-eds-ssl.xboxlive.com/image?url=x&format=png";
-    assert!(sized(url, 60).ends_with("?url=x&format=png&w=64&h=64"));
-    let other = "https://images-eds.example.com/1";
-    assert_eq!(sized(other, 60), other);
-}
+const TITLE_FILE: &str = "1805377176.json";
+const BOTH_FILES: [&str; 2] = [TITLE_FILE, "friends.json"];
 
 #[test]
-fn a_picture_is_fetched_once_and_only_a_picture_is_kept() {
-    use std::sync::atomic::AtomicUsize;
-    static FETCHED: AtomicUsize = AtomicUsize::new(0);
-    fn fetch(url: &str) -> Option<Vec<u8>> {
-        FETCHED.fetch_add(1, Ordering::SeqCst);
-        match url.rsplit('/').next()? {
-            "page" => Some(b"<html>".to_vec()),
-            "huge" => Some([PNG, &vec![0; MAX_PICTURE as usize]].concat()),
-            "gone" => None,
-            _ => Some(PNG.to_vec()),
-        }
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path().join("pictures");
-    let get = |name: &str| {
-        let url = format!("https://pictures.example.com/{name}");
-        picture(&dir, &url, 64, fetch)
-    };
-    let path = get("1").unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), PNG);
-    assert_eq!(get("1"), Some(path.clone()));
-    assert_eq!(FETCHED.load(Ordering::SeqCst), 1);
-    for name in ["page", "huge", "gone"] {
-        assert_eq!(get(name), None, "{name}");
-    }
-    assert_eq!(cached_pictures(&dir).len(), 1);
-    std::fs::write(dir.join("notes"), "mine").unwrap();
-    forget_pictures(&dir);
-    assert!(!path.exists() && dir.join("notes").exists());
-}
-
-#[test]
-fn the_longest_unused_pictures_make_room() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = |n: u8| dir.path().join(format!("{n:064x}"));
-    for n in 1..=3 {
-        std::fs::write(file(n), [0; 100]).unwrap();
-        let used = SystemTime::now() - Duration::from_secs(u64::from(n) * 60);
-        let opened = std::fs::File::options().append(true).open(file(n)).unwrap();
-        opened.set_modified(used).unwrap();
-    }
-    std::fs::write(dir.path().join("notes"), [0; 1000]).unwrap();
-    make_room(dir.path(), 100, 400);
-    assert!(file(3).exists(), "there was room");
-    make_room(dir.path(), 100, 300);
-    assert!(!file(3).exists() && file(2).exists() && file(1).exists());
-    assert!(dir.path().join("notes").exists());
-}
-
-#[test]
-fn a_picture_that_is_asked_for_is_answered() {
+fn the_last_lists_are_shown_at_once_also_offline() {
     let client = Client::new();
     let session = client.start();
-    let url = "https://127.0.0.1/1".to_string();
-    session.social.send(SocialCommand::Picture {
-        url: url.clone(),
-        px: 64,
-    });
-    let answer = session.wait("an answer", |update| match update {
-        Update::Picture { url, path } => Some((url.clone(), path.clone())),
-        _ => None,
-    });
-    assert_eq!(answer, (url, None));
+    session.first_lists();
+    session.finish();
+    assert_eq!(client.saved(), BOTH_FILES);
+    let long_ago = now_unix() - 7200;
+    for name in BOTH_FILES {
+        change(&client, name, |file| {
+            file["not_before"] = json!(long_ago + 30);
+            file["what"]["as_of"] = json!(long_ago);
+        });
+    }
+
+    let next = client.next();
+    next.set("friends", &error("friends", "network", None));
+    next.set("list", &error("achievements", "network", None));
+    let session = next.start();
+    // Nobody looks yet. The bar has them all the same.
+    let old = session.friends("the last friends", |_| true);
+    assert_eq!((old.status, old.stale), (Status::Loading, true));
+    assert_eq!((old.items.len(), old.as_of), (2, Some(long_ago)));
+    let old = session.achievements("the last achievements", |_| true);
+    assert_eq!((old.status, old.stale), (Status::Loading, true));
+    assert_eq!((old.items.len(), old.as_of), (3, Some(long_ago)));
+    let old = session.friends("offline", |s| s.status == Status::Offline);
+    assert!(old.stale && old.items.len() == 2 && old.as_of == Some(long_ago));
+    session.finish();
+
+    let next = client.next();
+    let session = next.start();
+    session.both(
+        "new lists",
+        |s| s.status == Status::Ready && !s.stale && s.as_of > Some(long_ago),
+        |s| s.status == Status::Ready && !s.stale && s.as_of > Some(long_ago),
+    );
     session.finish();
 }
 
-/// The real request, to a server that has no TLS: nothing is sent in the clear.
 #[test]
-fn a_picture_is_never_asked_for_in_the_clear() {
-    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = server.local_addr().unwrap().port();
-    server.set_nonblocking(true).unwrap();
-    assert_eq!(fetch_picture(&format!("http://127.0.0.1:{port}/1")), None);
-    assert!(server.accept().is_err(), "it connected");
+fn a_quick_restart_asks_xbox_for_nothing_again() {
+    let client = Client::new();
+    let session = client.start();
+    session.first_lists();
+    session.finish();
+
+    let next = client.next();
+    let session = next.start();
+    let state = session.friends("the same friends", |_| true);
+    assert_eq!((state.status, state.stale), (Status::Ready, false));
+    let state = session.achievements("the same achievements", |_| true);
+    assert_eq!((state.status, state.stale), (Status::Ready, false));
+    session.show_friends(true);
+    session.show_achievements(true);
+    wait_for("the watch", || next.calls("achievements watch") == 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(next.calls("friends"), 0);
+    assert_eq!(next.calls("achievements list"), 0);
+    // What was left of the 30 seconds.
+    wait_for("the next read", || next.calls("friends") == 1);
+    session.finish();
+}
+
+#[test]
+fn a_wait_xbox_asks_for_is_kept_for_the_next_process() {
+    let client = Client::new();
+    client.set("friends", &error("friends", "throttled", Some(100)));
+    client.set("list", &error("achievements", "unavailable", Some(100)));
+    let session = client.start();
+    session.first_lists();
+    session.finish();
+    assert_eq!(client.saved(), ["achievements-wait.json", "friends.json"]);
+
+    let next = client.next();
+    let started = Instant::now();
+    let session = next.start();
+    session.show_friends(true);
+    let throttled = |s: &FriendsState| matches!(s.status, Status::Throttled { .. });
+    session.friends("the wait that is left", throttled);
+    let waits = Some(Failure::Unavailable);
+    session.achievements("the wait that is left", |s| s.failure == waits);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(next.calls("--profile"), 0, "asked too soon");
+    session.both(
+        "the lists",
+        |s| s.status == Status::Ready,
+        |s| s.status == Status::Ready,
+    );
+    assert!(started.elapsed() >= Duration::from_millis(900), "too soon");
+    session.finish();
+}
+
+#[test]
+fn an_unlock_is_on_the_disk_too() {
+    let client = Client::new();
+    let last = json!({"event": "unlocked", "achievement": achievement("1", true)});
+    client.set("last", &format!("{last}\n"));
+    let session = client.start();
+    session.first_lists();
+    wait_for("the watch", || client.calls("achievements watch") == 1);
+    // This one comes when the game has ended.
+    session.finish();
+    let next = client.next();
+    let session = next.start();
+    let state = session.achievements("the last list", |_| true);
+    assert_eq!((state.unlocked, state.items[0].unlocked), (1, true));
+    assert!(!state.watching);
+    session.finish();
+}
+
+#[test]
+fn what_is_kept_goes_when_the_player_signs_out() {
+    // Another Player's, which stays.
+    let other = "f".repeat(32);
+    let with_other = |client: &Client| {
+        let dir = saved::dir(&client.config().cache, &other);
+        saved::write(&dir, "friends", 0, &FriendsState::default());
+        dir
+    };
+    let pictures = |client: &Client| {
+        let dir = picture_dir(&client.config().cache);
+        std::fs::read_dir(dir).map_or(0, |files| files.flatten().count())
+    };
+    let gone = |client: &Client| client.saved().is_empty() && pictures(client) == 0;
+
+    // The client says so.
+    let client = Client::new();
+    let theirs = with_other(&client);
+    let session = client.start_with(client.config(), Duration::from_millis(10), host);
+    wait_for("the pictures", || pictures(&client) == 2);
+    assert_eq!(client.saved(), BOTH_FILES);
+    client.set("friends", &error("friends", "signed-out", None));
+    session.drain();
+    session.show_friends(true);
+    let out = Status::SignInNeeded;
+    session.both("signed out", |s| s.status == out, |s| s.status == out);
+    assert!(gone(&client), "{:?}", client.saved());
+    // Their return is only seen when somebody looks.
+    client.set("friends", &friends(30));
+    session.show_friends(false);
+    session.show_friends(true);
+    session.friends("the list again", |s| s.status == Status::Ready);
+    session.finish();
+    assert!(theirs.join("friends.json").exists());
+
+    // The window says so, and an answer is still on its way.
+    let client = Client::new();
+    let theirs = with_other(&client);
+    client.set("list-wait", "0.3");
+    let session = client.start_with(client.config(), Duration::from_millis(10), host);
+    session.friends("the list", |s| s.status == Status::Ready);
+    wait_for("the picture", || pictures(&client) == 1);
+    wait_for("the question", || client.calls("achievements list") == 1);
+    forget(&client.config().cache, Some(PLAYER));
+    session.social.send(SocialCommand::SignedOut);
+    session.both("signed out", |s| s.status == out, |s| s.status == out);
+    std::thread::sleep(Duration::from_millis(500));
+    let calls = client.calls("");
+    session.show_friends(true);
+    session.show_achievements(true);
+    session.social.send(SocialCommand::RefreshFriends);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(client.calls(""), calls, "asked for a Player who has left");
+    for update in session.finish() {
+        let ready = match &update {
+            Update::Friends(state) => state.status == Status::Ready,
+            Update::Achievements(state) => state.status == Status::Ready,
+            _ => false,
+        };
+        assert!(!ready, "{update:?}");
+    }
+    assert!(gone(&client), "{:?}", client.saved());
+    assert!(theirs.join("friends.json").exists());
+
+    // The bar could not be told.
+    let client = Client::new();
+    let last = json!({"event": "unlocked", "achievement": achievement("1", true)});
+    client.set("last", &format!("{last}\n"));
+    let session = client.start();
+    session.first_lists();
+    wait_for("the watch", || client.calls("achievements watch") == 1);
+    forget(&client.config().cache, Some(PLAYER));
+    session.finish();
+    assert!(gone(&client), "{:?}", client.saved());
+}
+
+#[test]
+fn a_sign_out_brings_no_widget_back() {
+    let client = Client::new();
+    client.set("capabilities", r#""friends-v1""#);
+    client.set("friends", &error("friends", "signed-out", None));
+    let session = client.start();
+    session.both(
+        "signed out",
+        |s| s.status == Status::SignInNeeded,
+        |s| s.status == Status::TooOld,
+    );
+    session.show_achievements(true);
+    let state = session.achievements("the state", |_| true);
+    assert_eq!(state.status, Status::TooOld);
+    session.social.send(SocialCommand::SignedOut);
+    let state = session.achievements("the state again", |_| true);
+    assert_eq!(state.status, Status::TooOld);
+    session.finish();
+
+    let client = Client::new();
+    client.set("friends", &error("friends", "signed-out", None));
+    let config = Config {
+        title_id: None,
+        ..client.config()
+    };
+    let session = client.start_as(config, Duration::from_millis(10));
+    session.friends("signed out", |s| s.status == Status::SignInNeeded);
+    session.show_achievements(true);
+    let state = session.achievements("no title", |_| true);
+    assert_eq!(state.failure, Some(Failure::NoTitle));
+    session.finish();
+
+    // An older client, which has a list from the disk as well.
+    let client = Client::new();
+    let session = client.start();
+    session.first_lists();
+    session.finish();
+    let next = client.next();
+    std::fs::remove_file(next.0.path().join("capabilities")).unwrap();
+    let session = next.start();
+    let old = session.friends("too old", |s| s.status == Status::TooOld);
+    assert!(!old.items.is_empty());
+    session.social.send(SocialCommand::SignedOut);
+    let state = session.friends("the state after that", |_| true);
+    assert!(state.items.is_empty() && state.status == Status::TooOld);
+    session.finish();
+}
+
+// Pictures. The others are beside their code.
+
+/// What a host was asked for, and how many at once.
+#[derive(Default)]
+struct Asked {
+    urls: Vec<String>,
+    now: usize,
+    most: usize,
+}
+
+/// By the host's name, as every test has its own.
+fn hosts() -> MutexGuard<'static, BTreeMap<String, Asked>> {
+    static HOSTS: Mutex<BTreeMap<String, Asked>> = Mutex::new(BTreeMap::new());
+    HOSTS.lock().unwrap()
+}
+
+/// Stands in for every host. An address says what becomes of its first
+/// request.
+fn host(url: &str) -> Result<Vec<u8>, Miss> {
+    let name = url.split('/').nth(2).unwrap();
+    let seen = {
+        let mut hosts = hosts();
+        let host = hosts.entry(name.into()).or_default();
+        host.urls.push(url.into());
+        host.now += 1;
+        host.most = host.most.max(host.now);
+        host.urls.iter().filter(|asked| *asked == url).count()
+    };
+    std::thread::sleep(Duration::from_millis(20));
+    hosts().get_mut(name).unwrap().now -= 1;
+    match url.rsplit('/').next().unwrap() {
+        "gone" => Err(Miss::Gone),
+        "late" if seen == 1 => Err(Miss::Later(None)),
+        "pause" if seen == 1 => Err(Miss::Later(Some(50))),
+        _ => Ok(b"\x89PNG\r\n\x1a\nrest of it".to_vec()),
+    }
+}
+
+fn asked(name: &str) -> Vec<String> {
+    hosts()
+        .get(name)
+        .map(|host| host.urls.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_pictures_are_there_before_anybody_looks() {
+    let client = Client::new();
+    let name = "images-eds-ahead.xboxlive.com";
+    let icon = |n: usize| format!("https://{name}/image?url={n}");
+    let mut items: Vec<Value> = (0..12)
+        .map(|n| achievement(&n.to_string(), false))
+        .collect();
+    for (n, item) in items.iter_mut().enumerate() {
+        item["icon"] = json!(icon(n));
+    }
+    let mut answer: Value = serde_json::from_str(&list(false)).unwrap();
+    answer["achievements"] = json!(items);
+    client.set("list", &answer.to_string());
+    client.set(
+        "friends",
+        &friends(30).replace("https://pictures.example.com/1", &icon(99)),
+    );
+    let session = client.start_with(client.config(), Duration::from_millis(10), host);
+    let folder = picture_dir(&client.config().cache);
+    wait_for("the pictures", || pictures::cached(&folder).len() == 13);
+    let mut urls = asked(name);
+    let wide = |px: u32| format!("&w={px}&h={px}");
+    assert_eq!(
+        urls.iter()
+            .filter(|url| url.ends_with(&wide(ICON_PX)))
+            .count(),
+        12
+    );
+    assert_eq!(
+        urls.iter()
+            .filter(|url| url.ends_with(&wide(FACE_PX)))
+            .count(),
+        1
+    );
+    urls.sort();
+    urls.dedup();
+    assert_eq!(urls.len(), 13, "one was fetched twice");
+    let most = hosts()[name].most;
+    assert!((2..=3).contains(&most), "{most} at once");
+
+    // Those who look then get them without a request.
+    session.social.send(SocialCommand::Picture {
+        url: icon(3),
+        px: ICON_PX,
+    });
+    assert!(session.picture("the icon").unwrap().starts_with(&folder));
+    let others = session.finish();
+    assert!(
+        !others.iter().any(|u| matches!(u, Update::Picture { .. })),
+        "told unasked"
+    );
+    assert_eq!(asked(name).len(), 13);
+}
+
+#[test]
+fn a_picture_that_comes_late_is_told_by_itself() {
+    let client = Client::new();
+    let session = client.start_with(client.config(), Duration::from_millis(10), host);
+    let name = "late.example.com";
+    let ask = |what: &str| {
+        let url = format!("https://{name}/{what}");
+        session
+            .social
+            .send(SocialCommand::Picture { url, px: ICON_PX });
+    };
+    ask("late");
+    assert_eq!(session.picture("a first answer"), None);
+    let first = Instant::now();
+    assert!(session.picture("the picture").is_some());
+    assert!(first.elapsed() >= Duration::from_millis(250), "too soon");
+    assert_eq!(asked(name).len(), 2);
+
+    // There is none, until somebody looks again.
+    ask("gone");
+    assert_eq!(session.picture("an answer"), None);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(asked(name).len(), 3);
+    ask("gone");
+    assert_eq!(session.picture("another answer"), None);
+    assert_eq!(asked(name).len(), 4);
+    session.social.send(SocialCommand::Picture {
+        url: "https://127.0.0.1/1".into(),
+        px: 64,
+    });
+    assert_eq!(session.picture("no address"), None);
+    session.finish();
+}
+
+#[test]
+fn a_host_that_asks_for_a_pause_gets_it() {
+    let client = Client::new();
+    let session = client.start_with(client.config(), Duration::from_millis(10), host);
+    let name = "pause.example.com";
+    let ask = |what: &str| {
+        let url = format!("https://{name}/{what}");
+        session
+            .social
+            .send(SocialCommand::Picture { url, px: ICON_PX });
+    };
+    ask("pause");
+    assert_eq!(session.picture("a first answer"), None);
+    let first = Instant::now();
+    ask("pause");
+    ask("other");
+    assert!(session.picture("one of them").is_some());
+    assert!(first.elapsed() >= Duration::from_millis(450), "too soon");
+    assert!(session.picture("the other").is_some());
+    assert_eq!(asked(name).len(), 3);
+    session.finish();
 }

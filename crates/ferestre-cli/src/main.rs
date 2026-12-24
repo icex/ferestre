@@ -9186,21 +9186,29 @@ summary = "Runs."
 
     /// What an Xbox title's launch tells the overlay: the title and Player
     /// IDs, and never the Store account's. Its game is named the folder
-    /// whatever a recipe says, and is named none with the bar off.
+    /// whatever a recipe says. With the bar off, and where it cannot be shown,
+    /// it is named none, and nothing is made or waited for.
     #[test]
     fn an_xbox_launch_registers_its_title_and_player() {
-        use ferestre_core::bar::{overlay::Overlay, DIR_ENV};
+        use ferestre_core::bar::{overlay::Overlay, DIR_ENV, PAD_CAPABILITY};
         let mut home = Home::new("bar-xbox");
         let run = home.root().join("run");
         std::fs::create_dir(&run).unwrap();
-        home.extra
-            .push(("XDG_RUNTIME_DIR".into(), run.display().to_string()));
+        let program = home.root().join("ferestre-overlay");
+        std::fs::write(&program, "").unwrap();
+        home.extra.extend([
+            ("XDG_RUNTIME_DIR".into(), run.display().to_string()),
+            ("FERESTRE_OVERLAY".into(), program.display().to_string()),
+        ]);
+        let without_a_display = home.paths();
+        home.extra.push(("DISPLAY".into(), ":fixture".into()));
         home.recipe(
             "titles",
             "game.toml",
             &game_recipe(&format!("[launch.env]\n{DIR_ENV} = \"/elsewhere\"\n")),
         );
-        home.runtime("ferestre-11.0.2", Some(&["loader.memfd-main-image"]));
+        let provides = [PAD_CAPABILITY, "loader.memfd-main-image"];
+        home.runtime("ferestre-11.0.2", Some(&provides));
         let paths = home.paths();
         let game = home.games().join("testgame");
         installed_package(&game, GAME);
@@ -9236,17 +9244,26 @@ summary = "Runs."
             game_dir: &game,
             player: bar::player(Some(&roles), Some(&profiles)),
         };
-        let prepare =
-            |ended: bool| bar::prepare(&paths, &prepared.options, &prepared.runtime, || ended);
-        assert!(prepare(true).is_none());
+        let prepare = |paths: &Paths, wait: &dyn Fn() -> bool| {
+            bar::prepare(paths, &prepared.options, &prepared.runtime, wait)
+        };
+        let never = || panic!("waited for Wine without a bar");
+        assert!(prepare(&without_a_display, &never).is_none());
+        ferestre_core::settings::set_in_game_bar(paths.config_dir(), false).unwrap();
+        assert!(prepare(&paths, &never).is_none());
         assert!(bar::start(&mut plan, &paths, &launching, None).is_none());
         assert!(plan.get(DIR_ENV).is_none() && plan.is_unset(DIR_ENV));
-        assert!(!run.join("ferestre").exists(), "off, it leaves nothing");
+        assert!(
+            !run.join("ferestre").exists(),
+            "without it, nothing is left"
+        );
 
         ferestre_core::settings::set_in_game_bar(paths.config_dir(), true).unwrap();
         let mut plan = launch::plan(&prepared.recipe, &prepared.dirs, &prepared.options);
         let overlay = Overlay::start(&run, || {}).unwrap().unwrap();
-        let bar = prepare(true);
+        let bar = prepare(&paths, &|| true);
+        // So that none is ever started from here, however slow this machine.
+        std::fs::remove_file(&program).unwrap();
         let folder = bar.as_ref().unwrap().path().to_path_buf();
         assert!(folder.is_dir(), "there before anything runs Wine");
         let session = bar::start(&mut plan, &paths, &launching, bar).unwrap();
@@ -9261,7 +9278,7 @@ summary = "Runs."
         assert_eq!(listed.product_id, GAME);
         assert_eq!(listed.title_id.as_deref(), Some("1805509784"));
         assert_eq!(listed.player.as_deref(), Some(player.as_str()));
-        assert_eq!(listed.capabilities, ["loader.memfd-main-image"]);
+        assert_eq!(listed.capabilities, provides);
         assert!(!listed.can_stop, "this runtime has no wine to ask with");
         assert_eq!(overlay.folder(&listed.id).unwrap(), folder);
         assert_eq!(plan.get(DIR_ENV).map(Path::new), Some(folder.as_path()));

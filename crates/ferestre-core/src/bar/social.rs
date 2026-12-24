@@ -6,14 +6,16 @@
 //! worker. States go out through a callback, commands come in through
 //! [`Social::send`].
 //!
-//! The lists are read only while their widget is shown, and never sooner than
-//! Xbox allows: a `refresh_after` or `retry_after` is kept even when the
-//! widget is closed and opened again, or another game of the same Player
-//! starts, for as long as this process lives. `achievements watch` is
-//! different. It runs from the start of the game to its end, because its first
-//! read is what tells a new unlock from an old one. The list and the start of
-//! a watch keep to a wait the watch was given. A watch that already runs has
-//! a pace of its own, and is not told of a wait the list was given.
+//! The lists are read once when the game starts, with their pictures
+//! ([`pictures`]), so that they are there when somebody looks, and after that
+//! only while their widget is shown. The last ones are kept on the disk
+//! ([`saved`]) and shown until then. Neither is read sooner than Xbox allows: a
+//! `refresh_after` or `retry_after` is kept even when the widget is closed and
+//! opened again, or another game of the same Player starts. `achievements
+//! watch` is different. It runs from the start of the game to its end, because
+//! its first read is what tells a new unlock from an old one. The list and the
+//! start of a watch keep to a wait the watch was given. A watch that already
+//! runs has a pace of its own, and is not told of a wait the list was given.
 //!
 //! "Try again" ([`SocialCommand::RefreshFriends`]) cuts short only the waits
 //! this module chose by itself after a failure.
@@ -21,7 +23,13 @@
 //! Nothing here writes to a log. What the client says on stderr is dropped,
 //! and a field of its JSON that is not listed below is not kept.
 
+mod pictures;
+mod saved;
+
+pub use pictures::{FACE_PX, ICON_PX};
+
 use crate::accounts::valid_profile_id;
+use pictures::{Fetch, Miss, Pictures};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -307,6 +315,7 @@ pub enum Update {
     Achievements(AchievementsState),
     Unlocked(AchievementUnlocked),
     /// What came of [`SocialCommand::Picture`]. `None`: there is none to show.
+    /// One that comes after all is then told by itself.
     Picture {
         url: String,
         path: Option<PathBuf>,
@@ -324,12 +333,15 @@ pub enum SocialCommand {
     /// Xbox asked for goes on, and it then says how long that still is.
     RefreshFriends,
     RefreshAchievements,
-    /// Get a friend's `picture` or an achievement's `icon`, to be drawn `px`
-    /// wide, from the disk or from its host.
+    /// Get a friend's `picture` or an achievement's `icon`, [`FACE_PX`] or
+    /// [`ICON_PX`] wide, from the disk or from its host.
     Picture {
         url: String,
         px: u32,
     },
+    /// The Player signs out: [`forget`] was called, and this launch is done
+    /// with them.
+    SignedOut,
 }
 
 /// The longest texts kept: far longer than anything Xbox shows.
@@ -375,15 +387,21 @@ pub struct Config {
     /// From [`super::Launch`].
     pub player: Option<String>,
     pub title_id: Option<String>,
-    /// Where pictures are kept: [`picture_dir`].
-    pub pictures: PathBuf,
+    /// Ferestre's cache folder. The pictures and the last lists are kept there.
+    pub cache: PathBuf,
     /// For names, such as `en-US`. `None`: the session's.
     pub language: Option<String>,
 }
 
-/// The picture cache inside Ferestre's cache folder.
-pub fn picture_dir(cache_dir: &Path) -> PathBuf {
+fn picture_dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("bar-pictures")
+}
+
+/// Delete what is kept for a Player who signs out: all the pictures, which do
+/// not say whose they are, and this Player's lists, or without one everybody's.
+pub fn forget(cache_dir: &Path, player: Option<&str>) {
+    pictures::forget(&picture_dir(cache_dir));
+    saved::forget(cache_dir, player);
 }
 
 /// How long things take. Tests shorten the waits.
@@ -425,6 +443,11 @@ const ASK_AGAIN: u64 = 30;
 const REFRESH_MIN: u64 = 5;
 const BACKOFF_FIRST: u64 = 30;
 const BACKOFF_LAST: u64 = 300;
+/// How often a list that nobody looks at is asked for.
+const TRIES_AHEAD: u32 = 5;
+/// In the Player's folder, beside a file for each title.
+const FRIENDS_FILE: &str = "friends";
+const WAIT_FILE: &str = "achievements-wait";
 const WATCH_RESTARTS: u32 = 5;
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024;
@@ -448,7 +471,7 @@ impl Social {
         config: Config,
         updates: impl FnMut(Update) + Send + 'static,
     ) -> std::io::Result<Social> {
-        Self::start_with(config, TIMING, fetch_picture, Box::new(updates))
+        Self::start_with(config, TIMING, pictures::fetch, Box::new(updates))
     }
 
     fn start_with(
@@ -498,7 +521,7 @@ enum Message {
     /// A line of the watch with this number.
     Watch(u32, String),
     WatchEnded(u32),
-    Picture(String, Option<PathBuf>),
+    Picture(String, u32, Result<PathBuf, Miss>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -659,6 +682,8 @@ fn answer(bytes: &[u8], which: &str) -> Result<Value, Failed> {
 #[derive(Debug, Default)]
 struct Pace {
     shown: bool,
+    /// Wanted before anybody looks: once, when the game starts.
+    ahead: bool,
     asking: bool,
     asked_at: Option<Instant>,
     not_before: Option<Instant>,
@@ -670,22 +695,51 @@ struct Pace {
     failures: u32,
     /// When the last good answer is old.
     old_at: Option<Instant>,
+    /// This launch has put one on the disk. The next one goes there when the
+    /// game ends.
+    saved: bool,
 }
 
 impl Pace {
+    /// Whether an answer, or a wait that Xbox asked for, is the first.
+    fn is_first(&mut self) -> bool {
+        self.firm && !std::mem::replace(&mut self.saved, true)
+    }
+
+    fn is_wanted(&self) -> bool {
+        (self.shown || self.ahead) && !self.asking && !self.waiting
+    }
+
     fn due(&self, now: Instant) -> bool {
-        self.shown && !self.asking && !self.waiting && self.not_before.is_none_or(|at| now >= at)
+        self.is_wanted() && self.not_before.is_none_or(|at| now >= at)
     }
 
     fn next(&self) -> Option<Instant> {
-        (self.shown && !self.asking && !self.waiting)
-            .then_some(self.not_before)
-            .flatten()
+        self.is_wanted().then_some(self.not_before).flatten()
     }
 
     fn asked(&mut self, now: Instant) {
         self.asking = true;
         self.asked_at = Some(now);
+    }
+
+    /// A list from the disk, and what is left of the wait it came with.
+    fn recall(&mut self, left: u64, as_of: Option<u64>, timing: Timing) {
+        if left > 0 {
+            let every = left + now_unix().saturating_sub(as_of.unwrap_or(0));
+            self.firm = true;
+            self.not_before = Some(Instant::now() + timing.seconds(left));
+            self.old_at = Some(Instant::now() + timing.seconds(left + every));
+        }
+    }
+
+    /// Seconds that Xbox still wants to be left alone.
+    fn asked_wait(&self, timing: Timing) -> u64 {
+        if self.firm {
+            self.left(Instant::now(), timing)
+        } else {
+            0
+        }
     }
 
     fn succeeded(&mut self, now: Instant, every: Duration) {
@@ -706,6 +760,7 @@ impl Pace {
             _ => failed.retry_after.unwrap_or(0).max(backoff(self.failures)),
         };
         self.failures = self.failures.saturating_add(1);
+        self.ahead &= !self.waiting && self.failures < TRIES_AHEAD;
         self.firm = failed.retry_after.is_some() || failed.failure == Failure::Throttled;
         self.not_before = Some(now + timing.seconds(wait));
     }
@@ -809,9 +864,7 @@ struct Worker {
     updates: Box<dyn FnMut(Update) + Send>,
     messages: mpsc::Sender<Message>,
     cancelled: Arc<AtomicBool>,
-    /// Requests for the picture thread, which starts with the first.
-    pictures: Option<mpsc::Sender<(String, u32)>>,
-    fetch: Fetch,
+    pictures: Pictures,
 
     capabilities: Option<Vec<String>>,
     probing: bool,
@@ -843,13 +896,12 @@ impl Worker {
         messages: mpsc::Sender<Message>,
     ) -> Worker {
         let mut worker = Worker {
+            pictures: Pictures::new(picture_dir(&config.cache), fetch),
             config,
             timing,
             updates,
             messages,
             cancelled: Arc::default(),
-            pictures: None,
-            fetch,
             capabilities: None,
             probing: false,
             probe_at: Some(Instant::now()),
@@ -879,15 +931,20 @@ impl Worker {
                 worker.fail_achievements(Failure::NoPlayer.into());
             }
         }
+        worker.friends_pace.ahead = worker.config.player.is_some();
+        worker.achievements_pace.ahead =
+            worker.config.player.is_some() && worker.config.title_id.is_some();
         worker
     }
 
     fn run(mut self, messages: &mpsc::Receiver<Message>) {
+        self.recall();
         loop {
             self.act();
             let next = [
                 self.probe_at,
                 self.watch_at,
+                self.pictures.next(),
                 self.ready(FRIENDS_CAPABILITY)
                     .then(|| self.friends_pace.next())
                     .flatten(),
@@ -961,6 +1018,13 @@ impl Worker {
                 self.start_watch();
             }
         }
+        while let Some(picture) = self.pictures.start(now) {
+            let messages = self.messages.clone();
+            std::thread::spawn(move || {
+                let result = picture.run();
+                let _ = messages.send(Message::Picture(picture.url, picture.px, result));
+            });
+        }
     }
 
     fn command(&self, arguments: &[&str]) -> Command {
@@ -1004,8 +1068,20 @@ impl Worker {
             }
             Message::Command(SocialCommand::RefreshFriends) => self.refresh_friends(),
             Message::Command(SocialCommand::RefreshAchievements) => self.refresh_achievements(),
-            Message::Command(SocialCommand::Picture { url, px }) => self.picture(url, px),
-            Message::Picture(url, path) => (self.updates)(Update::Picture { url, path }),
+            Message::Command(SocialCommand::Picture { url, px }) => {
+                if let Some(path) = self.pictures.ask(&url, px) {
+                    (self.updates)(Update::Picture { url, path });
+                }
+            }
+            Message::Command(SocialCommand::SignedOut) => self.signed_out(),
+            Message::Picture(url, px, result) => {
+                if let Some(path) = self.pictures.got(&url, px, result, self.timing) {
+                    (self.updates)(Update::Picture { url, path });
+                }
+            }
+            // From before the Player signed out.
+            Message::Probed(_) | Message::Friends(_) | Message::Achievements(_)
+                if self.config.player.is_none() => {}
             Message::Probed(result) => self.probed(result),
             Message::Friends(result) => self.got_friends(result),
             Message::Achievements(result) => self.got_achievements(result),
@@ -1093,6 +1169,124 @@ impl Worker {
         }
     }
 
+    // What is kept on the disk.
+
+    /// Only `new` things make a new file. The window deletes those of a Player
+    /// who signs out, and they must not come back.
+    fn save<T: Serialize>(&self, name: &str, new: bool, wait: u64, what: &T) {
+        let Some(player) = &self.config.player else {
+            return;
+        };
+        let dir = saved::dir(&self.config.cache, player);
+        if new || saved::is_there(&dir, name) {
+            saved::write(&dir, name, wait, what);
+        }
+    }
+
+    fn save_friends(&mut self, new: bool) {
+        // Another launch may have read them since.
+        self.recall_friends();
+        let state = &self.friends;
+        let waits = self.friends_pace.firm && state.failure.is_some_and(Failure::passes);
+        if state.as_of.is_some() || waits {
+            let wait = self.friends_pace.asked_wait(self.timing);
+            self.save(FRIENDS_FILE, new, wait, state);
+        }
+    }
+
+    fn save_achievements(&self, new: bool) {
+        let title = self.config.title_id.as_deref();
+        if let Some(title) = title.filter(|_| self.achievements.as_of.is_some()) {
+            let wait = self.achievements_pace.asked_wait(self.timing);
+            self.save(title, new, wait, &self.achievements);
+        }
+    }
+
+    /// What was kept the last time, to be shown until there is something newer.
+    fn recall(&mut self) {
+        let Some(key) = self.key() else {
+            return;
+        };
+        let dir = saved::dir(&self.config.cache, &key.1);
+        if let Some((mut state, left)) = saved::read::<FriendsState>(&dir, FRIENDS_FILE) {
+            if left == 0 {
+                (state.status, state.failure) = (Status::Loading, None);
+            }
+            let mut pace = Pace::default();
+            pace.recall(left, state.as_of, self.timing);
+            let memory = FriendsMemory {
+                state,
+                not_before: pace.not_before,
+                firm: pace.firm,
+                old_at: pace.old_at,
+                ..FriendsMemory::default()
+            };
+            // Another launch of theirs, which has it, knows better.
+            memories().entry(key).or_insert(memory);
+        }
+        self.recall_friends();
+        if self.friends.as_of.is_some() {
+            self.new_friends();
+            self.say_friends();
+        }
+        let Some(title) = self.config.title_id.clone() else {
+            return;
+        };
+        if let Some((failure, left)) = saved::read::<Failure>(&dir, WAIT_FILE) {
+            if left > 0 {
+                self.keep_service_wait(failure, left);
+            }
+        }
+        if let Some((mut state, left)) = saved::read::<AchievementsState>(&dir, &title) {
+            if left == 0 {
+                (state.status, state.failure) = (Status::Loading, None);
+            }
+            state.watching = false;
+            self.achievements_pace
+                .recall(left, state.as_of, self.timing);
+            self.achievements = state;
+            self.new_achievements();
+            self.say_achievements();
+        }
+    }
+
+    /// The Player has signed out: nothing of theirs stays, here or on the disk.
+    fn forget(&mut self) {
+        // A list that there cannot be does not begin to ask for them.
+        let cannot_be =
+            |failure: &Failure| matches!(failure, Failure::ClientTooOld | Failure::NoTitle);
+        let friends = self.friends.failure.filter(cannot_be);
+        let achievements = self.achievements.failure.filter(cannot_be);
+        let failed = Failed::from(Failure::SignedOut);
+        self.fail_friends(failed);
+        self.fail_achievements(failed);
+        if let Some(failure) = friends {
+            self.friends.status = failure.status(None);
+            self.friends.failure = friends;
+        }
+        if let Some(failure) = achievements {
+            self.achievements.status = failure.status(None);
+            self.achievements.failure = achievements;
+        }
+        self.pictures.forget();
+        forget(&self.config.cache, self.config.player.as_deref());
+    }
+
+    /// The window signs the Player out. This launch does not begin again with
+    /// them: the client can still answer for a moment, and that would be kept.
+    fn signed_out(&mut self) {
+        self.forget();
+        self.share_friends();
+        self.config.player = None;
+        (self.probe_at, self.watch_at) = (None, None);
+        if let Some(mut watch) = self.watch.take() {
+            end_child(&mut watch.child);
+        }
+        self.achievements.watching = false;
+        self.say_friends();
+        self.say_achievements();
+    }
+
     // Friends.
 
     fn key(&self) -> Option<Key> {
@@ -1165,8 +1359,18 @@ impl Worker {
         self.friends_pace.old_at = memory.old_at;
         self.friends_pace.not_before = Some(at);
         self.friends_pace.firm = memory.firm;
+        self.new_friends();
         self.say_friends();
         false
+    }
+
+    /// There is a list: its pictures should be there when somebody looks.
+    fn new_friends(&mut self) {
+        if self.friends.status == Status::Ready {
+            self.friends_pace.ahead = false;
+        }
+        let faces = self.friends.items.iter().filter_map(|f| f.picture.as_ref());
+        self.pictures.ahead(faces, FACE_PX);
     }
 
     fn got_friends(&mut self, result: Result<Value, Failed>) {
@@ -1190,9 +1394,23 @@ impl Worker {
                     as_of: Some(now_unix()),
                     stale: false,
                 };
+                self.new_friends();
+            }
+            Err(failed) if failed.failure == Failure::SignedOut => {
+                self.forget();
+                self.say_achievements();
             }
             Err(failed) => self.fail_friends(failed),
         }
+        self.share_friends();
+        if self.friends_pace.is_first() {
+            self.save_friends(true);
+        }
+        self.say_friends();
+    }
+
+    /// With the other launches of this Player.
+    fn share_friends(&self) {
         if let Some(key) = self.key() {
             memories().insert(
                 key,
@@ -1206,7 +1424,6 @@ impl Worker {
                 },
             );
         }
-        self.say_friends();
     }
 
     /// The answer to a running request will not be waited for. Another launch
@@ -1234,7 +1451,6 @@ impl Worker {
         if self.friends.status == Status::SignInNeeded {
             self.friends.items.clear();
             self.friends.as_of = None;
-            self.forget_pictures(failed.failure);
         }
     }
 
@@ -1266,6 +1482,8 @@ impl Worker {
         let mut all = service_waits();
         if all.get(&key).is_none_or(|wait| wait.until < until) {
             all.insert(key, ServiceWait { until, failure });
+            drop(all);
+            self.save(WAIT_FILE, true, seconds, &failure);
         }
     }
 
@@ -1302,6 +1520,19 @@ impl Worker {
         }
         self.say_achievements();
         false
+    }
+
+    /// As [`Worker::new_friends`].
+    fn new_achievements(&mut self) {
+        if self.achievements.status == Status::Ready {
+            self.achievements_pace.ahead = false;
+        }
+        let icons = self
+            .achievements
+            .items
+            .iter()
+            .filter_map(|a| a.icon.as_ref());
+        self.pictures.ahead(icons, ICON_PX);
     }
 
     fn got_achievements(&mut self, result: Result<Value, Failed>) {
@@ -1341,6 +1572,15 @@ impl Worker {
                     self.watch_failures = 0;
                     self.watch_at = Some(now);
                 }
+                self.new_achievements();
+                if self.achievements_pace.is_first() {
+                    self.save_achievements(true);
+                }
+            }
+            Err(failed) if failed.failure == Failure::SignedOut => {
+                self.forget();
+                self.share_friends();
+                self.say_friends();
             }
             Err(failed) => {
                 let throttled = failed.failure == Failure::Throttled;
@@ -1480,11 +1720,16 @@ impl Worker {
         (self.updates)(Update::Unlocked(AchievementUnlocked {
             achievement: achievement.clone(),
         }));
-        self.achievements.unlock(&achievement);
+        // A secret one has its icon only now.
+        self.pictures.ahead(achievement.icon.iter(), ICON_PX);
+        let is_news = self.achievements.unlock(&achievement);
         self.new_unlocks.push(achievement);
         self.unlocked_meanwhile |= self.achievements_pace.asking;
         if self.achievements.status == Status::Ready {
             self.read_achievements_soon();
+        }
+        if is_news {
+            self.save_achievements(false);
         }
         if self.achievements_pace.shown {
             self.say_achievements();
@@ -1512,8 +1757,10 @@ impl Worker {
     /// Let the watch finish: it reads once more and then says so.
     fn stop(&mut self, messages: &mpsc::Receiver<Message>) {
         self.cancelled.store(true, Ordering::SeqCst);
-        self.pictures = None;
+        self.pictures.stop();
         self.leave_friends();
+        self.save_friends(false);
+        self.save_achievements(false);
         let Some(watch) = &mut self.watch else {
             return;
         };
@@ -1523,6 +1770,7 @@ impl Worker {
             let left = end.saturating_duration_since(Instant::now());
             match messages.recv_timeout(left) {
                 Ok(Message::Watch(_, line)) => self.watched(&line),
+                Ok(Message::Command(SocialCommand::SignedOut)) => self.signed_out(),
                 Ok(Message::WatchEnded(_)) | Err(_) => break,
                 Ok(_) => {}
             }
@@ -1535,160 +1783,11 @@ impl Worker {
             }
         }
     }
-
-    // Pictures.
-
-    fn picture(&mut self, url: String, px: u32) {
-        if self.pictures.is_none() {
-            let (requests, received) = mpsc::channel::<(String, u32)>();
-            let (messages, cancelled) = (self.messages.clone(), Arc::clone(&self.cancelled));
-            let (dir, fetch) = (self.config.pictures.clone(), self.fetch);
-            std::thread::spawn(move || {
-                for (url, px) in received {
-                    if cancelled.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let path = picture(&dir, &url, px, fetch);
-                    let _ = messages.send(Message::Picture(url, path));
-                }
-            });
-            self.pictures = Some(requests);
-        }
-        if let Some(requests) = &self.pictures {
-            let _ = requests.send((url, px));
-        }
-    }
-
-    fn forget_pictures(&self, failure: Failure) {
-        if failure == Failure::SignedOut {
-            forget_pictures(&self.config.pictures);
-        }
-    }
 }
 
 fn is_stale(pace: &Pace, status: Status, as_of: Option<u64>) -> bool {
     let old = pace.old_at.is_some_and(|at| Instant::now() >= at);
     as_of.is_some() && (status != Status::Ready || old)
-}
-
-// Pictures.
-
-type Fetch = fn(&str) -> Option<Vec<u8>>;
-
-const MAX_PICTURE: u64 = 2 * 1024 * 1024;
-const MAX_PICTURES: u64 = 32 * 1024 * 1024;
-const PICTURE_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// The address to ask, if it is one to ask: HTTPS, on its usual port, at a
-/// named host on the internet. Xbox still gives some plain HTTP addresses of
-/// hosts that have both.
-fn picture_url(url: &str) -> Option<String> {
-    let rest = ["https://", "http://"].into_iter().find_map(|scheme| {
-        let start = url.get(..scheme.len())?;
-        start
-            .eq_ignore_ascii_case(scheme)
-            .then(|| &url[scheme.len()..])
-    })?;
-    let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
-    let labels: Vec<&str> = host.split('.').collect();
-    let named = labels.len() >= 2
-        && labels.iter().all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-        // The last label of an address in numbers is a number.
-        && labels
-            .last()
-            .is_some_and(|top| !top.starts_with(|c: char| c.is_ascii_digit()))
-        && !["local", "localhost", "internal", "lan", "home", "arpa"].contains(labels.last()?);
-    named.then(|| format!("https://{host}{}", &rest[host.len()..]))
-}
-
-/// Xbox's picture host makes the size asked for, from a fixed list of them.
-fn sized(url: &str, px: u32) -> String {
-    let host = url.trim_start_matches("https://").split(['/', '?']).next();
-    if host.is_some_and(|host| host.starts_with("images-eds") && host.ends_with(".xboxlive.com")) {
-        return crate::http::sized_image(url, crate::account::supported_avatar_size(px));
-    }
-    url.to_string()
-}
-
-/// The picture on disk, fetched first if it is not there.
-fn picture(dir: &Path, url: &str, px: u32, fetch: Fetch) -> Option<PathBuf> {
-    use sha2::{Digest, Sha256};
-    let url = sized(&picture_url(url)?, px);
-    let path = dir.join(format!("{:x}", Sha256::digest(url.as_bytes())));
-    if let Ok(file) = std::fs::File::options().append(true).open(&path) {
-        // The oldest go first when space runs out, so a use counts.
-        let _ = file.set_modified(SystemTime::now());
-        return Some(path);
-    }
-    let bytes = fetch(&url)?;
-    if bytes.len() as u64 > MAX_PICTURE || !crate::http::is_image(&bytes) {
-        return None;
-    }
-    make_room(dir, bytes.len() as u64, MAX_PICTURES);
-    crate::cache::write(&path, &bytes).ok()?;
-    Some(path)
-}
-
-/// Every cached picture. Other files in the folder are not ours to touch.
-fn cached_pictures(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    entries
-        .filter(|entry| {
-            let name = entry.file_name();
-            name.len() == 64
-                && name
-                    .to_string_lossy()
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit())
-        })
-        .filter_map(|entry| {
-            let about = entry.metadata().ok().filter(|m| m.is_file())?;
-            Some((about.modified().ok()?, about.len(), entry.path()))
-        })
-        .collect()
-}
-
-/// Remove the longest unused until `size` more bytes fit in `limit`.
-fn make_room(dir: &Path, size: u64, limit: u64) {
-    let mut pictures = cached_pictures(dir);
-    pictures.sort();
-    let mut total: u64 = size + pictures.iter().map(|(_, size, _)| size).sum::<u64>();
-    for (_, size, path) in pictures {
-        if total <= limit {
-            break;
-        }
-        if std::fs::remove_file(path).is_ok() {
-            total -= size;
-        }
-    }
-}
-
-/// Remove every cached picture, for a sign-out.
-pub fn forget_pictures(dir: &Path) {
-    for (_, _, path) in cached_pictures(dir) {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-/// One anonymous request. A redirect is not followed: it could lead anywhere.
-fn fetch_picture(url: &str) -> Option<Vec<u8>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .max_redirects(0)
-        .timeout_global(Some(PICTURE_TIMEOUT))
-        .user_agent(concat!("ferestre/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
-    let answer = agent.get(url).call().ok()?;
-    let mut bytes = Vec::new();
-    let body = answer.into_body().into_reader();
-    body.take(MAX_PICTURE + 1).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
 }
 
 #[cfg(test)]

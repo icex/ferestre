@@ -1195,6 +1195,7 @@ fn build_ui(app: &adw::Application) {
         sidebar::set_compact(&ui, true);
     }
     window.present();
+    bar_ui::announce(&ui);
     controller::install(&ui);
     app_updates::refresh(&ui, false);
     let update_checks = ui.clone();
