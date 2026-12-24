@@ -606,7 +606,7 @@ class Test:
 
     def picture(self, name, opened):
         """It fades in, which takes longer the first time."""
-        end = time.monotonic() + 1.5
+        end = time.monotonic() + 1.5 * SLOW
         while True:
             good, detail = self.look(name, opened)
             if good or time.monotonic() > end:

@@ -188,6 +188,7 @@ run), each headless in a container of its own. It needs Docker; the image is
 ```sh
 tests/run-overlay-sessions.sh                    # everything
 tests/run-overlay-sessions.sh gnome kwin-mixed   # only these; --list names them
+SLOW=2 tests/run-overlay-sessions.sh             # on a busy machine
 ```
 
 The game is `tests/overlay/game.c`: it hides and confines the pointer, and logs

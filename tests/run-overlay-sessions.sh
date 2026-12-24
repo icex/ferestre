@@ -11,6 +11,7 @@
 # A run with --known-failure passes only if exactly the checks listed for it in
 # tests/overlay/known-failures.json fail.
 # JOBS runs at once (default 2, two CPUs each). SKIP_BUILD=1 keeps the last build.
+# On a busy machine SLOW=2 waits twice as long for each thing to happen.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -78,7 +79,7 @@ one() {
     mkdir -p "$out"
     # shellcheck disable=SC2086 # the arguments are words
     if docker run --rm --init --name "ferestre-bar-overlay-$name-$$" "${limits[@]}" "${gpu[@]}" --cpus 2 \
-        --shm-size 1g --tmpfs /tmp/.X11-unix:mode=1777 -v "$REPO:/src:ro" -v "$WORK:/work" "$IMAGE" \
+        --shm-size 1g --tmpfs /tmp/.X11-unix:mode=1777 -e SLOW="${SLOW:-1}" -v "$REPO:/src:ro" -v "$WORK:/work" "$IMAGE" \
         timeout 900 python3 /src/tests/overlay_session.py --overlay /work/target/debug/ferestre-overlay \
         --game /work/game.exe --out "/work/out/$name" $2 >"$out/output.txt" 2>&1; then
         case $2 in
