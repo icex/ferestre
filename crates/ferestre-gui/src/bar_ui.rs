@@ -5,7 +5,6 @@
 use super::*;
 use ferestre_core::bar::desktop::Desktop;
 use ferestre_core::bar::trigger::{Button, ChatEnd, Shortcut, ShortcutState};
-use ferestre_core::bar::PAD_CAPABILITY;
 use ferestre_core::bar::{chat, layer_shell, social};
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
@@ -251,22 +250,9 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
     by_hand.add_suffix(&copy);
     group.add(&by_hand);
 
-    let mut about = String::from("Choose another one if Steam takes the Xbox button");
-    let model = ui.model.borrow();
-    if model
-        .runtime
-        .as_ref()
-        .is_some_and(|runtime| !runtime.provides(PAD_CAPABILITY))
-    {
-        about.push_str(
-            ". With the installed runtime the bar opens with the controller but is used with \
-             the keyboard and mouse",
-        );
-    }
-    drop(model);
     let controller = adw::ComboRow::builder()
         .title("Controller button")
-        .subtitle(about)
+        .subtitle("Choose another one if Steam takes the Xbox button")
         .subtitle_lines(3)
         .model(&gtk::StringList::new(&BUTTONS))
         .selected(

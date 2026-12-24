@@ -3,14 +3,16 @@
 //! SDL wants to be used from one thread. In the login's bar that is the one
 //! that waits for the button which opens the bar (ferestre-trigger), so what
 //! it reads comes here through a [`Feed`]. A test's bar has no such thread, and
-//! reads the pads itself while it is open. No device is grabbed: keeping the
-//! input from the game is the runtime's part, see pause.rs.
+//! reads the pads itself while it is open. Keeping the input from the game is
+//! the runtime's part, see pause.rs. Where the runtime cannot, that thread does
+//! it, see ferestre_core::bar::hold.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ferestre_core::bar::pads::{self, Input, Sample};
+use ferestre_core::bar::hold::Hold;
+use ferestre_core::bar::pads::{self, Input, Kept, Sample};
 
 const BUTTONS: [(u16, Press); 8] = [
     (pads::A, Press::A),
@@ -110,6 +112,15 @@ fn join(one: Input, other: Input) -> Input {
 /// own that can name the buttons in another way. How far apart the same press
 /// can come from the two.
 const COPY_DELAY: Duration = Duration::from_millis(60);
+
+/// The pads that only we get. What the game gets too must not steer the bar,
+/// and the copy of such a pad does the same as the pad.
+fn kept(pads: &[Sample]) -> Vec<Sample> {
+    let is_refused = |pad: &Sample| !pad.copy && pad.kept == Kept::Refused;
+    let refused = pads.iter().any(is_refused);
+    let is_kept = |pad: &&Sample| pad.kept == Kept::Yes && !(pad.copy && refused);
+    pads.iter().filter(is_kept).copied().collect()
+}
 
 /// All pads as one, so that a press that two of them show counts once.
 #[derive(Default)]
@@ -367,35 +378,41 @@ impl Drop for Writer {
 pub enum Source {
     Shared(Arc<Feed>),
     /// SDL, for as long as the bar is open.
-    Own,
+    Own(Hold),
 }
 
 enum Reader {
     Shared(Arc<Feed>),
-    Own(pads::Pads),
+    Own(pads::Pads, Hold),
 }
 
 /// The pads while the bar is open.
 pub struct Pads {
     reader: Reader,
+    /// Only those that we keep from the game count.
+    only_kept: bool,
+    refused: bool,
     family: Option<Family>,
     joined: Joined,
     used: Use,
 }
 
 impl Source {
-    /// Nothing without SDL. `pair`: see [`Mapper`].
-    pub fn open(&self, pair: u16) -> Option<Pads> {
+    /// Nothing without SDL. `pair`: see [`Mapper`]. `only_kept`: the game gets
+    /// what a pad does unless we keep it from the game.
+    pub fn open(&self, pair: u16, only_kept: bool) -> Option<Pads> {
         let (reader, held) = match self {
             Source::Shared(feed) => (Reader::Shared(feed.clone()), feed.listen()?),
-            Source::Own => {
+            Source::Own(hold) => {
                 let mut pads = pads::Pads::load()?;
-                let held = pads.sample();
-                (Reader::Own(pads), held)
+                let held = pads.sample_for_bar(hold);
+                (Reader::Own(pads, hold.clone()), held)
             }
         };
         let mut pads = Pads {
             reader,
+            only_kept,
+            refused: false,
             family: None,
             joined: Joined::default(),
             used: Use::default(),
@@ -411,11 +428,16 @@ impl Pads {
         self.family
     }
 
+    /// There are pads, but none that can be kept from the game.
+    pub fn are_refused(&self) -> bool {
+        self.refused
+    }
+
     /// While the stick is a pointer it is not a direction too.
     pub fn poll(&mut self, pointer: bool) -> Events {
         let looks = match &mut self.reader {
             Reader::Shared(feed) => feed.take(),
-            Reader::Own(pads) => vec![(Instant::now(), pads.sample())],
+            Reader::Own(pads, hold) => vec![(Instant::now(), pads.sample_for_bar(hold))],
         };
         let mut all = Events::default();
         for (at, held) in looks {
@@ -427,14 +449,22 @@ impl Pads {
         all
     }
 
-    fn look(&mut self, held: &[Sample], now: Instant, pointer: bool) -> Events {
-        self.joined.meet(held);
-        let own = held.iter().min_by_key(|pad| pad.copy);
+    fn look(&mut self, all: &[Sample], now: Instant, pointer: bool) -> Events {
+        let mut steps = if self.only_kept {
+            kept(all)
+        } else {
+            all.to_vec()
+        };
+        let is_refused = |pad: &Sample| pad.kept == Kept::Refused;
+        self.refused = self.only_kept && steps.is_empty() && all.iter().any(is_refused);
+        self.joined.meet(&steps);
+        // One that is about to be taken from the game counts here already.
+        let usable = all.iter().filter(|pad| !self.refused && !is_refused(pad));
+        let own = usable.min_by_key(|pad| pad.copy);
         self.family = own.map(|pad| Family::from_sdl_type(pad.kind));
-        let joined = held
+        let joined = steps
             .iter()
             .fold(Input::default(), |all, pad| join(all, pad.input));
-        let mut steps = held.to_vec();
         if pointer {
             for pad in &mut steps {
                 (pad.input.x, pad.input.y) = (0, 0);
@@ -473,6 +503,7 @@ mod tests {
             id: 1,
             kind: 2,
             copy: false,
+            kept: Kept::No,
             input: held(buttons),
         }
     }
@@ -624,7 +655,7 @@ mod tests {
         writer.add(&[pad(pads::B)]);
         writer.add(&[pad(pads::A)]);
         let source = Source::Shared(feed.clone());
-        let mut bar = source.open(0).unwrap();
+        let mut bar = source.open(0, false).unwrap();
         assert_eq!(bar.family(), Some(XBOX));
         assert_eq!(bar.poll(false).presses, [], "it was down already");
         for buttons in [0, pads::A, 0, pads::A, 0, pads::X] {
@@ -640,14 +671,63 @@ mod tests {
         assert!(feed.lock().changes.is_none(), "kept for nobody");
         // Its thread ends at once without SDL.
         drop(writer);
-        assert!(source.open(0).is_none());
+        assert!(source.open(0, false).is_none());
+    }
+
+    #[test]
+    fn only_a_pad_that_the_game_does_not_get_steers_the_bar() {
+        let feed = Arc::new(Feed::default());
+        let writer = feed.writer();
+        let is = |kept, buttons| Sample {
+            kept,
+            ..pad(buttons)
+        };
+        let copy = |kept, buttons| Sample {
+            id: 2,
+            copy: true,
+            ..is(kept, buttons)
+        };
+        let presses = |bar: &mut Pads| {
+            let presses = bar.poll(false).presses.into_iter();
+            presses.map(|(_, press)| press).collect::<Vec<_>>()
+        };
+        writer.add(&[is(Kept::No, pads::A)]);
+        let mut bar = Source::Shared(feed).open(0, true).unwrap();
+        assert_eq!(bar.family(), Some(XBOX), "it is taken in a moment");
+        assert!(!bar.are_refused());
+        writer.add(&[is(Kept::No, 0)]);
+        writer.add(&[is(Kept::No, pads::B)]);
+        writer.add(&[is(Kept::Yes, pads::B)]);
+        assert_eq!(presses(&mut bar), [], "held before it was taken");
+        writer.add(&[is(Kept::Yes, 0)]);
+        writer.add(&[is(Kept::Yes, pads::B)]);
+        assert_eq!(presses(&mut bar), [Press::B]);
+
+        // The game gets what Steam's copy repeats from the pad itself.
+        for (kept, buttons) in [(Kept::Yes, 0), (Kept::Yes, pads::X)] {
+            writer.add(&[is(Kept::Refused, buttons), copy(kept, buttons)]);
+        }
+        assert_eq!(presses(&mut bar), []);
+        assert!(bar.are_refused() && bar.family().is_none());
+        // Another pad still does.
+        let other = |buttons| Sample {
+            id: 3,
+            ..is(Kept::Yes, buttons)
+        };
+        writer.add(&[is(Kept::Refused, pads::X), other(0)]);
+        writer.add(&[is(Kept::Refused, 0), other(pads::Y)]);
+        assert_eq!(presses(&mut bar), [Press::Y]);
+        assert!(!bar.are_refused());
+        writer.add(&[]);
+        assert_eq!(presses(&mut bar), []);
+        assert!(!bar.are_refused(), "there is none");
     }
 
     #[test]
     fn a_pushed_stick_goes_on_without_news() {
         let feed = Arc::new(Feed::default());
         let writer = feed.writer();
-        let mut bar = Source::Shared(feed).open(0).unwrap();
+        let mut bar = Source::Shared(feed).open(0, false).unwrap();
         let mut pushed = pad(0);
         pushed.input.x = 32767;
         writer.add(&[pushed]);

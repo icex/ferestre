@@ -24,6 +24,8 @@ EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 BUTTONS = dict(a=0x130, b=0x131, x=0x133, y=0x134, lb=0x136, rb=0x137, view=0x13A,
                menu=0x13B, guide=0x13C, left=0x13D, right=0x13E)
 AXES = {0: 32767, 1: 32767, 3: 32767, 4: 32767, 2: 255, 5: 255, 16: 1, 17: 1}
+# From -1 to 1, and the triggers from 0.
+MOVES = dict(lx=0, ly=1, lt=2, rx=3, ry=4, rt=5, across=16, along=17)
 
 COVER = '''
 import ctypes, time
@@ -54,8 +56,10 @@ class Pad:
             fcntl.ioctl(self.fd, 0x40045565, code)
         for code, high in AXES.items():
             low = 0 if high == 255 else -high
+            # As the driver of an Xbox 360 pad has it.
+            fuzz, flat = (16, 128) if high == 32767 else (0, 0)
             fcntl.ioctl(self.fd, 0x40045567, code)
-            fcntl.ioctl(self.fd, 0x401C5504, struct.pack("<H2x6i", code, 0, low, high, 0, 0, 0))
+            fcntl.ioctl(self.fd, 0x401C5504, struct.pack("<H2x6i", code, 0, low, high, fuzz, flat, 0))
         fcntl.ioctl(self.fd, 0x405C5503,
                     struct.pack("<4H80sI", 3, vendor, product, version, name.encode(), 0))
         fcntl.ioctl(self.fd, 0x5501)
@@ -71,9 +75,14 @@ class Pad:
         os.mknod(self.node, 0o020666, os.makedev(major, minor))
         os.chmod(self.node, 0o666)
 
-    def set(self, **buttons):
-        data = b"".join(struct.pack("<qqHHi", 0, 0, EV_KEY, BUTTONS[name], down)
-                        for name, down in buttons.items())
+    def set(self, **held):
+        data = b""
+        for name, value in held.items():
+            if name in BUTTONS:
+                event = EV_KEY, BUTTONS[name], value
+            else:
+                event = EV_ABS, MOVES[name], int(value * AXES[MOVES[name]])
+            data += struct.pack("<qqHHi", 0, 0, *event)
         os.write(self.fd, data + struct.pack("<qqHHi", 0, 0, EV_SYN, 0, 0))
 
     def unplug(self):

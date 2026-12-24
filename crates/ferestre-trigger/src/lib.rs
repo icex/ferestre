@@ -13,6 +13,7 @@
 mod grab;
 mod portal;
 
+use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::pads::{Pads, Sample};
 use ferestre_core::bar::trigger::{
     request_shortcut, Button, ChatEnd, Commands, Owner, Presses, Shortcut, ShortcutState, Source,
@@ -111,11 +112,13 @@ struct Shared {
 /// Start listening. Only for the process that is the login's one overlay, and
 /// on the thread that runs GLib's main loop, where `act` is called.
 ///
-/// `end_chat` is called from another thread. `pads` gets every sample of every controller, from a thread of its own.
-/// SDL is meant to be used from one thread, so the overlay should move through
-/// the bar with these rather than read the pads again.
+/// `end_chat` is called from another thread. `pads` gets every sample of every
+/// controller, from a thread of its own, which also takes them for the bar when
+/// `hold` asks for that. SDL is meant to be used from one thread, so the overlay
+/// should move through the bar with these rather than read the pads again.
 pub fn start(
     dirs: &Dirs,
+    hold: &Hold,
     act: impl Fn(Toggle) + 'static,
     end_chat: impl Fn(ChatEnd) + Send + 'static,
     pads: impl Fn(&[Sample]) + Send + 'static,
@@ -161,9 +164,10 @@ pub fn start(
     };
 
     let (to, reading, places) = (sender, Arc::clone(&shared), dirs.clone());
+    let hold = hold.clone();
     let pads = std::thread::Builder::new()
         .name("bar-pads".into())
-        .spawn(move || read_pads(&places, &reading, &to, &pads))
+        .spawn(move || read_pads(&places, &hold, &reading, &to, &pads))
         .map_err(|e| eprintln!("the controller will not open the bar: {e}"))
         .ok();
 
@@ -203,6 +207,7 @@ impl Drop for Triggers {
 
 fn read_pads(
     dirs: &Dirs,
+    hold: &Hold,
     shared: &Shared,
     to: &mpsc::UnboundedSender<Toggle>,
     tell: &impl Fn(&[Sample]),
@@ -228,7 +233,7 @@ fn read_pads(
                 .flatten();
         }
         before = game;
-        let samples = pads.sample();
+        let samples = pads.sample_for_bar(hold);
         let now = Instant::now();
         let pressed = xbox.press(&samples, game && chosen == Button::Xbox, now);
         let combined = other.as_mut().and_then(|p| p.next(&samples, now));

@@ -596,6 +596,7 @@ mod tests {
             id,
             kind: 0,
             copy: false,
+            kept: pads::Kept::No,
             input: Input {
                 buttons,
                 ..Input::default()

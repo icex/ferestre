@@ -53,7 +53,7 @@ verify = [{ file = "files/lib/wine/x86_64-unix/winex11.so", contains = "FERESTRE
 name = "input.bar-suppress"
 summary = "Controller input is kept from the game while Ferestre's in-game bar is open"
 provided-by = []
-symptom-if-missing = "The game reacts to the controller while the in-game bar is open, so the bar takes only the keyboard and mouse."
+symptom-if-missing = "The in-game bar has to take the controllers from the game itself while it is open. It cannot take one that the game reads through hidraw, and is then used with the keyboard and mouse."
 note = "Reads the file `input` in the launch's FERESTRE_BAR_DIR, which must be set for the first Wine process of the prefix. No recipe asks for it: the bar does without."
 verify = [{ file = "files/lib/wine/x86_64-unix/winebus.so", contains = "FERESTRE_BAR_DIR" }]
 

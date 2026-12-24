@@ -79,8 +79,8 @@ pub fn prepare(
     let pads = capable && wait_for_wine();
     if capable && !pads {
         eprintln!(
-            "-- the in-game bar takes only the keyboard and mouse this time: Wine from an \
-             earlier launch still runs in this prefix"
+            "-- the in-game bar itself keeps the controller from the game this time: Wine from \
+             an earlier launch still runs in this prefix"
         );
     }
     Some(Prepared { folder, pads })

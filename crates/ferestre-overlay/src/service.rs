@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use ferestre_core::bar::audio::{self, Audio, AudioCommand};
+use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::overlay::{Overlay, StopError, STOP_ANSWER};
 use ferestre_core::bar::social::{self, picture_dir, Social, SocialCommand};
 use ferestre_core::bar::trigger::{Button, Shortcut};
@@ -129,11 +130,12 @@ pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
 impl Workers {
     /// Listens for what opens the bar, once there is one to open. The thread
     /// that waits for the controller's button reads the pads for the bar too.
-    pub fn listen(&self, feed: &Arc<Feed>) {
+    pub fn listen(&self, feed: &Arc<Feed>, hold: &Hold) {
         let (send, writer) = (self.send.clone(), feed.writer());
         let ending = self.send.clone();
         let triggers = ferestre_trigger::start(
             &self.dirs,
+            hold,
             move |toggle| {
                 let source = toggle.source;
                 let _ = send.unbounded_send(Control::Toggle { source });

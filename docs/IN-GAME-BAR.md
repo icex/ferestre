@@ -146,12 +146,18 @@ How it works, and what each site may do, is in [CHAT.md](CHAT.md).
   overlay kept.
 - On Sway before 1.10, which Ubuntu 24.04 has, there is no chat. That Sway would
   show it under the bar.
-- With a runtime that cannot hold the controller back from the game
-  (`input.bar-suppress`), the controller opens the bar and you use it with the
-  mouse and keyboard. The same happens for one launch when Wine from an earlier
-  launch still runs in the game's prefix. Ferestre waits a few seconds for it
-  and never ends it. On an X11 session such a game also notices the mouse while
-  you use it in the bar: in a game with mouse look the view turns.
+- Controllers work in the bar with every Proton. A runtime with
+  `input.bar-suppress` keeps them from the game by itself. With another one, such
+  as GE-Proton, the bar takes them from the game while it is open and gives them
+  back once it has closed and their buttons are up. It cannot take a controller
+  that the game reads as raw HID, as some Protons do with PlayStation controllers
+  and with some that are connected over Bluetooth. Such a controller still opens
+  the bar, which then says that you cannot use it in there.
+- When Wine from an earlier launch still runs in the game's prefix, Ferestre
+  waits a few seconds for it and never ends it. That launch then counts as one
+  with another runtime.
+- On an X11 session a game with such a runtime also notices the mouse while you
+  use it in the bar: in a game with mouse look the view turns.
 - On KDE Plasma the taskbar comes up over a fullscreen game while the bar is
   open.
 - The frame rate comes from a small Vulkan layer. It is not loaded into games
