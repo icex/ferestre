@@ -180,6 +180,12 @@ The sidebar lists recently played games and their status. Turn on **Compact side
 
 Results such as "Starting…" or a finished install appear together in the bottom-right corner, newest at the bottom. The bell beside your account keeps this session's notifications for any you missed. Behind a dialog the window blurs; it only dims instead when your desktop turns animations off or the graphics are too slow for blur.
 
+### See friends and chats
+
+**Friends** in the sidebar shows your Xbox friends, who is online and what they play, friend requests, party invites and your chats. They are the friends of the Player account named at the top; **Change Player** leads to the accounts. Accept or decline a request beside its name, and open the menu beside a friend for their chat, profile and more.
+
+Ferestre shows messages but cannot send them. **Message on Xbox.com** opens Xbox's own page in Chrome, Chromium, Brave, Edge or Vivaldi, with a sign-in of its own for each Player. The list is read only while you look at it.
+
 ### Pause or resume a download
 
 Open **My Library → Install queue** and choose **Pause** or **Resume**. The queue survives restarts and runs one transfer at a time. Resume keeps the saved destination and verified progress.
@@ -207,7 +213,8 @@ Use the header's fullscreen button or **F11** to enter the handheld layout. Butt
 | Move focus | D-pad / left stick | D-pad / left stick |
 | Select | A | ✕ |
 | Back / cancel | B | ○ |
-| Game options | Menu | Options |
+| Game options, or the menu of a friend | Menu | Options |
+| Friends or Chats, on the Friends page | LB, RB | L1, R1 |
 | Return to Ferestre, or open the in-game bar during a game | Xbox/Home | PS |
 
 Text entry, destination selection, installation, queues and confirmation dialogs work inside the app. PlayStation controllers need the [host SDL2 library](docs/DEPENDENCIES.md#sdl2-for-playstation-controllers).
