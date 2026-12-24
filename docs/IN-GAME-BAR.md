@@ -18,15 +18,20 @@ While a game with the bar runs, the Xbox button opens the bar and nothing else.
 At any other time it brings Ferestre's window to the front.
 
 **Another button.** Steam may take the Xbox button for itself, and some
-controllers have none. Choose View and Menu together, or both sticks pressed
-in. The Xbox button then brings Ferestre forward, also during a game. If
-Ferestre's own window is in front, View and Menu also act in it.
+controllers have none. Choose **View + Menu**, pressed together, or **Both
+sticks**, pressed in. The Xbox button then brings Ferestre forward, also during
+a game. If Ferestre's own window is in front, View and Menu also act in it.
 
 **The keyboard shortcut** is asked for when you turn the bar on. On Wayland
-your desktop decides the keys and may ask you; change them with **Change…** or
-in the desktop's settings. If you say no, it is not asked for again until you
-do it in Settings. On X11 you type the keys in Settings, and a change counts at
-once, also during a game. Each desktop you use has to be set up once.
+your desktop decides the keys and may ask you. **Change…** opens the place
+where you can change them. On X11 you type the keys in Settings, and a change
+counts at once, also during a game. Each desktop you use has to be set up once.
+
+- KDE and GNOME give shortcuts only to programs in their application menu. Run
+  the AppImage once with `--install` to add Ferestre; Settings says so too.
+- If you say no, you are not asked again until you press **Set up…** in
+  Settings. KDE itself asks only once: after that the button opens its shortcut
+  settings, where you type the keys.
 
 **No shortcut service?** Some desktops, Sway among them, do not have one for
 programs. Settings says so. Bind the command it shows to a key yourself. In
@@ -109,14 +114,23 @@ there the chat has messages only and says so.
 
 - A site has to ask for the **microphone** first. Ferestre remembers a yes for
   this Player and site.
-- During a call the bar has **Mute** and **Hang up**, and so has a notification.
-  Muted means that the site gets silence, whatever its page shows.
+- During a call the bar has **Mute** and **Hang up**. Muted means that the site
+  gets silence, whatever its page shows.
+- While you can be heard and the bar is closed, a small **microphone** at the
+  top of the screen says so. Open the bar to mute. A notification has the two
+  buttons as well, but most desktops hold those back during a fullscreen game.
 - **Locking the screen** or going to sleep mutes the call. It stays muted until
-  you unmute it.
+  you unmute it. swaylock, hyprlock, i3lock and other common lockers are noticed
+  however they were started. On Wayland any other one has to be started through
+  the system, with `loginctl lock-session` and swayidle for example, or nothing
+  says that the screen is locked.
 - When the game ends, a call goes on in a small window with the same two
   buttons. Hang up ends it, and so does signing out, turning the bar off or a
   crash of the chat.
 - One site is heard at a time.
+- Some older games, those in exclusive fullscreen with Direct3D 9, minimize
+  themselves as soon as another window has the keyboard. The chat cannot open
+  over them. A call that you are in goes on, and the bar has its two buttons.
 
 How it works, and what each site may do, is in [CHAT.md](CHAT.md).
 
@@ -134,7 +148,10 @@ How it works, and what each site may do, is in [CHAT.md](CHAT.md).
   (`input.bar-suppress`), the controller opens the bar and you use it with the
   mouse and keyboard. The same happens for one launch when Wine from an earlier
   launch still runs in the game's prefix. Ferestre waits a few seconds for it
-  and never ends it.
+  and never ends it. On an X11 session such a game also notices the mouse while
+  you use it in the bar: in a game with mouse look the view turns.
+- On KDE Plasma the taskbar comes up over a fullscreen game while the bar is
+  open.
 - The frame rate comes from a small Vulkan layer. It is not loaded into games
   with anti-cheat, and your own Vulkan layers stay as they are. A 32-bit game
   shows none where the package has only the 64-bit layer.

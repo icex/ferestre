@@ -63,13 +63,13 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_proton_wine_shim.py`, `test_launch_gdk.py`, `test_fix_xcurl.py`, `test_install_xodus_proton.py` | the launch scripts in `scripts/` |
 | `test_run_already_running.py` | `ferestre run` refuses, with exit code 4, a title already running in its prefix (a fake `FakeGame.exe` in a throwaway prefix under `/var/tmp`), or one another `run` is still starting (it holds `<prefix>/.ferestre-run.lock`); `--force` does not get past it, `--dry-run` does not check; the refusal is appended to the launch log and, outside the window, sent to a fake `gdbus` as a desktop notification |
 | `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat |
-| `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
+| `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. The portal acts as KDE's does, or as GNOME's: it sends presses only to a session that has bound the shortcut, and KDE's never asks twice, so its settings have to open. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
 | `test_keep_awake_watch.py` | `ferestre keep-awake-watch` on a private D-Bus with a fake desktop and a fake Epic game: it asks for the screen while the game runs, lets go after, and runs once per user |
 | `test_game_session.py` | display path, HDR and performance-profile selection |
 | `test_no_nvidia_urls.py` | no address of an NVIDIA file anywhere in the repository (also its own `guards` workflow) |
 | `test_build_dlssnr.py` | `scripts/build-dlssnr.sh`: the pinned DLSSNR-AMD commit, the packaged layout, and no NVIDIA model in it |
 | `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices is refused |
-| `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in the controller driver, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
+| `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in Wine's drivers for controllers and for X11, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
 | `tools/test_tool_hygiene.py`, `tools/test_xsts_probe.py` | the developer tools below (`python3 -m unittest discover -s tools -p 'test_*.py'`) |
@@ -123,7 +123,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_notifications.py` | notifications stack: three fired together are all on screen at once in a 1280x900 window, newest at the bottom; Dismiss notification, a failed launch replacing its own "Starting", and F6 then Escape from the keyboard |
 | `gui_transfers.py`, `gui_update_existing.py`, `gui_update_resume.py` | the install/update queue |
 | `gui_move.py` | moving an installation between drives |
-| `gui_controller*.py` | controller navigation, glyphs, focus, the on-screen keyboard |
+| `gui_controller*.py` | controller navigation, glyphs, focus, the on-screen keyboard; and that the window ignores the controller while the in-game bar is open over a game |
 | `gui_artwork.py`, `gui_library_error.py`, `gui_client_deps.py`, `gui_runtime_selection.py`, `gui_updater.py`, `gui_window_controls.py` | as named |
 
 The fixtures they use are `fake_packagekit.py`, `https_fixture.py`,
@@ -200,8 +200,10 @@ the mouse and with Enter, a click outside), and watch that the controller's
 heartbeat never gets old while the panel is open. Then come a key held while
 opening, a quick close and open, a crash and a hang of the overlay, switching to
 another X11 or Wayland program with the panel open, logind's lock and sleep
-signals (from a private bus), and the end of the game. The X11 run also locks
-the screen with i3lock over the open panel, which takes over a minute. The
+signals (from a private bus), a chat that dies while it has the keyboard
+(`tests/overlay/fake_chat.py`; the game has to go on drawing), and the end of the
+game. The X11 run also locks the screen with i3lock over the open panel, which
+takes over a minute. The
 others do 4 cycles with mixed or fractional scaling, a game that recentres the
 pointer (`-look`), exclusive fullscreen Direct3D 9 (`-d3d9`), and no
 layer-shell library. Reports and screenshots go to
@@ -212,8 +214,19 @@ which checks; one more or one less fails the script. A game in exclusive
 fullscreen Direct3D 9 minimizes itself when the panel takes the focus; the
 `-d3d9-keep` runs show what works instead.
 
-It uses Ubuntu's Wine, not Ferestre's runtime, and no real monitor, mouse or
-graphics-heavy game, so it does not replace a try on a desktop.
+These use Ubuntu's Wine. The runtime's own holds on to the pointer longer, and
+a bar that opens over the one can fail over the other. So the four `-runtime`
+runs do the plain ones again with its Wine, if `RUNTIME` names an unpacked one:
+
+```sh
+RUNTIME=/path/to/ferestre-runtime-… tests/run-overlay-sessions.sh x11-runtime gnome-runtime
+```
+
+On X11 they also check that the game gets no raw mouse input while the panel is
+open, which needs a runtime with `input.bar-suppress`.
+
+There is no real monitor, mouse or graphics-heavy game, so it does not replace a
+try on a desktop.
 
 ### The in-game bar's widgets
 
@@ -242,7 +255,8 @@ Some checks run the login's own bar, as `ferestre run` starts it:
 
 - `service`, `minimizing`, `desktops`, `two_players`: made-up launches, one or
   two at once, and a game that minimizes itself without the focus. On KWin and
-  GNOME that takes a restart of the bar.
+  GNOME that takes a restart of the bar. `minimizing_call` does it during a call,
+  which has to go on.
 - `signed_out`: what Ferestre's window tells the bar when an account signs out
   and when the bar is turned off, both during a call.
 - `workers`: two games of two Players. A stand-in for the Xodus client
@@ -259,8 +273,11 @@ Some checks run the login's own bar, as `ferestre run` starts it:
 The checks also lock the screen: `locking`, and `unlocking` during a call, with
 `tests/overlay/fake_logind.py` on a private system bus, the first also with the
 X11 screen saver, and `lockers` with i3lock and `tests/overlay/locker.py`, which
-nobody announces, over the open bar and over what is pinned. They go to another
-desktop or program with the bar or the chat open, change the Player during a
+nobody announces, over the open bar and over what is pinned. `locked_calls` (X11)
+locks with i3lock during a call: with the bar closed, something pinned, from the
+chat and without a game. `microphone` looks for the sign that is there while a
+call is on and the bar closed, and `kept_out` for what the bar says of a call over
+a game that has to keep the focus. They go to another desktop or program with the bar or the chat open, change the Player during a
 call, show one controller twice as Steam Input does, and use the bar for more
 than half a minute with a controller alone, also with its stick stuck. On X11
 `unanswered` checks that the bar is painted although the compositor never says
@@ -291,7 +308,9 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
 - `call-arch`: a WebRTC call to itself, with a fake microphone in a private
   PipeWire. It listens at the far end: every mute is checked with a pitch that
   was never spoken before. It locks the screen in every way the chat listens to,
-  with a stand-in for logind, and tries to unmute until the lock is over.
+  with a stand-in for logind and with a program that is called swaylock, and
+  tries to unmute until the lock is over. It also stops the window's main thread:
+  nobody may be heard then, and the window has to end when it is told to.
   `ends-arch`: calls that the page ends, mutes that have to outlast them,
   hanging up and a lost display with a busy page.
   `ends-forgets-arch` is the same with a sound server that does not remember a
