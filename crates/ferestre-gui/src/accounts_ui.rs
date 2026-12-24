@@ -409,7 +409,7 @@ fn logout(ui: &Ui, id: String) {
     let worker_id = id.clone();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        bar_ui::forget_player(&ui, &client, Some(id.clone())).await;
+        let signing_out = bar_ui::forget_player(&ui, &client, Some(id.clone())).await;
         // A Player's runners need its token to tell Xbox goodbye.
         presence_ui::stop_for(&ui, Some(&id)).await;
         let result = gio::spawn_blocking(move || {
@@ -421,8 +421,10 @@ fn logout(ui: &Ui, id: String) {
             )
         })
         .await;
+        let is_out = matches!(result,Ok(Ok(status)) if status.success());
+        bar_ui::sign_out_ended(&ui, signing_out, is_out).await;
         finish(&ui);
-        if matches!(result,Ok(Ok(status)) if status.success()) {
+        if is_out {
             // Clear the in-memory Store account explicitly: `Model::reload`
             // keeps it while the Store selection is unchanged.
             let mut model = ui.model.borrow_mut();
@@ -471,5 +473,6 @@ fn logout(ui: &Ui, id: String) {
             ));
         }
         render(&ui);
+        friends_ui::follow(&ui, true);
     });
 }

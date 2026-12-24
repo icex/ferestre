@@ -4578,7 +4578,7 @@ fn sign_out(ui: &Ui) {
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        bar_ui::forget_player(&ui, &client, leaving.clone()).await;
+        let signing_out = bar_ui::forget_player(&ui, &client, leaving.clone()).await;
         presence_ui::stop_for(&ui, leaving.as_deref()).await;
         let mut logout = scope_store(account::logout_command(&client), roles.as_ref());
         let failed = move |e: std::io::Error| format!("{}: {e}", client.display());
@@ -4596,12 +4596,13 @@ fn sign_out(ui: &Ui) {
             deadline::wait(&mut started?, deadline::CLIENT_QUESTION).map_err(failed)
         })
         .await;
+        let is_out = matches!(&result, Ok(Ok(status)) if status.success());
+        bar_ui::sign_out_ended(&ui, signing_out, is_out).await;
         finish(&ui);
         match result {
             Ok(Ok(status)) if status.success() => {
                 ui.model.borrow_mut().forget_account();
                 render(&ui);
-                friends_ui::follow(&ui, true);
                 ui.toasts.add_toast(toast("Signed out"));
             }
             Ok(Ok(status)) => ui
@@ -4610,6 +4611,7 @@ fn sign_out(ui: &Ui) {
             Ok(Err(e)) => ui.toasts.add_toast(toast(&e)),
             Err(_) => ui.toasts.add_toast(toast("Could not run the client")),
         }
+        friends_ui::follow(&ui, true);
     });
 }
 

@@ -363,24 +363,54 @@ fn runtime_dir(paths: &Paths) -> Option<PathBuf> {
 
 /// Before an account signs out: ends its chat in the bar, with a call in it,
 /// and deletes what that kept for it, its lists and the pictures. `None` is an
-/// account the window cannot name yet, but the client may.
-pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) {
-    friends_ui::signed_out(ui, player.as_deref());
+/// account the window cannot name yet, but the client may. Give what this
+/// returns to [`sign_out_ended`] once the client is done.
+pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) -> SigningOut {
+    let leaving = friends_ui::signs_out(ui, player.clone());
     let Some(paths) = ui.model.borrow().paths.clone() else {
-        return;
+        return SigningOut { leaving, player };
     };
     let client = client.to_path_buf();
+    let known = player.clone();
     let forgotten = gio::spawn_blocking(move || {
         let player = player.or_else(|| accounts::fetch(&client).ok()?.default_profile);
-        social::forget(paths.cache_dir(), player.as_deref());
         let runtime = runtime_dir(&paths);
-        [
-            chat::forget(runtime.as_deref(), &chat::program(), player.as_deref()),
-            xbox_page::forget(paths.state_dir(), player.as_deref()),
-        ]
+        let chat = chat::forget(runtime.as_deref(), &chat::program(), player.as_deref());
+        (vec![forget_lists(&paths, player.as_deref()), chat], player)
     })
     .await;
-    for why in forgotten.into_iter().flatten().filter_map(Result::err) {
+    let (forgotten, player) = forgotten.unwrap_or((Vec::new(), known));
+    say_what_is_left(ui, forgotten);
+    SigningOut { leaving, player }
+}
+
+/// An account that signs out.
+pub(crate) struct SigningOut {
+    leaving: friends_ui::Leaving,
+    /// As the client named it, if the window could not.
+    player: Option<String>,
+}
+
+/// The client has signed the account out, or could not. What was written for it
+/// until then goes too, and only then may the Friends page follow it again.
+pub(crate) async fn sign_out_ended(ui: &Ui, signing_out: SigningOut, is_out: bool) {
+    let SigningOut { leaving, player } = signing_out;
+    let paths = ui.model.borrow().paths.clone();
+    if let Some(paths) = paths.filter(|_| is_out) {
+        let left = gio::spawn_blocking(move || forget_lists(&paths, player.as_deref())).await;
+        say_what_is_left(ui, left);
+    }
+    drop(leaving);
+}
+
+/// The account's lists, the pictures, and the folder of Xbox's page.
+fn forget_lists(paths: &Paths, player: Option<&str>) -> Result<(), String> {
+    social::forget(paths.cache_dir(), player);
+    xbox_page::forget(paths.state_dir(), player)
+}
+
+fn say_what_is_left(ui: &Ui, forgotten: impl IntoIterator<Item = Result<(), String>>) {
+    for why in forgotten.into_iter().filter_map(Result::err) {
         ui.toasts.add_toast(toast(format!(
             "Some sign-ins of this account were not deleted: {why}"
         )));

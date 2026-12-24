@@ -8,7 +8,7 @@ window changes them, and answers that can be slow or wrong. Xbox's page opens in
 a stand-in for a browser that only writes down how it was started. No token, no
 network, no keyring.
 
-    tests/gui_friends.py [--binary target/debug/ferestre-gui] [--narrow | --controller]
+    tests/gui_friends.py [--binary target/debug/ferestre-gui] [--narrow | --controller | --sign-out]
 """
 import argparse
 import json
@@ -28,7 +28,7 @@ SOCIAL = REPO / "crates/ferestre-core/tests/fixtures/fake-social-v2.py"
 ANNA, BEN = "ab" * 16, "cd" * 16
 
 CLIENT = r'''#!/usr/bin/env python3
-import json,os,sys
+import json,os,sys,time
 from pathlib import Path
 root=Path(os.environ['FERESTRE_TEST_HOME']);args=sys.argv[1:]
 profile=os.environ.get('XODUS_ACCOUNT_PROFILE','ab'*16)
@@ -38,12 +38,18 @@ profiles=json.loads((root/'profiles.json').read_text())
 one=next((p for p in profiles['profiles'] if p['id']==profile),None)
 command=args[0]
 if command=='migrate-accounts':print('{}')
-elif command=='account-profiles':print(json.dumps(profiles))
+elif command=='account-profiles':
+ while (root/'slow-profiles').exists():time.sleep(.1)
+ print(json.dumps(profiles))
 elif command=='account':
  if one is None or not one['signed_in']:print('not signed in',file=sys.stderr);sys.exit(1)
  print(json.dumps({'gamertag':one['label'],'xuid':'fixture-'+profile[0]}))
 elif command=='library':print(json.dumps({'items':[]}))
 elif command=='logout':
+ (root/'logging-out').write_text(profile)
+ if (root/'slow-logout').exists():
+  while not (root/'logout-ends').exists():time.sleep(.1)
+  if (root/'logout-ends').read_text()=='fails':sys.exit(1)
  one['signed_in']=False
  (root/'profiles.json').write_text(json.dumps(profiles))
 elif command=='social':
@@ -368,6 +374,92 @@ def check_switching(f):
     window.close()
 
 
+def sign_out(window, way):
+    if way == "Accounts":
+        s.click_named(window.accounts(), "Sign out Anna")
+    else:
+        s.click(window.wait(lambda r: next(iter(s.find_all(r, role="button", name_contains="Library loaded")), None),
+                            "the account menu"))
+        window.wait(lambda r: s.find_all(r, name="Accounts"), "the menu", window.app)
+        s.click_named(window.app, "Sign out")
+    window.wait(lambda r: any(n.startswith("Sign out") and n.endswith("?") for n in s.texts(r)), "the question",
+                window.app)
+    dialog = window.wait(lambda r: next((n for n, _ in s.walk(r) if n.get_role_name() in ("dialog", "alert")
+                                         and s.find_all(n, name="Cancel")), None), "the question", window.app)
+    s.click_named(dialog, "Sign out")
+
+
+def check_slow_sign_out(f, ends="well"):
+    """The client still answers for an account while it signs it out."""
+    roles = f.home / "config/ferestre/account-roles.json"
+    kept = [f.home / "cache/ferestre/bar-lists" / ANNA / "people-friends.json",
+            f.home / "cache/ferestre/bar-pictures" / ("0" * 64),
+            f.home / "state/ferestre/xbox-page" / ANNA / "Cookies"]
+    write(f.home / "slow-logout", "")
+    for way in ("Accounts", "menu"):
+        for name in ("logging-out", "logout-ends"):
+            (f.home / name).unlink(missing_ok=True)
+        f.profiles()
+        # The menu signs out the client's own account as well.
+        roles.unlink(missing_ok=True)
+        if way == "Accounts":
+            write(roles, json.dumps({"store": ANNA, "player": ANNA, "generation": 1}))
+        window = f.start()
+        window.open()
+        window.shows("Online (3)")
+        window.wait(lambda r: kept[0].exists(), "the friends on the disk")
+        sign_out(window, way)
+        window.wait(lambda r: (f.home / "logging-out").exists(), "the client to sign out")
+        s.check(not kept[0].exists(), f"{way}: the friends are deleted first")
+        before = len(f.asked())
+        # Each of them draws the page again.
+        for _ in range(2):
+            s.select_in_list(window.frame, "Home")
+            window.open()
+            time.sleep(1.5)
+            s.check("QuietMaple" not in " ".join(window.names()), f"{way}: an account that leaves is not shown again")
+        s.check(len(f.asked()) == before, f"{way}: nothing is asked for it: {f.asked()[before:]}")
+        s.check(not kept[0].exists(), f"{way}: nothing of it is kept again")
+        # Another program, such as the bar, was still writing.
+        for path in kept:
+            write(path, "{}")
+        write(f.home / "logout-ends", ends)
+        if ends == "well":
+            window.shows("Anna is signed out")
+            s.check(not any(path.exists() for path in kept), f"{way}: what was written meanwhile is deleted")
+            time.sleep(2)
+            s.check(len(f.asked()) == before and not kept[0].exists(), f"{way}: and nothing comes after it")
+        else:
+            window.shows("Online (3)")
+            window.click(MAPLE)
+            window.shows("Ready in five?")
+        window.close()
+
+
+def check_failed_sign_out(f):
+    check_slow_sign_out(f, "fails")
+
+
+def check_unnamed_sign_out(f):
+    """The account signs out before the client has said which one it is."""
+    write(f.home / "slow-logout", "")
+    write(f.home / "slow-profiles", "")
+    window = f.start()
+    window.open()
+    sign_out(window, "menu")
+    time.sleep(1)
+    (f.home / "slow-profiles").unlink()
+    window.wait(lambda r: (f.home / "logging-out").exists(), "the client to sign out")
+    s.select_in_list(window.frame, "Home")
+    window.open()
+    time.sleep(2)
+    s.check(not f.asked(), "an answer that names it now does not bring it in")
+    write(f.home / "logout-ends", "well")
+    window.shows("Anna is signed out")
+    s.check(not f.asked(), "and nothing was asked for it")
+    window.close()
+
+
 def check_troubles(f):
     f.faults(friends={"code": "network"}, conversations={"wait": 3})
     window = f.start()
@@ -426,8 +518,12 @@ def check_many(f):
     window.on("Message on Xbox.com")
     window.key(ESCAPE)
     window.on("Friend 000")
-    for _ in range(90):
-        window.key(PAGE_DOWN)
+    # A busy machine takes some of the keys late.
+    for _ in range(12):
+        for _ in range(30):
+            window.key(PAGE_DOWN)
+        if window.focused() == "Friend 499":
+            break
     window.on("Friend 499")
     print("  ok: the last of 500 friends can be reached")
     window.close()
@@ -514,11 +610,14 @@ def main():
     parser.add_argument("--binary", default="target/debug/ferestre-gui")
     parser.add_argument("--narrow", action="store_true", help="in a window with room for one side")
     parser.add_argument("--controller", action="store_true", help="with a controller only")
+    parser.add_argument("--sign-out", action="store_true", help="what happens while an account signs out")
     args = parser.parse_args()
     if args.narrow:
         checks = [check_narrow]
     elif args.controller:
         checks = [check_controller]
+    elif args.sign_out:
+        checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out]
     else:
         checks = [check_reading_and_changing, check_reads_only_what_is_seen, check_xbox_page, check_switching,
                   check_troubles, check_many]

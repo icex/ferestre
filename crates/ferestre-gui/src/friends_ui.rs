@@ -40,6 +40,19 @@ enum Whose {
     Player(String),
 }
 
+/// Somebody signs out. Until this is dropped the page does not go back to them:
+/// the client still answers for them, and that would be read and kept again.
+/// The account is still chosen all that time, and stays so.
+pub(super) struct Leaving {
+    page: Rc<Page>,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.page.leaving.replace(None);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Friends,
@@ -59,6 +72,9 @@ pub(super) struct Page {
     people: RefCell<Option<Rc<People>>>,
     view: RefCell<Arc<View>>,
     whose: RefCell<Whose>,
+    /// Who signs out right now, if somebody does: see [`Leaving`]. `None` in it
+    /// is an account the window cannot name, and then nobody is shown.
+    leaving: RefCell<Option<Option<String>>>,
     /// The Player's name, before the view has it.
     label: RefCell<Option<String>>,
     /// Counts the questions about the client's own account.
@@ -276,6 +292,7 @@ impl Page {
             people: RefCell::default(),
             view: RefCell::default(),
             whose: RefCell::new(Whose::Asking),
+            leaving: RefCell::default(),
             label: RefCell::default(),
             asked: Cell::new(0),
             tab: Cell::new(Tab::Friends),
@@ -392,8 +409,17 @@ impl Page {
         });
     }
 
+    fn is_leaving(&self, player: &str) -> bool {
+        let leaving = self.leaving.borrow();
+        let is_them = |who: &Option<String>| who.as_deref().is_none_or(|who| who == player);
+        leaving.as_ref().is_some_and(is_them)
+    }
+
     /// Everything of the one before goes, on the screen and in what waits.
-    fn set_player(self: &Rc<Self>, whose: Whose, label: Option<String>) {
+    fn set_player(self: &Rc<Self>, mut whose: Whose, mut label: Option<String>) {
+        if matches!(&whose, Whose::Player(id) if self.is_leaving(id)) {
+            (whose, label) = (Whose::Nobody, None);
+        }
         if label.is_some() {
             self.label.replace(label);
         }
@@ -688,6 +714,7 @@ impl Page {
             Whose::Unreadable => return Some(Some(rows::unreadable())),
             _ if self.people.borrow().is_none() => return trouble(Failure::ClientMissing),
             Whose::Asking => return Some(None),
+            Whose::Nobody if self.leaving.borrow().is_some() => return Some(None),
             Whose::Nobody => return trouble(Failure::NoPlayer),
             Whose::Player(_) => {}
         }
@@ -1264,14 +1291,17 @@ pub(super) fn follow(ui: &Ui, again: bool) {
     });
 }
 
-/// This account signs out, or with `None` the client's own.
-pub(super) fn signed_out(ui: &Ui, player: Option<&str>) {
+/// This account signs out, or with `None` the client's own. [`follow`] when
+/// that has ended, however it did.
+pub(super) fn signs_out(ui: &Ui, player: Option<String>) -> Leaving {
     let page = &ui.friends;
+    page.leaving.replace(Some(player));
+    let leaving = Leaving { page: page.clone() };
     let Whose::Player(shown) = page.whose.borrow().clone() else {
-        return;
+        return leaving;
     };
-    if player.is_some_and(|player| player != shown) {
-        return;
+    if !page.is_leaving(&shown) {
+        return leaving;
     }
     if let Some(people) = &*page.people.borrow() {
         people.signed_out(&shown);
@@ -1280,6 +1310,7 @@ pub(super) fn signed_out(ui: &Ui, player: Option<&str>) {
     page.whose.replace(Whose::Nobody);
     page.label.replace(None);
     page.forget();
+    leaving
 }
 
 /// The number beside Friends in the navigation: what waits, as it was last
