@@ -276,9 +276,14 @@ def main():
         s.wait_for(frame,lambda root:any("Store: signed out" in t for t in s.texts(root)),"signed-out Store label",time.monotonic()+20)
         s.click_named(frame,"Close")
         s.check(gui.wait(timeout=10)==0,"account test window closes")
+        # The Player is back, and the owner signed out in a terminal. Their lists are still there.
         profiles=json.loads((home/"profiles.json").read_text())
         profiles["profiles"][0]["signed_in"]=False
+        profiles["profiles"][1]["signed_in"]=True
         write(home/"profiles.json",json.dumps(profiles))
+        write(home/"cache/ferestre/bar-pictures"/("ab"*32),"picture")
+        for player in (OWNER,PLAYER):
+            write(home/"cache/ferestre/bar-lists"/player/"friends.json","{}")
         settings.unlink()
         # Stand in for an account-menu sign-out, which also deletes the unscoped account cache.
         (home/"state/ferestre/account.json").unlink(missing_ok=True)
@@ -287,6 +292,8 @@ def main():
         frame=s.wait_for(app,lambda root:next(iter(s.find_all(root,role="frame",name="Ferestre")),None),"signed-out restart",time.monotonic()+20)
         button=s.wait_for(frame,lambda root:next(iter(s.find_all(root,role="button",name_contains="Not signed in")),None),"signed-out account button",time.monotonic()+20)
         s.wait_for(frame,lambda root:any(n.get_name()=="No activity" for n in s.find_all(root,role="progress bar")),"signed-out refresh completes",time.monotonic()+20)
+        s.wait_for(frame,lambda root:lists()==[PLAYER],"the lists of who signed out elsewhere go",time.monotonic()+20)
+        s.check(not list((home/"cache/ferestre/bar-pictures").iterdir()),"and the pictures")
         s.click(button)
         dialog=s.wait_for(app,lambda root:next(iter(s.find_all(root,role="frame",name="Accounts")),None),"reauthentication accounts dialog",time.monotonic()+20)
         s.check(bool(s.find_all(dialog,role="button",name="Add account")),"signed-out default profile can reopen Accounts without saved role settings")

@@ -314,7 +314,7 @@ pub enum ChatEnd {
     /// The player turned the bar off, which a game that runs keeps.
     TurnedOff,
     /// This Player signs out. Without one it is the chat that games without a
-    /// Player share.
+    /// Player share, and as it may be anybody, no running game keeps lists.
     SignedOut { player: Option<String> },
 }
 

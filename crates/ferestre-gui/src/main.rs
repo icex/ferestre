@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use ferestre_core::bar::social;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::{account, accounts, catalog, gamepass, library, steam};
 use model::{Action, Inputs, LibraryRow, Ownership};
@@ -6834,15 +6835,18 @@ fn sign_in(ui: &Ui) {
 }
 
 fn refresh_account(ui: &Ui) {
-    let (client, cache_dir, roles) = {
+    let (client, shared_cache_dir, cache_dir, roles) = {
         let model = ui.model.borrow();
         (
             model.xodus_cli(),
+            model.cache_dir().map(Path::to_path_buf),
             model.account_cache_dir(),
             model.roles.clone(),
         )
     };
-    let (Some(client), Some(cache_dir)) = (client, cache_dir) else {
+    let (Some(client), Some(shared_cache_dir), Some(cache_dir)) =
+        (client, shared_cache_dir, cache_dir)
+    else {
         return;
     };
     // Whose account it is depends on the role file; until it can be read, a
@@ -6896,6 +6900,9 @@ fn refresh_account(ui: &Ui) {
                 let avatar = account::avatar(&cache_dir, &account, AVATAR_PX).ok();
                 Answer::SignedIn(account, avatar)
             })();
+            // Signed out somewhere else, their lists in the bar are still here.
+            let known = || profiles.clone().or_else(|| fetch_profiles(&client).ok());
+            social::forget_signed_out(&shared_cache_dir, known);
             (answer, profiles)
         })
         .await

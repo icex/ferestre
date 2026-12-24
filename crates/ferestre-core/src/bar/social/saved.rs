@@ -105,6 +105,13 @@ fn thin_out(dir: &Path, most: usize) {
     }
 }
 
+/// The Players that something is kept for.
+pub(super) fn players(cache_dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(root(cache_dir)).into_iter().flatten();
+    let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    names.filter(|name| valid_profile_id(name)).collect()
+}
+
 /// Remove a Player's, or everybody's.
 pub(super) fn forget(cache_dir: &Path, player: Option<&str>) {
     let dir = match player {

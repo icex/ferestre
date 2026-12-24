@@ -1478,3 +1478,41 @@ fn a_host_that_asks_for_a_pause_gets_it() {
     assert_eq!(asked(name).len(), 3);
     session.finish();
 }
+
+#[test]
+fn who_signed_out_elsewhere_is_forgotten() {
+    let cache = tempfile::tempdir().unwrap();
+    let cache = cache.path();
+    let profiles = |of: &[(&str, bool)]| {
+        let one = |(id, signed_in): &(&str, bool)| {
+            json!({"id": id, "label": "One", "signed_in": signed_in, "legacy_saves": false,
+                "save_namespace": "a".repeat(64)})
+        };
+        let all: Vec<_> = of.iter().map(one).collect();
+        serde_json::from_value(
+            json!({"schema": 1, "capabilities": [], "default_profile": null,
+            "profiles": all}),
+        )
+        .ok()
+    };
+    forget_signed_out(cache, || {
+        panic!("nothing is kept, so nobody has to be asked")
+    });
+
+    let (left, stays, removed) = ("1".repeat(32), "2".repeat(32), "3".repeat(32));
+    let there = |player: &str| saved::is_there(&saved::dir(cache, player), "friends");
+    for player in [&left, &stays, &removed] {
+        saved::write(&saved::dir(cache, player), "friends", 0, &1);
+    }
+    let picture = picture_dir(cache).join("ab".repeat(32));
+    std::fs::create_dir_all(picture_dir(cache)).unwrap();
+    std::fs::write(&picture, "picture").unwrap();
+    forget_signed_out(cache, || None);
+    let all = [(&*left, true), (&*stays, true), (&*removed, true)];
+    forget_signed_out(cache, || profiles(&all));
+    assert!([&left, &stays, &removed].iter().all(|id| there(id)) && picture.exists());
+
+    forget_signed_out(cache, || profiles(&[(&left, false), (&stays, true)]));
+    assert!(!there(&left) && !there(&removed) && !picture.exists());
+    assert!(there(&stays));
+}

@@ -28,7 +28,7 @@ mod saved;
 
 pub use pictures::{FACE_PX, ICON_PX};
 
-use crate::accounts::valid_profile_id;
+use crate::accounts::{valid_profile_id, Profiles};
 use pictures::{Fetch, Miss, Pictures};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -402,6 +402,21 @@ fn picture_dir(cache_dir: &Path) -> PathBuf {
 pub fn forget(cache_dir: &Path, player: Option<&str>) {
     pictures::forget(&picture_dir(cache_dir));
     saved::forget(cache_dir, player);
+}
+
+/// The same for every Player who is not signed in any more: who signed out in a
+/// terminal, for example. `profiles` asks the client, and is called only if
+/// lists are there. Nothing goes if it does not know.
+pub fn forget_signed_out(cache_dir: &Path, profiles: impl FnOnce() -> Option<Profiles>) {
+    let kept = saved::players(cache_dir);
+    if kept.is_empty() {
+        return;
+    }
+    let Some(known) = profiles() else { return };
+    let is_there = |id: &String| known.profiles.iter().any(|p| p.signed_in && p.id == *id);
+    for player in kept.iter().filter(|id| !is_there(id)) {
+        forget(cache_dir, Some(player));
+    }
 }
 
 /// How long things take. Tests shorten the waits.

@@ -291,12 +291,8 @@ fn run() -> Result<()> {
                     bar.toggle();
                 }
                 Control::EndChat(why) => {
-                    let player = match &why {
-                        ChatEnd::SignedOut { player } => player.as_deref(),
-                        ChatEnd::TurnedOff => None,
-                    };
-                    if let (Some(workers), Some(player)) = (&workers, player) {
-                        workers.signed_out(player);
+                    if let (Some(workers), ChatEnd::SignedOut { player }) = (&workers, &why) {
+                        workers.signed_out(player.as_deref());
                     }
                     bar.end_chat_for(&why);
                 }

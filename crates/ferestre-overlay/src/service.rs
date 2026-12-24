@@ -214,9 +214,11 @@ impl Workers {
     }
 
     /// The window signs this Player out. Their games keep nothing more of them.
-    pub fn signed_out(&self, player: &str) {
+    /// `None` is one the window cannot name: then no game does.
+    pub fn signed_out(&self, player: Option<&str>) {
         for game in self.games.borrow().values() {
-            let theirs = game.launch.player.as_deref() == Some(player);
+            let of = game.launch.player.as_deref();
+            let theirs = of.is_some() && (player.is_none() || of == player);
             if let Some(social) = game.social.as_ref().filter(|_| theirs) {
                 social.send(SocialCommand::SignedOut);
             }
