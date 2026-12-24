@@ -440,6 +440,8 @@ mod tests {
     }
 
     /// Stands in for the chat: says each line it gets back as an event.
+    // `Process` waits for it, by its number.
+    #[allow(clippy::zombie_processes)]
     fn echo() -> (Chat, UnboundedReceiver<FromChat>) {
         let mut child = Command::new("sh")
             .args([

@@ -1014,7 +1014,8 @@ class Test:
         time.sleep(.3)
         if 'Chat' not in opened['widgets']:
             self.pressed('Chat', lambda: self.click(*self.to_pointer(opened['buttons']['Chat'])))
-            rest(1)
+        until('the chat', lambda: {'cmd': 'show'} in self.heard(), 20)
+        rest(1)
         for _ in range(8):
             if {'cmd': 'focus', 'on': True} in self.heard():
                 rest(.5)
