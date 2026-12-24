@@ -1122,6 +1122,19 @@ def call(world):
     world.press(x + width // 4, y + height - 30)
     chat.wait('call', muted=False)
     check('a press in the small window unmutes', sound.loud(tone) > LOUD)
+    # One that is only starting does not have the pointer yet.
+    locker()
+    chat.wait('call', muted=True)
+    tone = silent('a locker starts, with the small window', 2)
+    unmute = lambda: world.press(x + width // 4, y + height - 30)
+    refused('a locker starts, with the small window', a_press_in_it=unmute)
+    time.sleep(1)
+    check('and the call stays muted', sound.hear(tone) < QUIET and sound.streams() == [True], sound.streams())
+    world.end(lockers.pop())
+    time.sleep(1)
+    unmute()
+    chat.wait('call', muted=False)
+    check('after it a press unmutes', sound.loud(tone) > LOUD)
     chat.send('show')
     until('the notification again', notifier.up)
     time.sleep(.5)
@@ -1178,6 +1191,32 @@ def call(world):
         check('the same Player is not asked again', True)
     except TimeoutError as error:
         check('the same Player is not asked again', False, error)
+    # Behind a lock no page gets the microphone, and without a call nothing has
+    # looked for a locker that tells nobody. The bar can be opened behind it.
+    for name in ('in which the call ended', 'that came without a call'):
+        locker()
+        if name.endswith('ended'):
+            chat.wait('call', muted=True)
+            chat.send('hangup')
+            chat.wait('call', state='none')
+        time.sleep(2)  # The site opens again.
+        count, calls = len(sites.heard('asked')), len([e for e in chat.drain() if e['event'] == 'call'])
+        chat.send('show')
+        chat.send('focus')
+        start(chat)
+        until('an answer', lambda: len(sites.heard('asked')) > count)
+        time.sleep(1)
+        said = [e for e in chat.drain() if e['event'] == 'call'][calls:]
+        check(f'behind a lock {name} a page gets no microphone', sites.heard('asked')[-1] == 'NotAllowedError'
+              and not said and not sound.streams(), [sites.heard('asked')[-1], said, sound.streams()])
+        world.end(lockers.pop())
+        time.sleep(1)
+    sound.speak(1, 440)
+    chat.send('show')
+    chat.send('focus')
+    start(chat)
+    chat.wait('call', state='active', muted=False)
+    check('after it the page gets it again', sound.loud(440) > LOUD, sound.streams())
     chat.send('mute', on=True)
     chat.wait('call', muted=True)
     chat.send('hangup')

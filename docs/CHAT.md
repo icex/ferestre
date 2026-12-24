@@ -192,7 +192,9 @@ desktop. So during a call the bar looks twice a second for one on an X11 session
 where it can see that another program has the keyboard and covers the screen. A
 Wayland program cannot see that. So the chat also looks for the processes of the
 usual lockers, which run only while the screen is locked: `lockers.rs` has the
-list.
+list. It looks twice a second while a page has the microphone, or for as long as
+the locker it found is there, and once before any page gets the microphone and
+before an Unmute.
 A locker that is not in it, or that is a part of the desktop's panel, has to be
 started through logind (`loginctl lock-session`). Otherwise the call goes on
 behind it.
@@ -206,7 +208,8 @@ The lock is over
   two above began the lock and has not ended it, or
 - when somebody clicks in the chat's own window or the small one with a real
   mouse, which nobody can behind a lock. The controller's pointer does not count.
-  It is the way out if a desktop never says when its lock ends.
+  It is the way out if a desktop never says when its lock ends. A locker whose
+  process is there goes on counting: it may only have been starting.
 
 Waking up is not the end of a lock. An `Unmute` on the notification does not
 count as a press, as the chat cannot see where that was.

@@ -99,6 +99,8 @@ pub struct App {
     wants_keyboard: Cell<bool>,
     /// The player clicked in a page since they came into the chat.
     clicked: Cell<bool>,
+    /// The last look found a screen locker.
+    locker: Cell<bool>,
     notice: RefCell<Option<Rc<Notice>>>,
     sound: Sound,
     ending: Cell<bool>,
@@ -277,6 +279,7 @@ impl App {
             said: RefCell::default(),
             wants_keyboard: Cell::new(false),
             clicked: Cell::new(false),
+            locker: Cell::new(false),
             notice: RefCell::default(),
             sound,
             ending: Cell::new(false),
@@ -403,15 +406,15 @@ impl App {
             }
             glib::ControlFlow::Continue
         });
-        let (weak, seen) = (Rc::downgrade(self), Cell::new(false));
+        let weak = Rc::downgrade(self);
         glib::timeout_add_local(LOCKER_LOOK, move || {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            let given = app.calls.borrow().any_given();
-            let there = given && lockers::is_there(Path::new("/proc"));
-            if seen.replace(there) != there {
-                app.hear_of_lock(Signal::Locker(there));
+            // One that was there goes on being looked for, call or not: only a
+            // look that finds none says that the screen is free.
+            if app.locker.get() || app.calls.borrow().any_given() {
+                app.look_for_locker();
             }
             glib::ControlFlow::Continue
         });
@@ -516,9 +519,20 @@ impl App {
         }
     }
 
+    /// For lockers that tell nobody. Also before a page hears anything, as
+    /// without a call nobody has looked until then.
+    fn look_for_locker(&self) {
+        let there = lockers::is_there(Path::new("/proc"));
+        if self.locker.replace(there) != there {
+            self.hear_of_lock(Signal::Locker(there));
+        }
+    }
+
     /// Somebody pressed a real button in one of our windows, and so is in front
     /// of a screen that is not locked, whatever was said about that.
     fn pressed(&self) {
+        // A locker may only have been starting, and then counts anew.
+        self.locker.set(false);
         if self.calls.borrow().is_locked() {
             self.calls.borrow_mut().pressed();
             self.settle();
@@ -633,6 +647,7 @@ impl App {
     // The microphone.
 
     fn ask(&self, number: usize, request: PermissionRequest, origin: String) {
+        self.look_for_locker();
         let seen = self.frame.is_shown() && !self.calls.borrow().is_locked();
         // Hidden, a page only gets back what it is already using.
         let calling = self.calls.borrow().is_calling(number);
@@ -721,6 +736,10 @@ impl App {
     }
 
     fn begin_call(&self, number: usize) {
+        if !self.calls.borrow().is_calling(number) {
+            // A page may take the microphone again without asking.
+            self.look_for_locker();
+        }
         self.calls.borrow_mut().begin(number);
         self.tabs[number].quiet.set(None);
         self.tabs[number].unseen.set(0);
@@ -773,6 +792,9 @@ impl App {
         // Without a call there is nothing that would show it.
         if !self.is_calling() {
             return;
+        }
+        if !on {
+            self.look_for_locker();
         }
         if !self.calls.borrow_mut().set_muted(on) {
             return send(&Event::Error {
