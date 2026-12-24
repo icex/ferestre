@@ -39,11 +39,49 @@ class SourcePinsTests(unittest.TestCase):
                 if change=='missing':del data['packages']
                 path=Path(tmp)/'lock.json';path.write_text(json.dumps(data))
                 with self.assertRaises(ValueError):pins_module.load_packages(path)
+    def test_a_package_has_a_number_of_its_own_and_pinned_hosts(self):
+        original=json.loads((ROOT/'sources.lock.json').read_text())
+        def package(data):return data['packages']['dlssnr-amd']
+        def optiscaler(data):return package(data)['hosts']['optiscaler']
+        def reshade(data):return package(data)['hosts']['reshade']
+        def load(change):
+            data=copy.deepcopy(original);change(data)
+            with tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/'lock.json';path.write_text(json.dumps(data))
+                return pins_module.load_packages(path)['dlssnr-amd']
+        # Upstream's own number, or that and one more.
+        self.assertEqual(load(lambda d:package(d).update(package_version='0.0.9'))['package_version'],'0.0.9')
+        for name,change in {
+            'number of another upstream version':lambda d:package(d).update(package_version='0.0.8.1'),
+            'number with two more parts':lambda d:package(d).update(package_version='0.0.9.1.2'),
+            'no number':lambda d:package(d).pop('package_version'),
+            'no hosts':lambda d:package(d).pop('hosts'),
+            'a host missing':lambda d:package(d)['hosts'].pop('reshade'),
+            'a host too many':lambda d:package(d)['hosts'].update(other=dict(reshade(d))),
+            'half a checksum':lambda d:reshade(d).update(sha256='ab12'),
+            'no checksum of the licence':lambda d:reshade(d).pop('license_sha256'),
+            'a branch':lambda d:reshade(d).update(commit='main'),
+            'the source somewhere else':lambda d:reshade(d).update(repository='https://example.invalid/reshade.git'),
+            'a licence outside the repository':lambda d:reshade(d).update(license='../LICENSE.md'),
+            'no encryption':lambda d:reshade(d).update(url=reshade(d)['url'].replace('https','http')),
+            'the download of another version':lambda d:reshade(d).update(version='6.9.0'),
+            'whichever is the latest':lambda d:reshade(d).update(version='latest',url='https://reshade.me/latest'),
+            'a nightly from another commit':lambda d:optiscaler(d).update(commit='a'*40),
+        }.items():
+            with self.subTest(change=name),self.assertRaises(ValueError):load(change)
     def test_components_still_require_exactly_the_six_forks(self):
         self.assertEqual(set(pins_module.load()),pins_module.NAMES)
     def test_the_package_command_prints_one_field(self):
-        out=subprocess.check_output(['python3','scripts/source-pins.py','package','dlssnr-amd','commit'],cwd=ROOT,text=True)
-        self.assertEqual(out.strip(),'9503f6b180df45305b38fbd21cd9f705164f2ab1')
+        def ask(*args):return subprocess.run(['python3','scripts/source-pins.py',*args],cwd=ROOT,capture_output=True,text=True)
+        self.assertEqual(ask('package','dlssnr-amd','commit').stdout.strip(),'9503f6b180df45305b38fbd21cd9f705164f2ab1')
+        pin=pins_module.load_packages()['dlssnr-amd'];reshade=pin['hosts']['reshade']
+        self.assertEqual(ask('package','dlssnr-amd','package_version').stdout.strip(),pin['package_version'])
+        self.assertEqual(ask('package','dlssnr-amd','reshade.url').stdout.strip(),reshade['url'])
+        # The licence of the very source that was built.
+        self.assertEqual(ask('package','dlssnr-amd','reshade.license_url').stdout.strip(),
+                         'https://raw.githubusercontent.com/crosire/reshade/'+reshade['commit']+'/LICENSE.md')
+        for args in (('package','dlssnr-amd','hosts'),('package','dlssnr-amd'),('package','wine','commit'),('get','wine','version')):
+            with self.subTest(args=args):self.assertEqual(ask(*args).returncode,2)
     def test_a_wrong_checkout_or_nested_gitlink_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo=Path(tmp)

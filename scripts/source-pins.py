@@ -12,6 +12,9 @@ NAMES = {'proton', 'wine', 'xgameruntime', 'vkd3d-proton', 'dxvk', 'xodus'}
 # Third-party packages Ferestre builds and hosts from an exact upstream commit.
 # Not forks, so they are validated apart from `components`.
 PACKAGES = {'dlssnr-amd'}
+# What loads the mod in a game: released files, packed in place of the versions
+# its upstream packs.
+HOSTS = {'optiscaler', 'reshade'}
 
 
 def load(path=ROOT / 'sources.lock.json'):
@@ -36,15 +39,57 @@ def load_packages(path=ROOT / 'sources.lock.json'):
     if not isinstance(packages, dict) or set(packages) != PACKAGES:
         raise ValueError('source lock must name exactly the packages ' + ', '.join(sorted(PACKAGES)))
     for name, pin in packages.items():
-        if not isinstance(pin, dict) or set(pin) != {'repository', 'commit', 'version'}:
-            raise ValueError(name + ': a package pin has exactly repository, commit and version')
-        if not re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', str(pin['repository'])):
-            raise ValueError(name + ': expected a GitHub repository URL')
-        if not re.fullmatch('[0-9a-f]{40}', str(pin['commit'])):
-            raise ValueError(name + ': pin must be a complete commit hash')
+        check_pin(name, pin, ('version', 'package_version', 'hosts'))
         if not re.fullmatch(r'\d+(\.\d+){2,3}', str(pin['version'])):
             raise ValueError(name + ': version must be a release number')
+        # Ferestre's own number for what it hosts: another build of the same
+        # upstream version gets one more part.
+        if not re.fullmatch(re.escape(pin['version']) + r'(\.\d+)?', str(pin['package_version'])):
+            raise ValueError(name + ': package_version must be version, or version and one more number')
+        if not isinstance(pin['hosts'], dict) or set(pin['hosts']) != HOSTS:
+            raise ValueError(name + ': hosts must be exactly ' + ', '.join(sorted(HOSTS)))
+        for host, its in pin['hosts'].items():
+            check_host(name + ' ' + host, its)
     return packages
+
+
+def check_pin(name, pin, more):
+    keys = ('repository', 'commit', *more)
+    if not isinstance(pin, dict) or set(pin) != set(keys):
+        raise ValueError(name + ': a pin has exactly ' + ', '.join(keys))
+    if not re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git', str(pin['repository'])):
+        raise ValueError(name + ': expected a GitHub repository URL')
+    if not re.fullmatch('[0-9a-f]{40}', str(pin['commit'])):
+        raise ValueError(name + ': pin must be a complete commit hash')
+
+
+def check_host(name, pin):
+    check_pin(name, pin, ('version', 'url', 'sha256', 'license', 'license_sha256'))
+    for key in ('sha256', 'license_sha256'):
+        if not re.fullmatch('[0-9a-f]{64}', str(pin[key])):
+            raise ValueError(name + ': ' + key + ' must be a complete SHA-256')
+    if not re.fullmatch(r'(nightly-)?\d[A-Za-z0-9.-]*', str(pin['version'])):
+        raise ValueError(name + ': version must be a release number or a nightly')
+    if not re.fullmatch(r'https://[A-Za-z0-9_./-]+', str(pin['url'])) or pin['version'] not in pin['url']:
+        raise ValueError(name + ': url must be the download of that version')
+    # OptiScaler's nightlies end in the commit they were built from.
+    built = re.search(r'_([0-9a-f]{8})\.7z$', pin['url'])
+    if built and not pin['commit'].startswith(built[1]):
+        raise ValueError(name + ': the download was built from another commit')
+    if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', str(pin['license'])):
+        raise ValueError(name + ': license must be a file at the top of the repository')
+
+
+def package_fields(pin):
+    """What `package <name> <field>` prints. A host's fields have its name in
+    front (`reshade.url`), and its licence is fetched at the pinned commit."""
+    fields = {key: value for key, value in pin.items() if key != 'hosts'}
+    for name, host in pin['hosts'].items():
+        fields.update({f'{name}.{key}': value for key, value in host.items()})
+        fields[f'{name}.license_url'] = '/'.join((
+            host['repository'].removesuffix('.git').replace('github.com', 'raw.githubusercontent.com'),
+            host['commit'], host['license']))
+    return fields
 
 
 def git(repo, *args):
@@ -86,20 +131,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['get', 'modified', 'verify', 'verify-remote', 'package'])
     parser.add_argument('component', nargs='?', choices=sorted(NAMES | PACKAGES))
-    parser.add_argument('field', nargs='?', choices=['repository', 'commit', 'upstream_commit', 'version'])
+    parser.add_argument('field', nargs='?')
     parser.add_argument('--directory', type=Path)
     args = parser.parse_args()
     if args.command == 'package':
         if args.component not in PACKAGES:
             parser.error('package is one of: ' + ', '.join(sorted(PACKAGES)))
-        if args.field not in ('repository', 'commit', 'version'):
-            parser.error('field is one of: repository, commit, version')
-        print(load_packages()[args.component][args.field])
+        fields = package_fields(load_packages()[args.component])
+        if args.field not in fields:
+            parser.error('field is one of: ' + ', '.join(fields))
+        print(fields[args.field])
         return
     if args.component is not None and args.component not in NAMES:
         parser.error('component is one of: ' + ', '.join(sorted(NAMES)))
-    if args.field == 'version':
-        parser.error('version is a package field')
+    if args.field not in (None, 'repository', 'commit', 'upstream_commit'):
+        parser.error('field is one of: repository, commit, upstream_commit')
     pins = load()
     if args.command in ('get', 'modified'):
         if not args.component:
