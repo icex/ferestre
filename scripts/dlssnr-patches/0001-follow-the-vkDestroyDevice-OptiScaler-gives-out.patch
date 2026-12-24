@@ -1,0 +1,82 @@
+Follow the vkDestroyDevice that OptiScaler gives out
+
+Ferestre's change to DLSSNR-AMD, under DLSSNR-AMD's MIT licence.
+
+Since nightly-20261103 OptiScaler answers vkGetDeviceProcAddr and
+vkGetInstanceProcAddr with a vkDestroyDevice of its own, and calls the driver's
+past the detour that this plugin has on winevulkan.dll's export. The plugin
+then never learned that a game had destroyed its Vulkan device: its session
+outlived the device, and a game that made another one crashed.
+
+diff --git a/linux/src/pe/nr_asi_main.cpp b/linux/src/pe/nr_asi_main.cpp
+index a6987e1..cb57814 100644
+--- a/linux/src/pe/nr_asi_main.cpp
++++ b/linux/src/pe/nr_asi_main.cpp
+@@ -4442,6 +4442,7 @@ bool int4_wanted() {
+ // (vkEnumeratePhysicalDevices' export detoured, which instance listed it). A call that came through the wrapped
+ // pointer and reaches the export goes straight on (t_in_create).
+ PFN_vkCreateDevice real_export_create = nullptr;
++void hook_given_destroy(VkDevice device);   // below, with vkDestroyDevice's detour
+ PFN_vkEnumeratePhysicalDevices real_enumerate_physical = nullptr;
+ std::unordered_map<VkPhysicalDevice, VkInstance> g_physical_instance;   // g_devices_lock
+ thread_local int t_in_create = 0;
+@@ -4519,6 +4520,7 @@ VkResult create_device(PFN_vkCreateDevice create, VkInstance instance, VkPhysica
+             d.families.push_back(ci->pQueueCreateInfos[i].queueFamilyIndex);
+             d.counts.push_back(ci->pQueueCreateInfos[i].queueCount);
+         }
++        hook_given_destroy(*out);
+         nr::asi::hudcap::vk_device(*out, d.translator);   // HUD FIX's capture: its creations followed (not a translator's)
+         std::lock_guard<std::mutex> guard(g_devices_lock);
+         // the instance that listed this physical device (vkEnumeratePhysicalDevices), else the one the wrapped
+@@ -4544,9 +4546,13 @@ VKAPI_ATTR VkResult VKAPI_CALL hk_export_create_device(VkPhysicalDevice phys, co
+ void vk_route_teardown(VkDevice device);
+ void end_receipts(VkDevice device);
+ PFN_vkDestroyDevice real_destroy_device = nullptr;
++PFN_vkDestroyDevice real_given_destroy = nullptr;   // OptiScaler's own (hook_given_destroy)
+ bool g_destroy_hooked = false;
++thread_local int t_in_destroy = 0;     // one call can pass both detours: the device is forgotten once
+ void forget_queues(VkDevice device);   // the game's queue records (below, with their hooks)
+-VKAPI_ATTR void VKAPI_CALL hk_destroy_device(VkDevice device, const VkAllocationCallbacks* a) {
++void destroy_device(PFN_vkDestroyDevice destroy, VkDevice device, const VkAllocationCallbacks* a) {
++    if (t_in_destroy) return destroy(device, a);
++    struct Inside { Inside() { ++t_in_destroy; } ~Inside() { --t_in_destroy; } } inside;
+     if (device) {
+         nr::pe::menu::vulkan_forget(device);
+         vk_route_teardown(device);
+@@ -4557,7 +4563,35 @@ VKAPI_ATTR void VKAPI_CALL hk_destroy_device(VkDevice device, const VkAllocation
+                         g_devices.end());
+     }
+     end_receipts(device);
+-    real_destroy_device(device, a);
++    destroy(device, a);
++}
++VKAPI_ATTR void VKAPI_CALL hk_destroy_device(VkDevice device, const VkAllocationCallbacks* a) {
++    destroy_device(real_destroy_device, device, a);
++}
++VKAPI_ATTR void VKAPI_CALL hk_given_destroy(VkDevice device, const VkAllocationCallbacks* a) {
++    destroy_device(real_given_destroy, device, a);
++}
++// OptiScaler (since its nightly-20261103) answers vkGetDeviceProcAddr and vkGetInstanceProcAddr with a vkDestroyDevice
++// of its own, which goes on to winevulkan's past the detour on the export. That function is detoured too, once a device
++// is there to ask for it.
++void hook_given_destroy(VkDevice device) {
++    static std::mutex lock;
++    static bool done = false;
++    std::lock_guard<std::mutex> guard(lock);
++    if (done || !g_destroy_hooked) return;
++    HMODULE m = GetModuleHandleW(L"winevulkan.dll");
++    if (!m) return;
++    const auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(reinterpret_cast<void*>(GetProcAddress(m, "vkGetDeviceProcAddr")));
++    void* exported = reinterpret_cast<void*>(GetProcAddress(m, "vkDestroyDevice"));
++    void* given = gdpa ? reinterpret_cast<void*>(gdpa(device, "vkDestroyDevice")) : nullptr;
++    if (!given || given == exported) return;
++    done = true;
++    if (MH_CreateHook(given, reinterpret_cast<void*>(&hk_given_destroy), reinterpret_cast<void**>(&real_given_destroy)) == MH_OK &&
++        MH_EnableHook(given) == MH_OK)
++        log("[nr] vkGetDeviceProcAddr gives out another vkDestroyDevice (%p) than winevulkan.dll exports: both are followed", given);
++    else
++        log("[nr] the vkDestroyDevice that vkGetDeviceProcAddr gives out (%p) could not be hooked: the end of a game's "
++            "Vulkan device may be missed", given);
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL hk_enumerate_physical(VkInstance instance, uint32_t* n, VkPhysicalDevice* list) {

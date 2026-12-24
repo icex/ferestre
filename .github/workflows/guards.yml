@@ -4,8 +4,12 @@
 #
 # `no-nvidia-urls`: no committed file may hold a URL of an NVIDIA file (the
 # nvngx_dlssnr.dll download comes only from the person's own settings or
-# environment). The check only reads the checkout; it builds and runs nothing
-# else, so it runs on a GitHub-hosted runner, for pull requests from forks too.
+# environment).
+# `pinned-versions`: NOTICE and the docs name the versions sources.lock.json
+# pins.
+#
+# The checks only read the checkout; they build and run nothing else, so they
+# run on a GitHub-hosted runner, for pull requests from forks too.
 name: Guards
 
 on:
@@ -33,3 +37,13 @@ jobs:
 
       - name: No URL of an NVIDIA file
         run: python3 tests/test_no_nvidia_urls.py
+
+  pinned-versions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: The lock, and the texts that name its versions
+        run: python3 tests/test_source_pins.py

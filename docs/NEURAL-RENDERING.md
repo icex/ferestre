@@ -33,6 +33,12 @@ checked by its SHA-256 (the `dlssnr-0.0.9` release). To use a package you
 built yourself instead, set `FERESTRE_DLSSNR_PACKAGE_DIR` to the output folder
 of a local `scripts/build-dlssnr.sh` run.
 
+A package has a number of its own, which `ferestre neural status` shows.
+Package 0.0.9.1 holds DLSSNR-AMD 0.0.9 and the two programs that load it into a
+game: OptiScaler nightly-20261224 and ReShade 6.9.1 with add-on support. Two
+small patches of Ferestre's (`scripts/dlssnr-patches`) make DLSSNR-AMD fit these
+versions.
+
 ## Setting it up
 
 ```sh
@@ -189,9 +195,26 @@ runs DLSSNR-AMD's own `install.sh`.
 backed-up file back as it was. Removing a local game in Ferestre does the same
 first; removing an Xbox title removes its folder anyway.
 
-If a game update or file check removes the mod's files, the next launch
-installs it again and keeps your `dlssnr-amd.ini`. A launch with `--dry-run`
-only shows what it would add.
+If a game update or file check removes the mod's files, or Ferestre brings a
+newer package, the next launch installs it again. Your settings stay:
+`dlssnr-amd.ini`, what you changed in `OptiScaler.ini` (also under a name the
+new version no longer lists), and a `ReShade.ini` or `ReShadePreset.ini` you
+changed. Where that is not possible, the game gets a fresh file, and the log
+says why and where yours is. Only `[Plugins] LoadAsiPlugins` is always set
+again, because OptiScaler loads the mod through it.
+
+What you added to the mod's folders stays too: shaders in `reshade-shaders`,
+upscalers in `OptiScaler/custom`, other plugins in `OptiScaler/plugins`, a
+language in `dlssnr-amd/lang`. If the package has a file of the same name, or
+you replaced one of its files, the package's is used and yours is moved to
+`.ferestre-dlssnr-backup/added.old/`; the log names each one. If the older
+package is no longer on this PC, Ferestre cannot tell its files from yours, and
+moves every file that the new one does not have there.
+
+This is for updates and repairs. When the mod is taken out (you turn it off,
+choose another DLL name for OptiScaler, or start the game without a supported
+card), its folders go with everything you added, and so does `added.old`: keep
+a copy. A launch with `--dry-run` only shows what it would add.
 
 If the backup manifest has been edited so that it names something outside the
 route's files, Ferestre refuses to restore and deletes nothing; restore by hand
