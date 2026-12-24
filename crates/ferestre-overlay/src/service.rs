@@ -299,7 +299,7 @@ impl Workers {
         }
         let mut whose = self.whose.borrow_mut();
         let gone = whose.take_if(|whose| player.is_none_or(|player| *whose == player))?;
-        self.people.borrow().as_ref()?.signed_out(&gone);
+        self.people.borrow().as_ref()?.signed_out(Some(&gone));
         self.view.take();
         Some(Update {
             people_gone: true,

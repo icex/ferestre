@@ -22,8 +22,10 @@ const LIST_MIN: u64 = 30;
 const CHAT_MIN: u64 = 5;
 /// A card that is opened again within this is not read again.
 const CARD_KEPT: u64 = 60;
-/// People looked up by themselves because a chat or a party names them.
+/// People looked up by themselves because a chat or a party names them, and the
+/// time from one answer to the next question.
 const MOST_NAMES: usize = 30;
+const NAMES_APART: u64 = 3;
 const FRIENDS_FILE: &str = "people-friends";
 const REQUESTS_FILE: &str = "people-requests";
 
@@ -51,6 +53,8 @@ pub(super) enum What {
     OpenPage(Option<PersonId>),
     Player(Option<String>),
     SignedOut,
+    /// Nothing that was learnt for this Player stays, or for any.
+    Forget(Option<String>),
     Stop,
     Probed(Result<Client, Failed>),
     /// About whom, for what is about one person.
@@ -238,6 +242,10 @@ struct Own {
     card_open: bool,
     /// Looked up already, whatever came of it.
     named: BTreeSet<PersonId>,
+    /// Nobody knows them, and they are on the screen.
+    in_sight: Vec<PersonId>,
+    /// Signs out: what was learnt goes with them.
+    leaving: bool,
     pending: BTreeMap<PersonId, Pending>,
     opening: bool,
     /// The lists that were put on the disk since the Player is shown.
@@ -256,6 +264,8 @@ pub(super) struct Worker {
     said: Option<Arc<View>>,
     /// The waits of the Players who were shown before.
     rests: BTreeMap<String, BTreeMap<Lane, Pace>>,
+    /// Whom those Players had looked up, and what they are called.
+    learnt: BTreeMap<String, (BTreeSet<PersonId>, BTreeMap<PersonId, Person>)>,
 }
 
 impl Drop for Worker {
@@ -281,6 +291,7 @@ impl Worker {
             own: Own::default(),
             said: None,
             rests: BTreeMap::new(),
+            learnt: BTreeMap::new(),
         }
     }
 
@@ -305,8 +316,12 @@ impl Worker {
             match what {
                 What::Stop => return,
                 What::Player(player) => self.begin(epoch, player),
-                // The only one that is not about a Player.
+                // These are not about the Player who is shown.
                 What::Command(Command::Show(parts)) => self.show(parts),
+                What::Forget(player) => match player {
+                    Some(player) => drop(self.learnt.remove(&player)),
+                    None => self.learnt.clear(),
+                },
                 what if epoch == self.own.epoch => self.handle(what),
                 // For, or about, a Player who is not shown any more.
                 _ => {}
@@ -314,8 +329,8 @@ impl Worker {
         }
     }
 
-    /// Another Player, or the first. Nothing of the one before stays but when
-    /// Xbox may be asked about them again.
+    /// Another Player, or the first. Of the one before stays when Xbox may be
+    /// asked about them again, and the names that were looked up for them.
     fn begin(&mut self, epoch: u64, player: Option<String>) {
         let own = std::mem::take(&mut self.own);
         own.cancelled.store(true, Ordering::SeqCst);
@@ -331,10 +346,17 @@ impl Worker {
                 };
                 (lane, rest)
             });
-            self.rests.insert(before, waits.collect());
+            self.rests.insert(before.clone(), waits.collect());
+            if !own.leaving {
+                let others = own.view.others.into_iter();
+                let names = others.map(|(id, person)| (id, person.only_who()));
+                self.learnt.insert(before, (own.named, names.collect()));
+            }
         }
         let player = player.filter(|id| valid_profile_id(id));
         let rest = player.as_ref().and_then(|id| self.rests.remove(id));
+        let learnt = player.as_ref().and_then(|id| self.learnt.remove(id));
+        let (named, others) = learnt.unwrap_or_default();
         self.own = Own {
             epoch,
             paces: rest.unwrap_or_default(),
@@ -348,8 +370,10 @@ impl Worker {
                 page_known: player
                     .as_ref()
                     .is_some_and(|id| xbox_page::is_known(&self.config.state, id)),
+                others,
                 ..View::default()
             },
+            named,
             probe_at: player.is_some().then(Instant::now),
             player,
             ..Own::default()
@@ -374,7 +398,10 @@ impl Worker {
     fn wants(&self, lane: Lane) -> bool {
         match lane {
             Lane::Chat => self.own.chat_open && self.is_shown(lane),
-            Lane::Names => !self.shown.is_empty() && self.nameless().is_some(),
+            Lane::Names => {
+                let names_people = [Lane::Chat, Lane::Chats, Lane::Parties];
+                names_people.iter().any(|lane| self.is_shown(*lane)) && self.nameless().is_some()
+            }
             // Read when they are opened.
             Lane::Card | Lane::Older | Lane::Check | Lane::Change => false,
             _ => self.is_shown(lane),
@@ -394,9 +421,15 @@ impl Worker {
         }
         next.extend(self.own.probe_at);
         if self.own.view.support == Support::Ready {
+            // Names can wait for as long as Xbox asks to be left alone at all.
+            let barred = self.own.paces.values().filter_map(|pace| pace.barred).max();
             for lane in LANES {
                 let wanted = self.wants(lane);
-                match self.pace(lane).due(wanted, now) {
+                let mut at = self.pace(lane).due(wanted, now);
+                if lane == Lane::Names {
+                    at = at.map(|at| barred.map_or(at, |barred| at.max(barred)));
+                }
+                match at {
                     Some(at) if at <= now => self.ask(lane),
                     at => next.extend(at),
                 }
@@ -532,6 +565,7 @@ impl Worker {
             What::SignedOut => {
                 self.pictures.forget();
                 super::super::forget(&self.config.cache, self.own.player.as_deref());
+                self.own.leaving = true;
                 // The window switches to nobody right after this.
                 self.own.saved.extend([Lane::Friends, Lane::Requests]);
             }
@@ -553,7 +587,7 @@ impl Worker {
                     self.tell(News::Picture { url, path });
                 }
             }
-            What::Player(_) | What::Stop => {}
+            What::Player(_) | What::Forget(_) | What::Stop => {}
         }
     }
 
@@ -610,6 +644,7 @@ impl Worker {
                 }
             }
             Command::CloseCard => self.own.card_open = false,
+            Command::Names(people) => self.own.in_sight = people,
             Command::Picture { url, px } => {
                 if let Some(path) = self.pictures.ask(&url, px) {
                     self.tell(News::Picture { url, path });
@@ -746,7 +781,7 @@ impl Worker {
             };
             self.got(lane, &value)?;
             Ok(if lane == Lane::Names {
-                0
+                NAMES_APART
             } else {
                 every.max(least)
             })
@@ -922,6 +957,7 @@ impl Worker {
         let parties = view.parties.items.iter();
         let members = parties.flat_map(|p| p.members.iter().filter_map(|m| m.person.as_ref()));
         open.map(|chat| &chat.person)
+            .chain(&self.own.in_sight)
             .chain(members)
             .chain(chats)
             .find(|id| id.0 != "0" && view.person(id).is_none() && !self.own.named.contains(*id))

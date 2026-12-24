@@ -156,6 +156,16 @@ impl Person {
         }
     }
 
+    /// Without what changes: how they are, and what they are to the Player.
+    fn only_who(self) -> Person {
+        Person {
+            plain_gamertag: self.plain_gamertag,
+            real_name: self.real_name,
+            picture: self.picture,
+            ..Person::named(self.id, self.gamertag)
+        }
+    }
+
     /// Without the suffix, as a friends list shows it.
     pub fn name(&self) -> &str {
         let whole = self.gamertag.as_deref().or(self.plain_gamertag.as_deref());
@@ -665,6 +675,9 @@ pub enum Command {
         url: String,
         px: u32,
     },
+    /// Those on the screen now whom [`View::person`] does not know, from the
+    /// top. They are looked up before the others.
+    Names(Vec<PersonId>),
 }
 
 /// What a press came to, for a short message on the screen.
@@ -779,8 +792,9 @@ impl People {
 
     /// Shows another Player, or with `None` nobody. Nothing of the one before
     /// comes out of [`People::take`] after this, and nothing of theirs stays
-    /// but the lists on the disk. What is shown stays shown; an open chat and
-    /// an open card are closed.
+    /// but the lists on the disk, and in the worker the names that were looked
+    /// up, for when they are shown again. What is shown stays shown; an open
+    /// chat and an open card are closed.
     pub fn set_player(&self, player: Option<String>) {
         if *self.player.borrow() == player {
             return;
@@ -790,11 +804,13 @@ impl People {
         self.tell(work::What::Player(player));
     }
 
-    /// This Player signs out. What is on the disk for them goes as well, the
-    /// pictures included. For another Player than the one shown the window has
-    /// done that with [`super::forget`].
-    pub fn signed_out(&self, player: &str) {
-        if self.player.borrow().as_deref() == Some(player) {
+    /// This Player signs out, or without one it may be anybody. What is on the
+    /// disk for the one shown goes as well, the pictures included. For another
+    /// one the window has done that with [`super::forget`].
+    pub fn signed_out(&self, player: Option<&str>) {
+        self.tell(work::What::Forget(player.map(str::to_string)));
+        let shown = self.player.borrow().clone();
+        if shown.is_some_and(|shown| player.is_none_or(|player| player == shown)) {
             self.tell(work::What::SignedOut);
             self.set_player(None);
         }

@@ -16,6 +16,8 @@ pub(super) enum Wish {
     Back,
     /// The open chat shows another part of itself.
     Scrolled,
+    /// A list does.
+    Listed,
     Fix(Fix),
 }
 
@@ -324,6 +326,7 @@ impl List {
         adjustment.connect_value_changed(move |_| {
             if let Some(list) = weak.upgrade() {
                 list.grow();
+                (list.ask)(Wish::Listed);
             }
         });
         let weak = Rc::downgrade(&list);
@@ -449,6 +452,23 @@ impl List {
             }
         };
         Some((view.clone(), top_of(drawn, view, width)?))
+    }
+
+    /// The people whose rows are on the screen, from the top.
+    pub fn in_sight(&self) -> Vec<PersonId> {
+        if !self.scroll.is_mapped() {
+            return Vec::new();
+        }
+        let height = self.scroll.height() as f32;
+        let drawn = self.drawn.borrow();
+        let seen = drawn.iter().filter_map(|view| {
+            let Key::Person(id) = &view.row.borrow().key else {
+                return None;
+            };
+            let bounds = view.root.compute_bounds(&self.scroll)?;
+            (bounds.y() < height && bounds.y() + bounds.height() > 0.0).then(|| id.clone())
+        });
+        seen.collect()
     }
 
     /// The person whose row has the focus, and where to open their menu.

@@ -53,6 +53,60 @@ impl Client {
         self.set("social.json", &rules.to_string());
     }
 
+    /// The two accounts, to be changed and set as `world.json`.
+    fn world(&self) -> Value {
+        let program = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fake-social-v2.py"
+        );
+        let mut init = std::process::Command::new(program);
+        assert!(init
+            .arg(self.0.path())
+            .arg("--init")
+            .status()
+            .unwrap()
+            .success());
+        let world = std::fs::read_to_string(self.path("world.json")).unwrap();
+        serde_json::from_str(&world).unwrap()
+    }
+
+    /// Anna's chats are with this many people whom she does not know.
+    fn strangers(&self, count: usize) -> Vec<String> {
+        let mut world = self.world();
+        let anna = &mut world[ANNA];
+        let mut person = anna["people"][7].clone();
+        let mut chat = anna["chats"][3].clone();
+        let ids = (0..count).map(|n| format!("25000000002{n:05}"));
+        let ids: Vec<String> = ids.collect();
+        anna["chats"] = json!([]);
+        for (n, id) in ids.iter().enumerate() {
+            person["xuid"] = json!(id);
+            person["gamertag"] = json!(format!("Stranger {n}"));
+            person["plain_gamertag"] = person["gamertag"].clone();
+            anna["people"].as_array_mut().unwrap().push(person.clone());
+            chat["id"] = json!(format!("c0000000-0000-4000-8000-0000000{n:05}"));
+            chat["people"] = json!([id]);
+            chat["messages"][0]["sender"] = json!(id);
+            chat["messages"][0]["at"] = json!(format!("2026-12-24T10:{:02}:00Z", 59 - n));
+            anna["chats"].as_array_mut().unwrap().push(chat.clone());
+        }
+        self.set("world.json", &world.to_string());
+        ids
+    }
+
+    /// Whom Anna's bar looked up, and when.
+    fn looked_up(&self) -> Vec<(f64, String)> {
+        let text = std::fs::read_to_string(self.path("asked")).unwrap_or_default();
+        let lines = text.lines().map(|line| {
+            let line: (f64, String, String, Value) = serde_json::from_str(line).unwrap();
+            line
+        });
+        let people = lines.filter(|(_, player, command, _)| player == ANNA && command == "person");
+        people
+            .map(|(at, _, _, input)| (at, input["xuid"].as_str().unwrap().into()))
+            .collect()
+    }
+
     /// What it was asked: the account, the command and the input.
     fn asked(&self) -> Vec<(String, String, Value)> {
         let text = std::fs::read_to_string(self.path("asked")).unwrap_or_default();
@@ -474,15 +528,7 @@ fn every_other_change_is_made_and_shown() {
 #[test]
 fn long_lists_come_whole() {
     let client = Client::new();
-    let program = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/fake-social-v2.py"
-    );
-    let mut init = std::process::Command::new(program);
-    let folder = client.path("client").parent().unwrap().to_path_buf();
-    assert!(init.arg(folder).arg("--init").status().unwrap().success());
-    let world = std::fs::read_to_string(client.path("world.json")).unwrap();
-    let mut world: Value = serde_json::from_str(&world).unwrap();
+    let mut world = client.world();
     let anna = &mut world[ANNA];
     let person = anna["people"][0].clone();
     let several = |request: bool, first: usize, count: usize| {
@@ -727,7 +773,7 @@ fn nothing_of_a_player_who_signs_out_stays() {
     wait_for("a slow read", || client.count(ANNA, "friends") > before);
     // As the window does it: the files first, then the worker.
     super::super::forget(&client.path("cache"), Some(ANNA));
-    session.people.signed_out(ANNA);
+    session.people.signed_out(Some(ANNA));
     let end = Instant::now() + Duration::from_secs(1);
     while let Ok(update) = session
         .updates
@@ -741,7 +787,7 @@ fn nothing_of_a_player_who_signs_out_stays() {
     assert_eq!(client.saved(ANNA), [""; 0]);
     // Another's sign-out is not this one's.
     session.people.set_player(Some(BEN.into()));
-    session.people.signed_out(ANNA);
+    session.people.signed_out(Some(ANNA));
     session.view("Ben's friends", |view| view.friends.items.len() == 2);
 }
 
@@ -862,6 +908,91 @@ fn a_name_that_a_chat_needs_is_looked_up_once() {
     let strangers = client.asked();
     let of_glass = |(_, c, i): &&(String, String, Value)| c == "person" && i["xuid"] == GLASS;
     assert_eq!(strangers.iter().filter(of_glass).count(), 1);
+}
+
+#[test]
+fn names_are_looked_up_one_by_one_and_first_those_on_the_screen() {
+    let client = Client::new();
+    let strangers = client.strangers(12);
+    let session = client.start();
+    let seen: Vec<_> = strangers[8..10].iter().map(|one| id(one)).collect();
+    session.people.send(Command::Names(seen));
+    session.show(&[Part::Chats]);
+    wait_for("four names", || client.looked_up().len() >= 4);
+    session.show(&[Part::Friends]);
+    a_while();
+    let hidden = client.looked_up().len();
+    a_while();
+    assert_eq!(client.looked_up().len(), hidden, "asked while hidden");
+    session.show(&[Part::Chats]);
+    session.view("all of them", |view| {
+        strangers.iter().all(|one| view.person(&id(one)).is_some())
+    });
+    let asked = client.looked_up();
+    let order: Vec<_> = asked.iter().map(|(_, one)| one).collect();
+    let rest = strangers[..8].iter().chain(&strangers[10..]);
+    let expected: Vec<_> = strangers[8..10].iter().chain(rest).collect();
+    assert_eq!(order, expected);
+    for pair in asked.windows(2) {
+        // 3 of these seconds after the answer.
+        let apart = pair[1].0 - pair[0].0;
+        assert!(apart >= 0.03, "only {apart} s apart");
+    }
+}
+
+#[test]
+fn names_wait_as_long_as_xbox_asks_and_are_kept_until_the_sign_out() {
+    let client = Client::new();
+    let strangers = client.strangers(6);
+    let session = client.start();
+    let knows = |view: &View, count: usize| {
+        let mut all = strangers.iter().take(count);
+        all.all(|one| view.person(&id(one)).is_some())
+    };
+    session.show(&[Part::Chats]);
+    session.view("two names", |view| knows(view, 2));
+    client.rules(json!({"person": {"code": "throttled", "retry_after": 200}}));
+    let before = client.looked_up().len();
+    wait_for("the one that is refused", || {
+        client.looked_up().len() > before
+    });
+    a_while();
+    client.rules(json!({}));
+    let refused = client.looked_up().len();
+    let there_and_back = || {
+        session.people.set_player(Some(BEN.into()));
+        session.view("Ben", |view| view.player.as_deref() == Some("Ben"));
+        session.people.set_player(Some(ANNA.into()));
+    };
+    there_and_back();
+    // The names are there again, and the wait goes on.
+    let view = session.view("Anna's chats", |view| view.chats.status == Status::Ready);
+    assert!(knows(&view, 2));
+    a_while();
+    assert_eq!(client.looked_up().len(), refused);
+    session.view("the last one", |view| {
+        view.person(&id(&strangers[5])).is_some()
+    });
+    let asked = client.looked_up();
+    assert!(asked[refused].0 - asked[refused - 1].0 >= 2.0, "too soon");
+    let mut once: Vec<_> = asked.iter().map(|(_, one)| one).collect();
+    // The one who was refused is asked about again, and nobody else.
+    once.remove(refused - 1);
+    once.sort();
+    once.dedup();
+    assert_eq!((once.len(), asked.len()), (6, 7));
+
+    session.people.signed_out(Some(ANNA));
+    session.people.set_player(Some(ANNA.into()));
+    let view = session.view("Anna's chats", |view| view.chats.status == Status::Ready);
+    assert!(!knows(&view, 1), "a name outlived the sign-out");
+    // Also when somebody else is shown by then.
+    session.view("a name", |view| knows(view, 1));
+    session.people.set_player(Some(BEN.into()));
+    session.people.signed_out(Some(ANNA));
+    session.people.set_player(Some(ANNA.into()));
+    let view = session.view("Anna's chats", |view| view.chats.status == Status::Ready);
+    assert!(!knows(&view, 1), "a name outlived the sign-out");
 }
 
 #[test]

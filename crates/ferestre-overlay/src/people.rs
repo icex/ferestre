@@ -817,6 +817,7 @@ struct Told {
     chat: Option<PersonId>,
     card: Option<PersonId>,
     parts: Vec<Part>,
+    names: Vec<PersonId>,
 }
 
 pub struct People {
@@ -1160,6 +1161,7 @@ impl People {
             // The model has closed them.
             let mut told = self.told.borrow_mut();
             (told.chat, told.card) = (None, None);
+            told.names.clear();
         }
         self.opening.set(false);
         self.drop_over();
@@ -1574,7 +1576,31 @@ impl People {
                 }
             }
             people.mind_chat(&at);
+            people.tell_names();
         });
+    }
+
+    /// Whose names are missing on the screen: they are looked up first.
+    fn tell_names(&self) {
+        if self.seen.get() != Seen::Open {
+            return;
+        }
+        let view = self.view();
+        let names: Vec<_> = {
+            let shown = self.shown.borrow();
+            let nameless = shown.iter().filter_map(|shown| match &shown.what {
+                What::Row(Row {
+                    person: Some(id), ..
+                }) => view.person(id).is_none().then_some((&shown.key, id)),
+                _ => None,
+            });
+            let in_sight = nameless.filter(|(key, _)| self.is_in_sight(key));
+            in_sight.map(|(_, id)| id.clone()).collect()
+        };
+        if self.told.borrow().names != names {
+            self.told.borrow_mut().names.clone_from(&names);
+            self.send(Command::Names(names));
+        }
     }
 
     fn is_chat(&self) -> bool {
@@ -1608,6 +1634,7 @@ impl People {
     }
 
     fn scrolled(&self, at: &gtk::Adjustment) {
+        self.tell_names();
         if !self.is_chat() {
             return;
         }

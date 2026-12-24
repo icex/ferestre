@@ -87,6 +87,7 @@ pub(super) struct Page {
     card_told: RefCell<Option<PersonId>>,
     parts_told: RefCell<Vec<Part>>,
     read_told: RefCell<Option<Id>>,
+    names_told: RefCell<Vec<PersonId>>,
     /// Older messages were asked for since the last view, and by itself when
     /// there were this many.
     older_told: Cell<bool>,
@@ -301,6 +302,7 @@ impl Page {
             card_told: RefCell::default(),
             parts_told: RefCell::default(),
             read_told: RefCell::default(),
+            names_told: RefCell::default(),
             older_told: Cell::new(false),
             older_at: Cell::new(0),
             narrow: Cell::new(false),
@@ -461,6 +463,7 @@ impl Page {
         self.chat_told.replace(None);
         self.card_told.replace(None);
         self.read_told.replace(None);
+        self.names_told.borrow_mut().clear();
         self.older_told.set(false);
         self.older_at.set(0);
         self.tab.set(Tab::Friends);
@@ -482,6 +485,7 @@ impl Page {
         let page = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
             page.scrolled(true);
+            page.tell_names();
         });
     }
 
@@ -514,6 +518,7 @@ impl Page {
                 self.back();
             }
             Wish::Scrolled => self.scrolled(false),
+            Wish::Listed => self.tell_names(),
             Wish::Fix(Fix::Accounts) => accounts_ui::open(self.ui()),
             Wish::Fix(Fix::Update) => app_updates::refresh(self.ui(), true),
             Wish::Fix(Fix::Reset) => reset_account_roles(self.ui()),
@@ -666,6 +671,21 @@ impl Page {
         if *self.parts_told.borrow() != parts {
             self.send(Command::Show(parts.clone()));
             self.parts_told.replace(parts);
+        }
+    }
+
+    /// Tells the worker whose names are missing on the screen: they are looked
+    /// up first.
+    fn tell_names(&self) {
+        if !self.is_used() {
+            return;
+        }
+        let view = self.view();
+        let mut names = self.list.in_sight();
+        names.retain(|id| view.person(id).is_none());
+        if *self.names_told.borrow() != names {
+            self.send(Command::Names(names.clone()));
+            self.names_told.replace(names);
         }
     }
 
@@ -1310,6 +1330,10 @@ pub(super) fn follow(ui: &Ui, again: bool) {
 /// that has ended, however it did.
 pub(super) fn signs_out(ui: &Ui, player: Option<String>) -> Leaving {
     let page = &ui.friends;
+    if let Some(people) = &*page.people.borrow() {
+        // Before the page switches to nobody: that is this one's end, too.
+        people.signed_out(player.as_deref());
+    }
     page.leaving.replace(Some(player));
     let leaving = Leaving { page: page.clone() };
     let Whose::Player(shown) = page.whose.borrow().clone() else {
@@ -1317,9 +1341,6 @@ pub(super) fn signs_out(ui: &Ui, player: Option<String>) -> Leaving {
     };
     if !page.is_leaving(&shown) {
         return leaving;
-    }
-    if let Some(people) = &*page.people.borrow() {
-        people.signed_out(&shown);
     }
     page.asked.set(page.asked.get() + 1);
     page.whose.replace(Whose::Nobody);
