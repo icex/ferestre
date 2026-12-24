@@ -199,6 +199,7 @@ class Trial:
         self.click(x + width / 2, y + height / 2)
         if self.sway_is_old():
             why = until('the bar to say why there is no chat', lambda: self.said('chat-unavailable'), 30)[-1]['reason']
+            time.sleep(1)
             self.session.shot(OUT / 'chat-not-here.png')
             return check('this Sway would put the chat under the bar, so none is started and the bar says why',
                          'Sway 1.10' in why and not processes('ferestre-chat'), why)
