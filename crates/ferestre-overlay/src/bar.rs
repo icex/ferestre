@@ -79,8 +79,9 @@ const POINTER_STEP: f64 = 9.0;
 const PIN_TICK: Duration = Duration::from_millis(500);
 /// How often to look whether the player is back after a lock.
 const UNLOCK_TICK: Duration = Duration::from_secs(1);
-/// During a call, how often to look for a screen locker that says nothing.
-const LOCKER_TICK: Duration = Duration::from_millis(500);
+/// During a call, how often to look for a screen locker that says nothing, and
+/// for a game that has come.
+const CALL_TICK: Duration = Duration::from_millis(500);
 /// How long the game gets the pointer for once the chat's window is gone.
 const CATCH_UP: Duration = Duration::from_millis(200);
 /// How long after that the bar takes the focus back from it.
@@ -166,8 +167,10 @@ struct ChatSide {
     /// Whose sign-ins and messages it shows.
     player: Option<String>,
     ready: bool,
-    /// It was told that its Player's last game is gone.
+    /// It was told that no game is there for its call to show over.
     game_gone: bool,
+    /// The launch of the game that its call last showed over, of any Player.
+    over: Option<String>,
     /// It was told that the screen is being locked, and not yet of the end.
     locked: bool,
     /// Counts the programs started: events of an earlier one do not count.
@@ -248,7 +251,7 @@ pub struct Bar {
     pins_watched: Cell<bool>,
     /// Says that a site can hear the player while the bar is closed.
     sign: RefCell<Option<Passive>>,
-    /// Looks for a screen locker, for as long as there is a call.
+    /// Looks for a screen locker and the next game, while there is a call.
     call_watched: Cell<bool>,
     /// There was one at the last look.
     locker: Cell<bool>,
@@ -467,15 +470,18 @@ impl Bar {
         self.tell_chat(ToChat::Lock { on: true });
     }
 
-    /// During a call on an X11 session. A locker that a key or a timer starts
-    /// tells nobody, and only its window shows that it is there. The bar may be
-    /// closed, and the game gone. On Wayland the chat looks by itself.
+    /// During a call the bar may be closed, and the game gone. The next game has
+    /// to show the call too.
+    ///
+    /// A locker that a key or a timer starts tells nobody on an X11 session, and
+    /// only its window shows that it is there. On Wayland the chat looks by
+    /// itself.
     fn watch_call(self: &Rc<Self>) {
-        if self.lookup.nested || self.call_watched.replace(true) {
+        if self.call_watched.replace(true) {
             return;
         }
         let bar = Rc::downgrade(self);
-        glib::timeout_add_local(LOCKER_TICK, move || {
+        glib::timeout_add_local(CALL_TICK, move || {
             let Some(bar) = bar.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -484,9 +490,47 @@ impl Bar {
                 bar.locker.set(false);
                 return glib::ControlFlow::Break;
             }
-            bar.look_for_locker();
+            if !bar.lookup.nested {
+                bar.look_for_locker();
+            }
+            bar.look_for_game();
             glib::ControlFlow::Continue
         });
+    }
+
+    /// Whether the player is in a game that does not show the call yet.
+    fn look_for_game(self: &Rc<Self>) {
+        if self.phase.get() != Phase::Closed || self.pins_watched.get() {
+            return;
+        }
+        let Ok((game, _, launch)) = self.find_game() else {
+            return;
+        };
+        if !self.is_locked(&game) {
+            self.call_is_over(&launch);
+            self.show_pins(game);
+        }
+    }
+
+    /// The call shows over this game now, in the bar or with its sign.
+    fn call_is_over(&self, launch: &Launch) {
+        let gone = {
+            let mut side = self.chat.borrow_mut();
+            side.over = Some(launch.id.clone());
+            std::mem::take(&mut side.game_gone)
+        };
+        if gone {
+            self.tell_chat(ToChat::GameBack);
+        }
+    }
+
+    /// Whether the widgets are about the game that is in front. They are not
+    /// when only a call shows over it and the bar was not opened there yet.
+    fn is_about_shown(&self) -> bool {
+        let side = self.chat.borrow();
+        let context = self.context.borrow();
+        let over = side.over.as_ref();
+        over.is_none_or(|over| context.as_ref().is_some_and(|c| c.launch.id == *over))
     }
 
     fn look_for_locker(self: &Rc<Self>) {
@@ -689,8 +733,9 @@ impl Bar {
         }
         self.keep_focus
             .set(keep_focus && matches!(self.shell, Shell::X11(_)));
-        self.enter(&dir, launch);
+        self.enter(&dir, launch.clone());
         self.follow_player();
+        self.call_is_over(&launch);
         self.drop_pins();
         self.notice.take();
         let (screen, whole) = self.screen(&game)?;
@@ -1460,10 +1505,23 @@ impl Bar {
         if !has_game && self.ui.call.borrow().state == CallState::None {
             return self.start_chat_afresh();
         }
-        let told = std::mem::replace(&mut self.chat.borrow_mut().game_gone, !has_game);
-        if !has_game && !told {
-            // It goes on in a small window of its own.
+        let shows = {
+            let over = &self.chat.borrow().over;
+            over.as_ref().is_some_and(|over| self.is_running(over))
+        };
+        let told = self.chat.borrow().game_gone;
+        if !has_game && !shows && !told {
+            // It goes on in a small window of its own, until the player is in a
+            // game again.
+            self.chat.borrow_mut().game_gone = true;
             self.tell_chat(ToChat::GameGone);
+        }
+    }
+
+    fn is_running(&self, launch: &str) -> bool {
+        match &self.links.games {
+            Games::One(_) => true,
+            Games::Registered(overlay) => overlay.launches().iter().any(|l| l.id == launch),
         }
     }
 
@@ -1481,6 +1539,10 @@ impl Bar {
             self.notices.borrow_mut().clear();
             self.notice.take();
             self.context.take();
+        }
+        if self.ui.call.borrow().state != CallState::None {
+            // The player may be in another one already.
+            self.look_for_game();
         }
         self.end_chat_without_game();
         if launches.iter().any(|launch| self.wants_keep_focus(launch)) {
@@ -1625,9 +1687,12 @@ impl Bar {
         };
         let area = part_of(&game, whole);
         self.drop_pins();
-        let pins: Vec<_> = self
-            .ui
-            .take_pins()
+        let pins = if self.is_about_shown() {
+            self.ui.take_pins()
+        } else {
+            Vec::new()
+        };
+        let pins: Vec<_> = pins
             .into_iter()
             .map(|(_, widget, at)| self.put_up(&screen, &widget, at, game.id))
             .collect();

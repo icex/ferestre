@@ -93,7 +93,8 @@ Friends' pictures and achievement icons come from Xbox's picture servers,
 without your account, and are kept in `~/.cache/ferestre/bar-pictures`, 128 MB
 at most. The last lists are in `~/.cache/ferestre/bar-lists`, in a folder for
 each Player that only you can read. Signing out of an account in Ferestre
-deletes its lists and all of the pictures.
+deletes its lists and all of the pictures. If you signed out with the client in
+a terminal, they go when Ferestre's window next looks at your accounts.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
 
@@ -132,8 +133,8 @@ there the chat has messages only and says so.
   the system, with `loginctl lock-session` and swayidle for example, or nothing
   says that the screen is locked.
 - When the game ends, a call goes on in a small window with the same two
-  buttons. Hang up ends it, and so does signing out, turning the bar off or a
-  crash of the chat.
+  buttons, and in the next game as before. Hang up ends it, and so does signing
+  out, turning the bar off or a crash of the chat.
 - One site is heard at a time.
 - Some older games, those in exclusive fullscreen with Direct3D 9, minimize
   themselves as soon as another window has the keyboard. The chat cannot open

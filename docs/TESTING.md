@@ -299,6 +299,8 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   two at once, and a game that minimizes itself without the focus. On KWin and
   GNOME that takes a restart of the bar. `minimizing_call` does it during a call,
   which has to go on.
+- `next_game`: a call that goes on in the next games, of the same Player and of
+  another one. Each shows that the microphone is on before the bar is opened.
 - `signed_out`: what Ferestre's window tells the bar when an account signs out
   and when the bar is turned off, both during a call.
 - `workers`: two games of two Players. A stand-in for the Xodus client

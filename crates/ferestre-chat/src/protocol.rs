@@ -62,6 +62,8 @@ pub enum Command {
         on: bool,
     },
     GameGone,
+    /// There is one again, and its window is in front.
+    GameBack,
     /// Say once more whether there is a call: the bar has started again.
     Repeat,
     Quit,
@@ -263,6 +265,7 @@ mod tests {
             (r#"{"cmd":"lock"}"#, Command::Lock { on: true }),
             (r#"{"cmd":"lock","on":false}"#, Command::Lock { on: false }),
             (r#"{"cmd":"game-gone"}"#, Command::GameGone),
+            (r#"{"cmd":"game-back"}"#, Command::GameBack),
             (r#"{"cmd":"quit"}"#, Command::Quit),
         ] {
             assert_eq!(parse(line), Ok(command), "{line}");

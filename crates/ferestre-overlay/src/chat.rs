@@ -84,6 +84,8 @@ pub enum ToChat {
         on: bool,
     },
     GameGone,
+    /// The call shows over a game again.
+    GameBack,
     /// Says once more whether there is a call.
     Repeat,
     Quit,
@@ -403,6 +405,7 @@ mod tests {
             r#"{"cmd":"lock","on":false}"#
         );
         assert_eq!(line(ToChat::GameGone), r#"{"cmd":"game-gone"}"#);
+        assert_eq!(line(ToChat::GameBack), r#"{"cmd":"game-back"}"#);
         assert_eq!(line(ToChat::Repeat), r#"{"cmd":"repeat"}"#);
         assert_eq!(
             line(ToChat::Nav { key: "up" }),

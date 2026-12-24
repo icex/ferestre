@@ -2308,6 +2308,62 @@ def two_players(rig):
     rig.stop()
 
 
+def next_game(rig):
+    """A call goes on into the next games. Each shows it without the bar having
+    been opened there, and the chat's small window is not in their way."""
+    rig.stop()
+    end_game(rig)
+    (rig.chat / 'heard').write_text('')
+    state = rig.runtime / 'state-next'
+    (state / 'ferestre').mkdir(parents=True)
+    (state / 'ferestre/bar.json').write_text(json.dumps({'screens': {}, 'pinned': ['session']}))
+    env = dict(rig.session.env, FERESTRE_TEST_PAD=str(rig.runtime / 'pad'), LD_LIBRARY_PATH=str(rig.args.sdl),
+               XDG_STATE_HOME=str(state), FERESTRE_CHAT=str(HERE / 'fake_chat.py'),
+               FERESTRE_TEST_CHAT=str(rig.chat), FERESTRE_TEST_CHAT_WINDOW=rig.args.session)
+    bar = rig.overlay = Bar([str(rig.args.overlay)], env, rig.session)
+    launch = FakeLaunch(rig, 24, player='aa' * 16)
+    until('the launch', lambda: launch.said, 5)
+    rig.game = rig.scene('first', launch.dir)
+    rig.open()
+    rig.tab('Chat')
+    until('the chat', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
+    rig.say(**CALL)
+    rig.close()
+    rest(.7)
+    places_ = lambda: [line['cmd'] for line in told(rig) if line['cmd'] in ('game-gone', 'game-back')]
+    signs = lambda: [e['shown'] for e in bar.said() if e['event'] == 'microphone-sign']
+    # The Session widget has the name of the game that it is about.
+    tree = Tree()
+    named = lambda: sorted(name for name in tree.names() if (name or '').startswith('Game '))
+    rig.check('a pinned widget stays over the first game', soon(lambda: named() == ['Game 24'], 3), named())
+    for number, player, whose in (25, 'bb' * 16, 'another Player'), (26, 'aa' * 16, 'the same Player'):
+        launch.end()
+        end_game(rig)
+        rig.check('without a game the chat has its small window', soon(lambda: places_() == ['game-gone'], 3), places_())
+        (rig.chat / 'heard').write_text('')
+        bar.said()
+        bar.seen.clear()
+        launch = FakeLaunch(rig, number, player=player)
+        until('the launch', lambda: launch.said, 5)
+        rest(.7)
+        rig.check('also until the next game has a window', not places_() and not signs(), (places_(), signs()))
+        rig.game = rig.scene(f'next-{number}', launch.dir)
+        rig.check(f'the next game, of {whose}, has the sign by itself', soon(lambda: signs() == [True], 4),
+                  signs())
+        rig.check('and the small window goes', soon(lambda: places_() == ['game-back'], 3), places_())
+        rig.check('no widget of the game before is there', not named(), named())
+        rig.shot(f'next-game-{number}')
+        rig.say(**dict(CALL, muted=True))
+        rig.check('a mute takes the sign away', soon(lambda: signs() == [True, False], 3), signs())
+        rig.say(**CALL)
+        rest(1)
+        rig.check('and all that does not bring the small window back', places_() == ['game-back'], places_())
+        (rig.chat / 'heard').write_text('')
+    rig.say(**NO_CALL)
+    launch.end()
+    rig.stop()
+
+
 def signed_out(rig):
     """The window has a chat ended when its Player signs out, and when the bar is
     turned off. With a Player go the lists that were kept for them."""
@@ -2315,8 +2371,8 @@ def signed_out(rig):
     (rig.chat / 'heard').write_text('')
     env = login(rig, 'signed-out', XODUS_CLI_DIR=str(Client(rig.runtime / 'client-signed-out').dir))
     mine, other = 'aa' * 16, 'bb' * 16
-    kept_ = lambda: sorted(path.name for path in
-                           (rig.runtime / 'signed-out/cache/ferestre/bar-lists').glob(f'{mine}/*'))
+    kept_ = lambda player=mine: sorted(path.name for path in
+                                       (rig.runtime / 'signed-out/cache/ferestre/bar-lists').glob(f'{player}/*'))
     game = FakeLaunch(rig, 61, player=mine)
     until('the launch', lambda: game.said, 5)
     rig.game = rig.scene('signed-out', game.dir)
@@ -2338,7 +2394,6 @@ def signed_out(rig):
     rig.say(event='call', site='discord', state='active', muted=False)
     until('the lists', lambda: kept_() == ['5.json', 'friends.json'], 10)
     ask('signed-out', player=other)
-    ask('signed-out', player=None)
     rig.check('another Player who signs out leaves the call alone', 'quit' not in commands() and running()
               and 'Hang up' in tree.names(), (commands(), tree.names()))
     rig.check('and the lists', kept_() == ['5.json', 'friends.json'], kept_())
@@ -2387,6 +2442,11 @@ def signed_out(rig):
         rig.pad.press('rb')
     rig.pad.press('a')
     rig.check('and there it can be started again', soon(lambda: 'show' in commands()), commands())
+    until('the next lists', lambda: kept_(other) == ['5.json', 'friends.json'], 10)
+    # The window did not know who it was.
+    ask('signed-out', player=None)
+    rig.check('no lists are left after a sign-out without a name', not kept_(other), kept_(other))
+    rig.check('which leaves a Player\'s chat alone', running() and 'quit' not in commands(), commands())
     game.end()
     rig.stop()
 
@@ -2394,7 +2454,8 @@ def signed_out(rig):
 # The last ones end the picture that stands for the game.
 CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, resized,
           lists, chat, again, leaving, microphone, kept_out, players, in_use, locking, unlocking, lockers, locked_calls,
-          service, workers, kept, sound, launched, minimizing, minimizing_call, desktops, two_players, signed_out)
+          service, workers, kept, sound, launched, minimizing, minimizing_call, desktops, two_players, next_game,
+          signed_out)
 
 
 def run(rig):

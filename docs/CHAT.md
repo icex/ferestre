@@ -78,6 +78,7 @@ One JSON object per line, version 1. Unknown fields are ignored.
 | `mute` `on`, `hangup` | `"on": false` gets the `error` `locked` while the screen is locked, and the microphone stays muted. |
 | `lock` | The screen is being locked. `"on": false`: it is free again. The bar should say both, as not every desktop does. |
 | `game-gone` | The last game closed. A call goes on in a small window. |
+| `game-back` | Another game is in front, of any Player. The small window goes and the notification comes back. So does it with `show`. |
 | `repeat` | Answered with a `call` that says what goes on now, for a bar that has started again. |
 | `quit` | Also when standard input closes. |
 

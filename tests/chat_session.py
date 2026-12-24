@@ -1135,7 +1135,8 @@ def call(world):
     unmute()
     chat.wait('call', muted=False)
     check('after it a press unmutes', sound.loud(tone) > LOUD)
-    chat.send('show')
+    # The bar does not have to open for that.
+    chat.send('game-back')
     until('the notification again', notifier.up)
     time.sleep(.5)
     check('a new game brings the notification back', not small())

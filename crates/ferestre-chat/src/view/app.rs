@@ -470,6 +470,7 @@ impl App {
                 self.hide();
                 self.tell_notice(|notice| notice.set_game_gone(true));
             }
+            Command::GameBack => self.tell_notice(|notice| notice.set_game_gone(false)),
             Command::Repeat => {
                 let (site, muted) = *self.said.borrow();
                 say_call(site, muted);
