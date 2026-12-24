@@ -190,7 +190,7 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         .title("In-game bar")
         .subtitle(problem.unwrap_or(
             "Open a panel over the game with the controller or a shortcut. For games started \
-             from now on",
+             from now on, but not those that Steam or Epic starts",
         ))
         .subtitle_lines(3)
         .active(on)

@@ -141,7 +141,9 @@ How it works, and what each site may do, is in [CHAT.md](CHAT.md).
   package of Ferestre that comes without the bar.
 - What it needs from your system, and what happens without it, is in
   [DEPENDENCIES.md](DEPENDENCIES.md#the-in-game-bar-optional).
-- Games started with Steam's overlay kept do not get the bar.
+- Games that Steam or the Epic Games Launcher starts do not get the bar, also
+  when you start them from Ferestre's Library. Nor do games started with Steam's
+  overlay kept.
 - On Sway before 1.10, which Ubuntu 24.04 has, there is no chat. That Sway would
   show it under the bar.
 - With a runtime that cannot hold the controller back from the game
