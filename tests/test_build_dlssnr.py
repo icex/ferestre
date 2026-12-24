@@ -6,21 +6,67 @@ its functions on small local tarballs.
 """
 import hashlib
 import io
+import json
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/build-dlssnr.sh'
 
+# Pins of no real release, so that a version the script takes from anywhere
+# but the lock shows.
+OPTISCALER_LICENCE, RESHADE_LICENCE = b'OptiScaler licence', b'ReShade licence'
+PACKAGE_VERSION = '0.0.9.77'
+HOSTS = {
+    'optiscaler': {
+        'version': 'nightly-20300102',
+        'url': 'https://example.invalid/nightly-20300102/OptiScaler_20300102_cccccccc.7z',
+        'sha256': '1' * 64,
+        'repository': 'https://github.com/example/optiscaler.git',
+        'commit': 'c' * 40,
+        'license': 'LICENSE',
+        'license_sha256': hashlib.sha256(OPTISCALER_LICENCE).hexdigest(),
+    },
+    'reshade': {
+        'version': '7.8.9',
+        'url': 'https://example.invalid/ReShade_7.8.9.exe',
+        'sha256': '2' * 64,
+        'repository': 'https://github.com/example/reshade.git',
+        'commit': 'd' * 40,
+        'license': 'LICENSE.md',
+        'license_sha256': hashlib.sha256(RESHADE_LICENCE).hexdigest(),
+    },
+}
 
-def call(*args):
+
+def call(*args, cwd=None, **env):
     return subprocess.run(['bash', '-c', 'source "$1"; shift; "$@"', 'test', str(SCRIPT), *args],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, cwd=cwd, env=dict(os.environ, **env))
+
+
+def dll(key, value):
+    """What the script reads of a DLL: a string of its version resource."""
+    return b'MZ\x90\0' + f'{key}\0\0{value}\0'.encode('utf-16le')
+
+
+def package(arch, files=None):
+    """The files of a package that has the hosts pinned above."""
+    reshade = dll('FileVersion', '7.8.9.2251')
+    packed = {'install.sh': b'#!/bin/sh\n', 'reshade/dxgi.dll': reshade, 'reshade/ReShade-LICENSE.md': RESHADE_LICENCE}
+    if arch == 'x86_64':
+        packed.update({'vulkan/ReShade64.dll': reshade,
+                       'optiscaler/release/OptiScaler.dll': dll('ProductVersion', '10.0.0-dev (cccccccc) (20300102)'),
+                       'optiscaler/OptiScaler_LICENSE.txt': OPTISCALER_LICENCE})
+    else:
+        packed['vulkan/ReShade32.dll'] = reshade
+    return dict(packed, **(files or {}))
 
 
 def make_tarball(path, files, mtime):
@@ -110,18 +156,22 @@ class BuildDlssnrTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['stale'])
 
     def run_with_fake_engine(self, tmp, files, commit=None, tmpdir=None):
-        """main() against an engine whose `run` only reads the script and whose
-        `cp` hands back prepared upstream tarballs."""
+        """main(), with the made-up pins, against an engine whose `run` only
+        reads the script and whose `cp` hands back prepared upstream tarballs."""
         tmp = Path(tmp)
-        pins = subprocess.check_output(['python3', str(ROOT / 'scripts/source-pins.py'), 'package',
-                                        'dlssnr-amd', 'commit'], text=True).strip()
-        version = subprocess.check_output(['python3', str(ROOT / 'scripts/source-pins.py'), 'package',
-                                           'dlssnr-amd', 'version'], text=True).strip()
+        lock = json.loads((ROOT / 'sources.lock.json').read_text())
+        pin = lock['packages']['dlssnr-amd']
+        pin.update(package_version=PACKAGE_VERSION, hosts=HOSTS)
+        root = tmp / 'root'
+        (root / 'scripts').mkdir(parents=True)
+        for name in ('build-dlssnr.sh', 'source-pins.py'):
+            shutil.copy(ROOT / 'scripts' / name, root / 'scripts' / name)
+        (root / 'sources.lock.json').write_text(json.dumps(lock))
         result = tmp / 'result'
         result.mkdir()
         for arch in ('x86_64', 'i686'):
-            make_tarball(result / f'DLSSNR-AMD-Vulkan-Linux-{version}-{arch}.tar.gz', files, 5)
-        (result / 'commit').write_text((commit or pins) + '\n')
+            make_tarball(result / f'DLSSNR-AMD-Vulkan-Linux-{pin["version"]}-{arch}.tar.gz', package(arch, files), 5)
+        (result / 'commit').write_text((commit or pin['commit']) + '\n')
         (result / 'mtime').write_text('1794517079\n')
         engine = tmp / 'engine'
         engine.write_text('#!/bin/bash\n'
@@ -134,61 +184,155 @@ class BuildDlssnrTests(unittest.TestCase):
         env = dict(os.environ, FERESTRE_CONTAINER=str(engine), FAKE_RESULT=str(result),
                    FAKE_LOG=str(tmp / 'log'), FAKE_SCRIPT=str(tmp / 'script'), TMPDIR=str(tmpdir or tmp))
         out = tmp / 'out'
-        run = subprocess.run(['bash', str(SCRIPT), str(out)], capture_output=True, text=True, env=env)
-        return run, out, version, tmp
+        run = subprocess.run(['bash', str(root / 'scripts/build-dlssnr.sh'), str(out)], capture_output=True,
+                             text=True, env=env)
+        return run, out, tmp
 
     def test_the_output_is_exactly_two_tarballs_the_sources_and_sums_of_all_three(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, out, version, tmp = self.run_with_fake_engine(tmp, {'install.sh': b'#!/bin/sh\n'})
+            run, out, tmp = self.run_with_fake_engine(tmp, {})
             self.assertEqual(run.returncode, 0, run.stderr)
-            names = [f'ferestre-dlssnr-{version}-i686.tar.gz', f'ferestre-dlssnr-{version}-x86_64.tar.gz',
-                     'SOURCES.txt']
+            names = [f'ferestre-dlssnr-{PACKAGE_VERSION}-i686.tar.gz',
+                     f'ferestre-dlssnr-{PACKAGE_VERSION}-x86_64.tar.gz', 'SOURCES.txt']
             self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(names + ['SHA256SUMS']))
             listed = [line.split()[1] for line in (out / 'SHA256SUMS').read_text().splitlines()]
             self.assertEqual(sorted(listed), sorted(names))
             subprocess.run(['sha256sum', '--strict', '-c', 'SHA256SUMS'], cwd=out, check=True,
                            capture_output=True)
             sources = (out / 'SOURCES.txt').read_text()
+            self.assertIn(f'package {PACKAGE_VERSION}', sources)
             self.assertIn('9503f6b180df45305b38fbd21cd9f705164f2ab1', sources)
-            self.assertIn('OptiScaler (GPL-3.0)', sources)
+            self.assertIn('OptiScaler nightly-20300102 (GPL-3.0)', sources)
+            self.assertIn('ReShade 7.8.9 (BSD-3-Clause)', sources)
+            for host in HOSTS.values():
+                for part in (host['url'], host['repository'], host['commit']):
+                    self.assertIn(part, sources)
             # The pinned image ran the script it was handed, and nothing was bind-mounted.
             log = (tmp / 'log').read_text()
             self.assertIn(' -e FERESTRE_DLSSNR_INSIDE=1 ', log)
+            # DLSSNR-AMD keeps upstream's version, and the hosts are the pinned ones.
+            self.assertIn(' -e DLSSNR_VERSION=0.0.9 ', log)
+            for name, host in HOSTS.items():
+                for key in ('url', 'sha256', 'license_sha256'):
+                    self.assertIn(f' -e {name.upper()}_{key.upper()}={host[key]} ', log)
+            self.assertIn(' -e RESHADE_LICENSE_URL=https://raw.githubusercontent.com/example/reshade/'
+                          + 'd' * 40 + '/LICENSE.md ', log)
             self.assertRegex(log, r'run -i --name \S+ .*docker\.io/library/ubuntu:24\.04@sha256:[0-9a-f]{64} ')
             self.assertNotRegex(log, r'(^|\s)(-v|--volume|--mount)(\s|=)')
             self.assertEqual((tmp / 'script').read_text(), SCRIPT.read_text())
             # The temporary work dir is gone; only what the test made is left.
             self.assertEqual(sorted(p.name for p in tmp.iterdir()),
-                             ['engine', 'log', 'out', 'result', 'script'])
+                             ['engine', 'log', 'out', 'result', 'root', 'script'])
 
     def test_cleanup_survives_a_quote_in_the_temporary_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             odd = Path(tmp) / "it's here"
             odd.mkdir()
-            run, out, _, tmp = self.run_with_fake_engine(tmp, {'install.sh': b''}, tmpdir=odd)
+            run, out, tmp = self.run_with_fake_engine(tmp, {}, tmpdir=odd)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(list(odd.iterdir()), [])
             self.assertRegex((tmp / 'log').read_text(), r'(?m)^rm -f ferestre-dlssnr-\d+-\d+$')
 
     def test_a_model_in_upstreams_tarball_leaves_the_output_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, out, _, _ = self.run_with_fake_engine(
-                tmp, {'install.sh': b'', 'dlssnr-amd/CC_SMALL_FP8.bin': b'x'})
+            run, out, _ = self.run_with_fake_engine(tmp, {'dlssnr-amd/CC_SMALL_FP8.bin': b'x'})
             self.assertNotEqual(run.returncode, 0)
             self.assertIn('no NVIDIA model', run.stderr)
             self.assertEqual(list(out.iterdir()), [])
 
     def test_a_build_of_another_commit_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, out, _, _ = self.run_with_fake_engine(tmp, {'install.sh': b''}, commit='a' * 40)
+            run, out, _ = self.run_with_fake_engine(tmp, {}, commit='a' * 40)
             self.assertNotEqual(run.returncode, 0)
             self.assertIn('pinned commit', run.stderr)
             self.assertEqual(list(out.iterdir()), [])
 
+    def test_a_package_with_another_optiscaler_or_reshade_is_refused(self):
+        env = {f'{name.upper()}_{key.upper()}': host[key] for name, host in HOSTS.items()
+               for key in ('version', 'commit', 'license_sha256')}
+        old_reshade = dll('FileVersion', '6.8.0.2155')
+        old_optiscaler = dll('ProductVersion', '10.0.0-dev (e7e3872d) (20261030_104415)')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / 'pkg.tar.gz')
+            for arch in ('x86_64', 'i686'):
+                make_tarball(path, package(arch), 1)
+                result = call('check_hosts', path, arch, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            for arch, name, data in (('x86_64', 'reshade/dxgi.dll', old_reshade),
+                                     ('x86_64', 'vulkan/ReShade64.dll', old_reshade),
+                                     ('x86_64', 'optiscaler/release/OptiScaler.dll', old_optiscaler),
+                                     ('x86_64', 'optiscaler/OptiScaler_LICENSE.txt', b'another'),
+                                     ('i686', 'reshade/dxgi.dll', old_reshade),
+                                     ('i686', 'vulkan/ReShade32.dll', old_reshade),
+                                     ('i686', 'reshade/ReShade-LICENSE.md', b'another')):
+                for missing in (False, True):
+                    with self.subTest(arch=arch, name=name, missing=missing):
+                        files = package(arch, {name: data})
+                        if missing:
+                            del files[name]
+                        make_tarball(path, files, 1)
+                        result = call('check_hosts', path, arch, **env)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(f'build-dlssnr: {name} in ', result.stderr)
+        # And nothing of such a build is written.
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out, _ = self.run_with_fake_engine(tmp, {'reshade/dxgi.dll': old_reshade})
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_the_pinned_hosts_replace_what_upstream_fetched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with zipfile.ZipFile(tmp / 'reshade.exe', 'w') as installer:
+                installer.writestr('ReShade32.dll', 'new 32')
+                installer.writestr('ReShade64.dll', 'new 64')
+            (tmp / 'optiscaler.7z').write_bytes(b'archive')
+            (tmp / 'optiscaler-licence').write_bytes(OPTISCALER_LICENCE)
+            (tmp / 'reshade-licence').write_bytes(RESHADE_LICENCE)
+            env = {}
+            for name, file in (('OPTISCALER', 'optiscaler.7z'), ('OPTISCALER_LICENSE', 'optiscaler-licence'),
+                               ('RESHADE', 'reshade.exe'), ('RESHADE_LICENSE', 'reshade-licence')):
+                env[name + '_URL'] = (tmp / file).as_uri()
+                env[name + '_SHA256'] = hashlib.sha256((tmp / file).read_bytes()).hexdigest()
+            source = tmp / 'source'
+            fetched = source / 'artifacts/ref/reshade-6.8.0'
+            fetched.mkdir(parents=True)
+            files = {'ReShade32.dll': b'new 32', 'ReShade64.dll': b'new 64', 'ReShade-LICENSE.md': RESHADE_LICENCE}
+
+            def swap(work, **changed):
+                for name in files:
+                    (fetched / name).write_bytes(b'old')
+                return call('eval', 'use_pinned_hosts "$WORK" && env', cwd=source, WORK=str(tmp / work),
+                            **dict(env, **changed))
+
+            result = swap('good')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name, data in files.items():
+                self.assertEqual((fetched / name).read_bytes(), data, name)
+            given = dict(line.split('=', 1) for line in result.stdout.splitlines() if line.startswith('NR_OPTI_'))
+            self.assertEqual(Path(given['NR_OPTI_ARCHIVE']).read_bytes(), b'archive')
+            self.assertEqual(Path(given['NR_OPTI_LICENSE']).read_bytes(), OPTISCALER_LICENCE)
+            # A download that is not the pinned file stops the build.
+            for name in ('OPTISCALER', 'OPTISCALER_LICENSE', 'RESHADE', 'RESHADE_LICENSE'):
+                with self.subTest(changed=name):
+                    result = swap('changed-' + name, **{name + '_SHA256': '0' * 64})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('is not the pinned file', result.stderr)
+            # So does an upstream that takes ReShade from somewhere else.
+            for name in files:
+                with self.subTest(moved=name):
+                    for other in files:
+                        (fetched / other).write_bytes(b'old')
+                    (fetched / name).unlink()
+                    result = call('use_pinned_hosts', str(tmp / ('moved-' + name)), cwd=source, **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f'left no artifacts/ref/reshade-6.8.0/{name}', result.stderr)
+
     def test_the_build_runs_upstreams_release_steps_at_the_pin(self):
         text = SCRIPT.read_text()
         for needle in ('"$pins" package dlssnr-amd repository', 'package dlssnr-amd commit',
-                       'package dlssnr-amd version', 'bash fetch_deps.sh',
+                       'package dlssnr-amd version', 'package dlssnr-amd package_version',
+                       'bash fetch_deps.sh\n    use_pinned_hosts /work/hosts\n',
                        'bash linux/build/build_vulkan_loader.sh',
                        'NR_VERSION=$DLSSNR_VERSION NR_ARCH=$arch NR_SIGN=1 bash linux/build/build_package.sh',
                        'ARCHES=(x86_64 i686)', '${FERESTRE_CONTAINER:-docker}'):

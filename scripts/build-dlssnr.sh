@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the DLSSNR-AMD Linux package Ferestre hosts, from the commit pinned in
-# sources.lock.json (`packages.dlssnr-amd`).
+# sources.lock.json (`packages.dlssnr-amd`), with the OptiScaler and ReShade
+# pinned there (`hosts`) in place of the versions upstream packs.
 #
 #   scripts/build-dlssnr.sh <output dir>
 #
@@ -11,6 +12,9 @@
 #   SHA256SUMS            (last; lists the three files above)
 # Every file in the output dir is in SHA256SUMS, because
 # packaging/sign-release.sh refuses to sign a release holding an unlisted file.
+# <version> is the lock's `package_version`, Ferestre's own number: a game's
+# copy is installed again only when it changes. Inside, DLSSNR-AMD still calls
+# itself by upstream's `version`.
 #
 # The build runs in the image upstream's own release job uses (ubuntu:24.04,
 # pinned by digest below) with the same packages and flags, i686 included.
@@ -44,7 +48,10 @@ ARCHES=(x86_64 i686)
 # dlssnr names. A `.bin.sha256` beside one is a hash, not a model, and passes.
 MODEL_PATTERN='^(cc_[a-z0-9_]+|dlssnr[-a-z0-9_]*)\.bin$'
 PACKAGES=(ca-certificates git curl cmake ninja-build mingw-w64 g++-multilib python3 p7zip-full openssl osslsigncode)
-OPTISCALER_SOURCE='OptiScaler (GPL-3.0) is shipped unmodified from its nightly-20261030 release; source: https://github.com/optiscaler/OptiScaler at e7e3872d410f704479d94d318d68d163b6b58947'
+# The pins of the two hosts, read from the lock into OPTISCALER_VERSION,
+# RESHADE_SHA256 and so on; the container is handed the same.
+HOSTS=(optiscaler reshade)
+HOST_FIELDS=(version url sha256 repository commit license_url license_sha256)
 
 die() {
     echo "build-dlssnr: $*" >&2
@@ -63,6 +70,35 @@ refuse_models() {
     done <<<"$listing"
 }
 
+# check_version <tarball> <DLL in it> <text>: fail unless the DLL's version
+# resource, which is UTF-16, holds the text.
+check_version() {
+    [[ $(tar -xzOf "$1" "./$2" | tr -d '\0' | LC_ALL=C grep -acF -- "$3") -gt 0 ]] ||
+        die "$2 in $1 is not the pinned version: nothing in it says $3"
+}
+
+# check_licence <tarball> <file in it> <SHA-256>: fail unless it is that file.
+check_licence() {
+    [[ $(tar -xzOf "$1" "./$2" | sha256sum) == "$3  -" ]] ||
+        die "$2 in $1 is not the licence of the pinned version"
+}
+
+# check_hosts <tarball> <arch>: fail unless upstream's build has packed the
+# pinned OptiScaler and ReShade, each with its licence.
+check_hosts() {
+    local bits=64
+    [[ $2 != i686 ]] || bits=32
+    # The key, and the value right after it.
+    check_version "$1" reshade/dxgi.dll "FileVersion$RESHADE_VERSION."
+    check_version "$1" "vulkan/ReShade$bits.dll" "FileVersion$RESHADE_VERSION."
+    check_licence "$1" reshade/ReShade-LICENSE.md "$RESHADE_LICENSE_SHA256"
+    # Upstream packs OptiScaler for 64-bit games only.
+    [[ $2 != i686 ]] || return 0
+    # OptiScaler names the commit it was built from.
+    check_version "$1" optiscaler/release/OptiScaler.dll "(${OPTISCALER_COMMIT:0:8})"
+    check_licence "$1" optiscaler/OptiScaler_LICENSE.txt "$OPTISCALER_LICENSE_SHA256"
+}
+
 # repack <source tarball> <destination> <unix time>: the same files, packed so
 # that equal contents give an equal tarball.
 repack() {
@@ -75,9 +111,38 @@ repack() {
     rm -rf -- "$dir"
 }
 
+# fetch <url> <SHA-256> <file>: a download that is the pinned file, or nothing.
+fetch() {
+    # reshade.me does not always answer curl under its own name.
+    curl -fsSL --retry 3 -A 'Mozilla/5.0' -o "$3" -- "$1"
+    echo "$2  $3" | sha256sum -c --quiet - || die "$1 is not the pinned file"
+}
+
+# use_pinned_hosts <new folder>: in upstream's source tree, after its
+# fetch_deps.sh, the pinned hosts in place of the ones it fetched. Upstream's
+# build takes another OptiScaler from the environment, but ReShade only from
+# the folder that script fills.
+use_pinned_hosts() {
+    local dir=$1 reshade=artifacts/ref/reshade-6.8.0 file
+    mkdir -p -- "$dir/reshade"
+    fetch "$OPTISCALER_URL" "$OPTISCALER_SHA256" "$dir/optiscaler.7z"
+    fetch "$OPTISCALER_LICENSE_URL" "$OPTISCALER_LICENSE_SHA256" "$dir/optiscaler-license"
+    export NR_OPTI_ARCHIVE=$dir/optiscaler.7z NR_OPTI_LICENSE=$dir/optiscaler-license
+    # ReShade's installer is a zip.
+    fetch "$RESHADE_URL" "$RESHADE_SHA256" "$dir/reshade.zip"
+    python3 -I -m zipfile -e "$dir/reshade.zip" "$dir/reshade"
+    fetch "$RESHADE_LICENSE_URL" "$RESHADE_LICENSE_SHA256" "$dir/reshade/ReShade-LICENSE.md"
+    for file in ReShade32.dll ReShade64.dll ReShade-LICENSE.md; do
+        [[ -f $reshade/$file ]] ||
+            die "upstream's fetch_deps.sh left no $reshade/$file: its build takes ReShade from somewhere else now"
+        cp -- "$dir/reshade/$file" "$reshade/$file"
+    done
+}
+
 # Inside the container: install upstream's build packages, fetch exactly the
-# pinned commit, run upstream's release build, and leave the packages, the
-# commit and its time in /work/result for the host to copy out.
+# pinned commit, run upstream's release build with the pinned hosts, and leave
+# the packages, the commit and its time in /work/result for the host to copy
+# out.
 inside() {
     local src=/work/src result=/work/result arch
     # Set only by main's container command; the engine's own marker file
@@ -95,6 +160,7 @@ inside() {
         die "fetched $(git -C "$src" rev-parse HEAD), not the pinned $DLSSNR_COMMIT"
     cd -- "$src"
     bash fetch_deps.sh
+    use_pinned_hosts /work/hosts
     bash linux/build/build_vulkan_loader.sh
     for arch in "${ARCHES[@]}"; do
         NR_VERSION=$DLSSNR_VERSION NR_ARCH=$arch NR_SIGN=1 bash linux/build/build_package.sh
@@ -126,12 +192,23 @@ main() {
     fi
     [[ $# -eq 1 && -n $1 && $1 != -* ]] || die "usage: scripts/build-dlssnr.sh <output dir>"
 
-    local root pins repository commit version out work engine container arch built mtime
+    local root pins repository commit version package host field name value
+    local out work engine container arch built mtime
+    local -a host_env=()
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
     pins=$root/scripts/source-pins.py
     repository=$(python3 "$pins" package dlssnr-amd repository)
     commit=$(python3 "$pins" package dlssnr-amd commit)
     version=$(python3 "$pins" package dlssnr-amd version)
+    package=$(python3 "$pins" package dlssnr-amd package_version)
+    for host in "${HOSTS[@]}"; do
+        for field in "${HOST_FIELDS[@]}"; do
+            name=${host^^}_${field^^}
+            value=$(python3 "$pins" package dlssnr-amd "$host.$field")
+            printf -v "$name" %s "$value"
+            host_env+=(-e "$name=$value")
+        done
+    done
 
     # Nothing unlisted may ever sit beside the sums.
     if [[ -e $1 && ! -d $1 ]]; then
@@ -150,10 +227,12 @@ main() {
     container=ferestre-dlssnr-$$-$RANDOM
     CLEANUP_ENGINE=$engine
     CLEANUP_CONTAINER=$container
-    echo ":: DLSSNR-AMD $version ($commit) in $IMAGE"
+    echo ":: package $package: DLSSNR-AMD $version ($commit) with OptiScaler $OPTISCALER_VERSION" \
+        "and ReShade $RESHADE_VERSION, in $IMAGE"
     "$engine" run -i --name "$container" \
         -e FERESTRE_DLSSNR_INSIDE=1 \
         -e DLSSNR_REPOSITORY="$repository" -e DLSSNR_COMMIT="$commit" -e DLSSNR_VERSION="$version" \
+        "${host_env[@]}" \
         "$IMAGE" bash -c 'cat >/build-dlssnr.sh && bash /build-dlssnr.sh --inside' \
         <"$root/scripts/build-dlssnr.sh"
     "$engine" cp "$container:/work/result" "$work/result"
@@ -167,17 +246,19 @@ main() {
         built=$work/result/DLSSNR-AMD-Vulkan-Linux-$version-$arch.tar.gz
         [[ -f $built ]] || die "upstream's build wrote no $built"
         refuse_models "$built"
+        check_hosts "$built" "$arch"
     done
     for arch in "${ARCHES[@]}"; do
         repack "$work/result/DLSSNR-AMD-Vulkan-Linux-$version-$arch.tar.gz" \
-            "$out/ferestre-dlssnr-$version-$arch.tar.gz" "$mtime"
+            "$out/ferestre-dlssnr-$package-$arch.tar.gz" "$mtime"
     done
 
     {
-        echo "DLSSNR-AMD $version for Ferestre"
-        echo "Built from $repository at $commit"
-        echo "in $IMAGE"
-        echo "$OPTISCALER_SOURCE"
+        echo "DLSSNR-AMD package $package for Ferestre"
+        echo "DLSSNR-AMD $version (MIT), built from $repository at $commit in $IMAGE"
+        echo "OptiScaler $OPTISCALER_VERSION (GPL-3.0), unmodified, from $OPTISCALER_URL; source: $OPTISCALER_REPOSITORY at $OPTISCALER_COMMIT"
+        echo "ReShade $RESHADE_VERSION (BSD-3-Clause), unmodified, from $RESHADE_URL; source: $RESHADE_REPOSITORY at $RESHADE_COMMIT"
+        echo "The build adds its own signature to every Windows file that has none."
         echo "No NVIDIA file is included: the model is extracted at install time from the person's own nvngx_dlssnr.dll."
     } >"$out/SOURCES.txt"
 
