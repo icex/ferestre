@@ -1,11 +1,11 @@
 #!/bin/bash
 # Turn an unpacked published runtime into the TEST runtime of a preview: the
-# same files, but for the controller driver that winebus.sh built.
+# same files, but for the drivers that wine-drivers.sh built.
 #
-#   test-runtime.sh RUNTIME WINEBUS NOTE     prints the test runtime's folder
+#   test-runtime.sh RUNTIME DRIVERS NOTE     prints the test runtime's folder
 #
 # RUNTIME is renamed to its new name, so it has to be a copy of its own and
-# never an installed one. NOTE is a line saying what the driver was built from.
+# never an installed one. NOTE is a line saying what the drivers were built from.
 #
 # The name has no digit on purpose. Ferestre goes by the numbers in a runtime's
 # name (runtime_order in crates/ferestre-core/src/runtime.rs), so any released
@@ -17,9 +17,9 @@ set -euo pipefail
 NAME=TEST-bar-input
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-RUNTIME=$(cd "${1:?usage: test-runtime.sh RUNTIME WINEBUS NOTE}" && pwd)
-WINEBUS=$(cd "${2:?usage: test-runtime.sh RUNTIME WINEBUS NOTE}" && pwd)
-NOTE=${3:?usage: test-runtime.sh RUNTIME WINEBUS NOTE}
+RUNTIME=$(cd "${1:?usage: test-runtime.sh RUNTIME DRIVERS NOTE}" && pwd)
+DRIVERS=$(cd "${2:?usage: test-runtime.sh RUNTIME DRIVERS NOTE}" && pwd)
+NOTE=${3:?usage: test-runtime.sh RUNTIME DRIVERS NOTE}
 DEST=$(dirname "$RUNTIME")/$NAME
 MANIFEST=files/share/ferestre/capabilities.json
 
@@ -32,12 +32,12 @@ BASE=${RUNTIME##*/}
 mv "$RUNTIME" "$DEST"
 cp "$DEST/$MANIFEST" "$DEST/$MANIFEST.base"
 
-for file in {x86_64,i386}-unix/winebus.so {x86_64,i386}-windows/winebus.sys; do
+for file in {x86_64,i386}-unix/{winebus,winex11}.so {x86_64,i386}-windows/winebus.sys; do
     old=$DEST/files/lib/wine/$file
     [ -f "$old" ] || die "$BASE has no $file"
-    ! cmp -s "$old" "$WINEBUS/$file" || die "$file is the one $BASE has already"
+    ! cmp -s "$old" "$DRIVERS/$file" || die "$file is the one $BASE has already"
     rm -f "$old"
-    install -m 555 "$WINEBUS/$file" "$old"
+    install -m 555 "$DRIVERS/$file" "$old"
 done
 
 # What Steam and the launcher call it.
@@ -49,11 +49,12 @@ sed -i -e 's|^\( *\)"ferestre-proton"|\1"ferestre-'$NAME'"|' \
 [ "$(grep -c "$NAME" "$DEST/compatibilitytool.vdf")" = 2 ] || die "compatibilitytool.vdf is not as expected"
 cat >"$DEST/$NAME.txt" <<TEXT
 This is a TEST runtime for Ferestre's in-game bar, and not a release. It is
-$BASE with another controller driver:
+$BASE with other drivers for controllers and for X11:
 $NOTE
 
 files/lib/wine/{x86_64,i386}-unix/winebus.so
 files/lib/wine/{x86_64,i386}-windows/winebus.sys
+files/lib/wine/{x86_64,i386}-unix/winex11.so
 
 Everything else is as released. Remove it by removing this folder, after
 setting each game that uses it back to the default runtime.

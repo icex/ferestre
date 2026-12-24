@@ -26,7 +26,7 @@
 set -euo pipefail
 
 # The release that the test runtime starts from. sources.lock.json at its tag,
-# runtime-<version>, pins the Proton whose winebus build winebus.sh repeats.
+# runtime-<version>, pins the Proton whose build wine-drivers.sh repeats for two drivers.
 RUNTIME_VERSION=11.0.20261223.1
 RUNTIME_SHA256=58b8252df7417301028459d6d22eefba45c1727907ff68e4e3dfa384a3ada6f2
 RUNTIME_URL=https://github.com/icex/ferestre/releases/download/runtime-$RUNTIME_VERSION/ferestre-runtime-$RUNTIME_VERSION.tar.xz
@@ -214,10 +214,10 @@ build_test_runtime() {
     local wine archive=$WORK/download/ferestre-runtime-$RUNTIME_VERSION.tar.xz
     wine=$(commit_of wine)
     sdk_image
-    step "building the controller driver"
-    # A folder for each commit: winebus.sh goes on with what it finds in one.
-    find "$WORK" -maxdepth 1 -name 'winebus-*' ! -name "winebus-$wine" -exec rm -rf {} +
-    run winebus "$SDK" none packaging/preview/winebus.sh ../wine "$WORK/winebus-$wine" "$WORK/build/winebus"
+    step "building the drivers"
+    # A folder for each commit: wine-drivers.sh goes on with what it finds in one.
+    find "$WORK" -maxdepth 1 -name 'drivers-*' ! -name "drivers-$wine" -exec rm -rf {} +
+    run drivers "$SDK" none packaging/preview/wine-drivers.sh ../wine "$WORK/drivers-$wine" "$WORK/build/drivers"
 
     mkdir -p "$WORK/download"
     if [ -n "$RUNTIME" ]; then
@@ -229,12 +229,12 @@ build_test_runtime() {
     echo "$RUNTIME_SHA256  $archive" | sha256sum --quiet -c ||
         die "$archive is not the published runtime $RUNTIME_VERSION"
 
-    step "putting the driver into a copy of runtime $RUNTIME_VERSION"
+    step "putting the drivers into a copy of runtime $RUNTIME_VERSION"
     rm -rf "$WORK/runtime"
     mkdir "$WORK/runtime"
     run test-runtime "$IMAGE" none bash -euc '
         tar -xf "$1" -C "$WORK/runtime"
-        packaging/preview/test-runtime.sh "$WORK/runtime/ferestre-runtime-$2" "$WORK/build/winebus" "$3"
+        packaging/preview/test-runtime.sh "$WORK/runtime/ferestre-runtime-$2" "$WORK/build/drivers" "$3"
         cd "$WORK/runtime"
         tar --sort=name --owner=0 --group=0 --numeric-owner -cf - * |
             xz -T"$JOBS" -2 >"$WORK/out/ferestre-TEST-bar-input-runtime.tar.xz"' \

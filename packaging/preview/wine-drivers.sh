@@ -1,22 +1,24 @@
 #!/bin/bash
-# Build Wine's controller driver, winebus, alone, as the runtime's build does.
+# Build two of Wine's drivers alone, as the runtime's build does: winebus, for
+# controllers, and the Unix side of winex11, for windows and the mouse.
 #
-#   winebus.sh SOURCE WORK OUT       in the Proton SDK image, without network
+#   wine-drivers.sh SOURCE WORK OUT       in the Proton SDK image, without network
 #
 # SOURCE  a Wine tree with dlls/xgameruntime in it; it is not changed
 # WORK    a copy of it and its two build trees, about 1 GB; used again if there
-# OUT     gets x86_64-unix/winebus.so, x86_64-windows/winebus.sys and the same
-#         two for i386, as they are in a runtime's files/lib/wine
+# OUT     gets winebus.so and winex11.so in x86_64-unix, winebus.sys in
+#         x86_64-windows, and the same three for i386, as they are in a
+#         runtime's files/lib/wine. winex11.drv has nothing of the bar in it
 #
 # A runtime has a 64-bit and a 32-bit Wine beside each other, so both are
 # configured. Steps, options and flags are those of Proton's Makefile.in and
 # make/*.mk. GStreamer, FFmpeg, vkd3d and the speech libraries are left out:
-# Proton builds them first, and winebus uses none of them.
+# Proton builds them first, and these drivers use none of them.
 set -euo pipefail
 
-SOURCE=${1:?usage: winebus.sh SOURCE WORK OUT}
-WORK=${2:?usage: winebus.sh SOURCE WORK OUT}
-OUT=${3:?usage: winebus.sh SOURCE WORK OUT}
+SOURCE=${1:?usage: wine-drivers.sh SOURCE WORK OUT}
+WORK=${2:?usage: wine-drivers.sh SOURCE WORK OUT}
+OUT=${3:?usage: wine-drivers.sh SOURCE WORK OUT}
 JOBS=${JOBS:-4}
 mkdir -p "$WORK" "$OUT"
 WORK=$(cd "$WORK" && pwd)
@@ -79,8 +81,10 @@ configure() { # ARCH options...
     (cd "$WORK/$arch" && logged "configure-$arch" env "${ENVIRONMENT[@]}" ../src-wine/configure -C \
         --host="$host" --enable-werror --with-mingw=gcc --disable-tests --with-wayland \
         --without-gstreamer --without-ffmpeg "${ENVIRONMENT[@]}" "$@")
-    # Without one of these the driver would lose a way to reach controllers.
-    for has in HAVE_LIBUDEV_H HAVE_UDEV SONAME_LIBSDL2 HAVE_LINUX_HIDRAW_H HAVE_LINUX_INPUT_H; do
+    # Without one of these winebus would lose a way to reach controllers, or
+    # winex11 something that the release has.
+    for has in HAVE_LIBUDEV_H HAVE_UDEV SONAME_LIBSDL2 HAVE_LINUX_HIDRAW_H HAVE_LINUX_INPUT_H \
+        HAVE_X11_EXTENSIONS_XINPUT2_H SONAME_LIB{XI,XCURSOR,XEXT,XFIXES,XINERAMA,XRANDR,XRENDER,XCOMPOSITE,XXF86VM}; do
         grep -q "^#define $has " "$WORK/$arch/include/config.h" ||
             { echo "!! Wine for $arch was configured without $has" >&2; exit 1; }
     done
@@ -112,16 +116,19 @@ if [ ! -e "$SRC/configure" ]; then
 fi
 
 configure x86_64 --enable-archs=x86_64 --enable-win64
-step "building the 64-bit winebus and Wine's own tools"
-build x86_64 __tooldeps__ dlls/winebus.sys/all
+step "building the 64-bit drivers and Wine's own tools"
+build x86_64 __tooldeps__ dlls/winebus.sys/all dlls/winex11.drv/all
 configure i386 --with-wine-tools="$WORK/x86_64"
-step "building the 32-bit winebus"
-build i386 dlls/winebus.sys/all
+step "building the 32-bit drivers"
+build i386 dlls/winebus.sys/all dlls/winex11.drv/all
 
 for arch in x86_64 i386; do
-    for file in unix/winebus.so windows/winebus.sys; do
-        built=$WORK/$arch/dlls/winebus.sys/$arch-windows/winebus.sys
-        [ "$file" = unix/winebus.so ] && built=$WORK/$arch/dlls/winebus.sys/winebus.so
+    for file in unix/winebus.so windows/winebus.sys unix/winex11.so; do
+        case $file in
+            unix/winebus.so) built=$WORK/$arch/dlls/winebus.sys/winebus.so ;;
+            unix/winex11.so) built=$WORK/$arch/dlls/winex11.drv/winex11.so ;;
+            *) built=$WORK/$arch/dlls/winebus.sys/$arch-windows/winebus.sys ;;
+        esac
         mkdir -p "$OUT/$arch-${file%/*}"
         rm -f "$OUT/$arch-$file"
         # As Proton installs them.
@@ -131,4 +138,4 @@ for arch in x86_64 i386; do
     done
 done
 step "built:"
-(cd "$OUT" && sha256sum -- */winebus.*)
+(cd "$OUT" && sha256sum -- */win*)

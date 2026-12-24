@@ -25,17 +25,17 @@ the two differ.
 |---|---|
 | `build-preview.sh` | puts everything together |
 | `Dockerfile` | Ubuntu 24.04 with what the release workflow installs, so that a preview starts where a release does |
-| `winebus.sh` | builds Wine's controller driver for both architectures, as Proton's build does |
-| `test-runtime.sh` | exchanges that driver in a copy of the published runtime |
+| `wine-drivers.sh` | builds Wine's drivers for controllers and for X11 for both architectures, as Proton's build does |
+| `test-runtime.sh` | exchanges them in a copy of the published runtime |
 | `INSTALL.md.in` | becomes `INSTALL.md` |
 
 ## The TEST runtime
 
-It is the published runtime with four files exchanged: `winebus.so` and
-`winebus.sys`, for 64 and for 32 bits. Building only those is quick, and what
-one sees with it comes from them and nothing else. Built from the Wine commit
-of the release, `winebus.sh` gives the released files again: the same code, with
-only the time stamp, checksum and build ID different.
+It is the published runtime with six files exchanged: `winebus.so`,
+`winebus.sys` and `winex11.so`, for 64 and for 32 bits. Building only those is
+quick, and what one sees with it comes from them and nothing else. Built from
+the Wine commit of the release, `wine-drivers.sh` gives the released files
+again: the same code, with only the time stamp, checksum and build ID different.
 
 It cannot be taken for a release:
 
@@ -47,6 +47,6 @@ It cannot be taken for a release:
   beside the others;
 - `TEST-bar-input.txt` in it says what it is made of.
 
-`tests/test_preview_runtime.py` keeps this true. When a release has the driver,
+`tests/test_preview_runtime.py` keeps this true. When a release has the drivers,
 `input.bar-suppress` in `titles/capabilities.toml` and the pins move to it, and
 this part can go.

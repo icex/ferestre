@@ -1,13 +1,13 @@
 # Ferestre @VERSION@: a preview
 
 For trying out on your own PC. It is not a release: nothing here is signed, and
-its client and controller driver come from commits that are not published yet,
+its client and two of Wine's drivers come from commits that are not published yet,
 so please do not pass it on.
 
 | File | What it is |
 |---|---|
 | `ferestre-@VERSION@-x86_64.AppImage` | Ferestre with the in-game bar, its chat and the client |
-| `ferestre-TEST-bar-input-runtime.tar.xz` | runtime @RUNTIME@ with a controller driver that can keep the controller from the game while the bar is open |
+| `ferestre-TEST-bar-input-runtime.tar.xz` | runtime @RUNTIME@ with drivers that keep the controller, and in an X11 session the mouse, from the game while the bar is open |
 | `SHA256SUMS` | checksums of the other files |
 
 Built from Ferestre @FERESTRE@, client @CLIENT@ and Wine @WINE@.
@@ -49,6 +49,13 @@ The last line prints `@VERSION@`. Your shortcut opens the new one. Ferestre
 goes on offering updates: any release newer than @BASE@, which then replaces
 the preview.
 
+**The menu entry.** Only if Ferestre is not in your application menu. Without
+it KDE and GNOME refuse the bar's keyboard shortcut:
+
+```sh
+~/.local/bin/ferestre.AppImage --install
+```
+
 **The test runtime.** It goes beside the others and changes none of them:
 
 ```sh
@@ -65,13 +72,15 @@ line under Undo.
 
 Nothing uses it until you say so, for each game:
 
-1. Open the game's page, **Edit launch settings**, **Proton**.
+1. In the Library, open the menu behind the three dots on the game's tile, then
+   **Edit launch settings**, **Proton**.
 2. Under **Runtime** choose the entry with **TEST-bar-input**, then **Save**.
 3. Start the game from Ferestre.
 
 With any other runtime the bar works too, but the game goes on reading the
 controller while the bar is open, so there the bar takes only the keyboard and
-the mouse.
+the mouse. In an X11 session a game that turns the view with the mouse then
+also goes on seeing the mouse.
 
 For one start from a terminal, without saving anything:
 
@@ -96,6 +105,8 @@ command rm -rf ~/.local/state/ferestre/runtimes/TEST-bar-input
 
 The first line brings back what you had. If that was an earlier preview, its
 own INSTALL.md undoes that one.
+
+A menu entry that you added can stay: it starts whichever Ferestre is there.
 
 A game goes back to its earlier runtime by itself with its next start. Its saves
 and its Windows folder are the same with both.

@@ -111,7 +111,7 @@ def main():
     right = sorted(re.findall(r'^(\S+): OK$', '\n'.join(preview.paste(sums)), re.M))
     check('the checksums cover every file, and are right', right == files, right)
 
-    ferestre, runtime = blocks['Install']
+    ferestre, menu, runtime = blocks['Install']
     kept = preview.programs / f'ferestre.AppImage.before-{preview.version}'
     check('the last line of the first block prints the version', preview.paste(ferestre)[-1:] == [preview.version])
     for time in ('the first', 'a second'):
@@ -126,6 +126,11 @@ def main():
     (test / 'untouched').touch()
     check('a second time it says so and changes nothing',
           preview.paste(runtime) == ['There is one already.'] and (test / 'untouched').exists())
+
+    preview.paste(menu)
+    entry = home / '.local/share/applications/io.github.icex.ferestre.desktop'
+    check('the menu entry starts the preview', entry.exists() and f'{installed}' in entry.read_text()
+          and installed.read_bytes() == preview.image.read_bytes())
 
     (home / 'game').mkdir()
     (home / 'game/game.exe').write_bytes(b'MZ')
@@ -145,7 +150,8 @@ def main():
     undo, = blocks['Undo']
     preview.paste(undo)
     check('undone: the old Ferestre is back, and nothing else is there', installed.read_text() == OLD_FERESTRE
-          and os.access(installed, os.X_OK) and list(preview.programs.iterdir()) == [installed])
+          and os.access(installed, os.X_OK)
+          and sorted(p.name for p in preview.programs.iterdir()) == ['ferestre', 'ferestre.AppImage'])
     check('and the released runtime is the only one', list(runtimes.iterdir()) == [released])
     finish()
 

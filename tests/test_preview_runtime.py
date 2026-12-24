@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The TEST runtime of a preview (packaging/preview/test-runtime.sh).
 
-It is a published runtime with one driver exchanged, for trying the in-game bar
-before a release has that driver. It must never be mistaken for a release, by a
+It is a published runtime with two drivers exchanged, for trying the in-game bar
+before a release has them. It must never be mistaken for a release, by a
 person or by Ferestre, and never touch the runtime it was made from by accident.
 Small stand-in trees: nothing is built, downloaded or installed.
 """
@@ -16,7 +16,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / 'packaging/preview/test-runtime.sh'
 DRIVERS = ('x86_64-unix/winebus.so', 'i386-unix/winebus.so',
-           'x86_64-windows/winebus.sys', 'i386-windows/winebus.sys')
+           'x86_64-windows/winebus.sys', 'i386-windows/winebus.sys',
+           'x86_64-unix/winex11.so', 'i386-unix/winex11.so')
 VDF = '''"compatibilitytools"
 {
   "compat_tools"
@@ -59,7 +60,7 @@ class TestRuntimeTests(unittest.TestCase):
         return subprocess.run([str(SCRIPT), str(runtime or self.runtime), str(self.built),
                                'Wine commit 0123'], capture_output=True, text=True, timeout=60)
 
-    def test_only_the_driver_is_exchanged_and_it_says_what_it_is(self):
+    def test_only_the_drivers_are_exchanged_and_it_says_what_it_is(self):
         result = self.make()
         self.assertEqual(result.returncode, 0, result.stderr)
         made = Path(result.stdout.strip())
@@ -111,12 +112,13 @@ class TestRuntimeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('does not hold the controller back', result.stderr)
 
-    def test_the_released_driver_is_refused(self):
-        (self.built / DRIVERS[1]).chmod(0o755)
-        (self.built / DRIVERS[1]).write_bytes((self.wine / DRIVERS[1]).read_bytes())
+    def test_a_released_driver_is_refused(self):
+        released = DRIVERS[-1]
+        (self.built / released).chmod(0o755)
+        (self.built / released).write_bytes((self.wine / released).read_bytes())
         result = self.make()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f'{DRIVERS[1]} is the one', result.stderr)
+        self.assertIn(f'{released} is the one', result.stderr)
 
     def test_nothing_the_release_could_do_may_be_gone(self):
         # Released with it, and not in the stand-in tree any more.
