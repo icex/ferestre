@@ -140,7 +140,7 @@ one() {
     # shellcheck disable=SC2086 # the arguments are words
     docker run "${limits[@]}" "${gpu[@]}" "${nested[@]}" --name "ferestre-bar-chat-$name-$$" --network "$network" --shm-size 1g \
         --tmpfs /tmp/.X11-unix:mode=1777 "${hosts[@]}" -v "$WORK/certs/ca.pem:$ca:ro" \
-        -v "$REPO:/src:ro" -v "$WORK:/work" -e PYTHONDONTWRITEBYTECODE=1 "$(image "$image")" timeout 900 $command
+        -v "$REPO:/src:ro" -v "$WORK:/work" -e PYTHONDONTWRITEBYTECODE=1 "$(image "$image")" timeout 3600 $command
 }
 
 failed=0

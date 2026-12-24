@@ -23,6 +23,9 @@ const RETURNS: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Before each of the others, if somebody pressed it in the small window.
+    /// A notification does not say where it was pressed.
+    Pressed,
     Mute,
     Hangup,
 }
@@ -31,6 +34,8 @@ pub enum Action {
 pub struct Call {
     pub site: &'static str,
     pub muted: bool,
+    /// The screen is, or may be: then a notification cannot unmute.
+    pub locked: bool,
 }
 
 impl Call {
@@ -39,6 +44,13 @@ impl Call {
             format!("{}: your microphone is muted", self.site)
         } else {
             format!("{}: your microphone is on", self.site)
+        }
+    }
+    fn text(&self) -> &'static str {
+        if self.locked {
+            "The screen may be locked. To unmute, open the chat in the bar."
+        } else {
+            "Chat goes on while you play."
         }
     }
     fn mute_label(&self) -> &'static str {
@@ -119,6 +131,7 @@ impl Notice {
             let notice = Rc::downgrade(&notice);
             button.connect_clicked(move |_| {
                 if let Some(notice) = notice.upgrade() {
+                    (notice.act)(Action::Pressed);
                     (notice.act)(action);
                 }
             });
@@ -265,8 +278,7 @@ impl Notice {
         self.outdated.set(false);
         let capabilities = bus.clone();
         let weak = Rc::downgrade(self);
-        let title = call.title();
-        let mute = call.mute_label();
+        let call = call.clone();
         bus.call(
             Some(NAME),
             PATH,
@@ -292,13 +304,17 @@ impl Notice {
                 hints.insert("urgency", 1u8);
                 hints.insert("desktop-entry", ICON);
                 hints.insert("suppress-sound", true);
+                let mut buttons = vec!["hangup", "Hang up"];
+                if !call.locked {
+                    buttons.splice(..0, ["mute", call.mute_label()]);
+                }
                 let body = glib::Variant::tuple_from_iter([
                     "Ferestre".to_variant(),
                     notice.id.get().to_variant(),
                     ICON.to_variant(),
-                    title.to_variant(),
-                    "Chat goes on while you play.".to_variant(),
-                    vec!["mute", mute, "hangup", "Hang up"].to_variant(),
+                    call.title().to_variant(),
+                    call.text().to_variant(),
+                    buttons.to_variant(),
                     hints.end(),
                     // Never expires.
                     0i32.to_variant(),

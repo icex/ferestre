@@ -46,6 +46,16 @@ WebKit leaves its network process, which has the storage, outside.
 there the chat has messages only. Arch's has it, and also needs the GStreamer
 plugins base, good and bad and libnice. The chat finds out when it starts.
 
+What the player gets when something is missing:
+
+| Missing | |
+|---|---|
+| WebRTC in WebKitGTK | Both sites open, for messages only. Where the player picks one it says "Messages only: this system's WebKitGTK is built without calls (WebRTC)." There are no calls, as a page has no `RTCPeerConnection` there. It can still ask for the microphone, for a voice message say: then Mute, the lock and Hang up hold as in a call. |
+| Bubblewrap (`bwrap`) | No chat at all, messages neither. `unavailable`: "Bubblewrap is not installed. The chat needs it to keep websites in a sandbox." The rest of the bar goes on. |
+| The right to use it, as in most containers and where AppArmor or the kernel forbids user namespaces | The same, with "This system does not let Bubblewrap make a sandbox. The chat does not open websites without one." |
+| WebKitGTK 4.1, or `ferestre-chat-view` | No chat. `unavailable` names it. |
+| The GTK 3 `gtk-layer-shell`, on a desktop where the bar uses that | No chat. `unavailable` names it. |
+
 ## The lines between the bar and the chat
 
 One JSON object per line, version 1. Unknown fields are ignored.
@@ -54,12 +64,13 @@ One JSON object per line, version 1. Unknown fields are ignored.
 |---|---|
 | `hello` `version` `player` `display` `output` | First. `player` is the client's profile ID or null, `display` is `layer` or `x11`. `output` is `{"name","x","y"}` in logical pixels; a name alone works too, but GTK 3 does not know names on Wayland. |
 | `place` `x` `y` `width` `height` | Logical pixels on that output. May have a new `output`. |
-| `show`, `hide` | Hiding does not end a call. It answers an open microphone question with no. |
+| `show`, `hide` | Hiding does not end a call. It answers an open microphone question with no. `show` counts as `lock` with `"on": false`, as the bar does not open over a lock that it knows of. |
 | `focus` | Takes the keyboard. `"on": false` leaves it to the bar. |
 | `nav` `key` | Up and down scroll. A clicks, B goes back, X mutes, Y asks for the bar's keyboard, LB and RB change the site. In a question left and right choose. |
 | `pointer` `dx` `dy`, `click` | The controller's pointer. |
 | `text` `text` | `\n` is Enter and U+0008 Backspace. |
-| `mute` `on`, `hangup`, `lock` | |
+| `mute` `on`, `hangup` | `"on": false` gets the `error` `locked` while the screen is locked, and the microphone stays muted. |
+| `lock` | The screen is being locked. `"on": false`: it is free again. The bar should say both, as not every desktop does. |
 | `game-gone` | The last game closed. A call goes on in a small window. |
 | `quit` | Also when standard input closes. |
 
@@ -68,11 +79,11 @@ One JSON object per line, version 1. Unknown fields are ignored.
 | `ready` `version` `voice` `voice_reason` | `voice` is false where calls cannot work. |
 | `unavailable` `reason` | A sentence for the player. The process ends. |
 | `focused` | The player is in the chat. The bar lets go of the keyboard and is not "switched away from". |
-| `blurred` | The chat's window had the keyboard, or had asked for it, and does not any more: something else took it, it did not come within 5 seconds, or the window was hidden, by `hide`, `lock`, `game-gone` or a lock that only the chat heard of. Said once each time, and the chat does not take it back. Not said after `focus` with `"on": false`, nor when the page opens a list. The bar has to count this as "switched away from", unless it takes the keyboard itself. |
-| `close-request` | Escape or B: the player wants back to the bar. |
-| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. With two sites in a call it names the first; `mute` and `hangup` are for both. |
+| `blurred` | The chat's window had the keyboard, or had asked for it, and does not any more: something else took it, it did not come within 5 seconds, or the window was hidden, by `hide`, `lock`, `game-gone` or a lock that only the chat heard of. Said once each time, and the chat does not take it back. Not said after `focus` with `"on": false`, nor when the page opens a list. Such a list has the keyboard for as long as it is open, and closes with the chat's window. The bar has to count `blurred` as "switched away from", unless it takes the keyboard itself. |
+| `close-request` | Escape or B: the player wants back to the bar. Not for one that closed a list of the page. |
+| `call` `site` `state` `muted` | `state` is `none` or `active`. `ringing` is never sent: only the page knows. A new call can start with `muted` true. With two sites in a call it names the one that is heard, and `mute` and `hangup` are for both. |
 | `want-keyboard` `on` | |
-| `error` `code` | `bad-command`, `refused-address`, `page-crashed`, `crashed`, `storage`. |
+| `error` `code` | `bad-command`, `refused-address`, `page-crashed`, `crashed`, `storage`, `locked`. |
 
 A call means that a page has the microphone. A page that only listens does not
 count as one.
@@ -81,14 +92,24 @@ count as one.
 
 - **KWin** puts the window with the keyboard on top of its layer. The bar's
   window has to be on the `top` layer there, and the chat's is on `overlay`.
-  With both on `overlay` the bar covers the chat. The chat's window stays for
-  150 ms after it lets go of the keyboard, or KWin may give that to the game.
-  Sway needs the bar on
-  `overlay`, because `top` is under a fullscreen game.
+  With both on `overlay` the bar covers the chat. KWin gives the keyboard of a
+  window that goes away to the game. So after `focus` with `"on": false` the
+  chat's window stays until the bar has the keyboard, for a second at most, and
+  after a `hide` alone for 150 ms.
+- **Sway** needs the bar on `overlay`, because `top` is under a fullscreen game.
+- **Every desktop** needs a moment to give the bar the keyboard back, and a busy
+  one more than that. The bar should wait for a second before it takes itself for
+  "switched away from".
 - **`blurred`**: on Wayland the bar cannot see a Wayland window that took the
   keyboard from the chat, and stays open if it ignores this.
 - **X11 and GNOME**: the bar must not raise its window while the chat shows, and
   lets go of its pointer grab over the chat and of the keyboard on `focused`.
+- **GNOME** does not notice if a window takes the keyboard while it shows for the
+  first time, and then gives the keys to nobody. The chat finds that out and
+  takes it again. So the first half second of typing can be lost if `focus` comes
+  right after the first `show`. It also does not always tell the window that its
+  frame is on screen. GTK would wait for that and not paint the window again, so
+  the chat turns this waiting off.
 
 ## Rules
 
@@ -111,15 +132,21 @@ count as one.
 
 ### Calls
 
-The microphone's sound reaches a page only while the player is shown a call,
-has not muted it, and the screen is not locked. In every other case the page
-gets silence, from a recording's first sample on.
+The microphone's sound reaches a page only while the player is shown that page's
+call, has not muted it, and the screen is not locked. In every other case the
+page gets silence, from a recording's first sample on.
 
 That is done by the chat itself (`gate.rs`). The sandbox leaves a page's process
-one way to the sound server: a socket of the chat, which hands everything on and
-replaces recorded sound by silence while the gate is shut. It does not depend on
-the page, on WebKit or on what the sound server answers or remembers. Without
-that socket no page gets the microphone, and `voice` is false.
+one way to the sound server: a socket of the chat that is for this site only. It
+hands everything on and replaces recorded sound by silence, unless the gate is
+open for this site. It does not depend on the page, on WebKit or on what the
+sound server answers or remembers. Without that socket no page gets the
+microphone, and `voice` is false.
+
+**One site is heard at a time.** If both are in a call, that is the one that
+began first, and the bar shows its call. The other gets silence, and the chat's
+window says so. When the first call ends, the other one is shown, muted: the
+player did not say that it should be heard.
 
 The recording streams are also muted in the sound server (`pactl`), so that the
 desktop's own mixer shows the same. The chat knows its streams by a mark in
@@ -131,10 +158,26 @@ Mute, the lock and Hang up are for every tab that was given it, and one that
 records without a call on screen gets one.
 
 A mute ends with Unmute, with hanging up, or with the processes of all pages
-that were given the microphone. It does not end when the page lets go of the
-microphone, goes elsewhere in the site or asks again: then the next call starts
-muted. A call that starts behind the lock is muted, and showing the bar again
-does not unmute it.
+that were given the microphone. The last two take effect once the sound server
+has said what those pages left behind; a call that starts before that is muted.
+A mute does not end when the page lets go of the microphone, goes elsewhere in
+the site or asks again: then the next call starts muted.
+
+**Locking the screen or going to sleep mutes, and nobody unmutes behind the
+lock:** not the bar, not a controller, and not the notification, which then has
+only Hang up. A call that starts there is muted. When the lock is over the
+microphone stays muted until somebody presses Unmute. The lock is over
+
+- when the desktop says so: `LockedHint` or `Unlock` for this session, from
+  logind itself, or the `ActiveChanged` of the desktop's screen saver,
+- when the bar says so (`show`, or `lock` with `"on": false`), unless the desktop
+  itself said that the screen is locked and has not said that it is free, or
+- when somebody clicks in the chat's own window or the small one with a real
+  mouse, which nobody can behind a lock. The controller's pointer does not count.
+  It is the way out if a desktop never says when its lock ends.
+
+Waking up is not the end of a lock. An `Unmute` on the notification does not
+count as a press, as the chat cannot see where that was.
 
 WebKit does not always tell that a page let go of the microphone, as with the
 site's own Disconnect button. So the chat also asks the sound server for its
@@ -149,11 +192,9 @@ WebKitGTK and records before that can start muted.
 
 A notification with Mute and Hang up stays during a call; without a notification
 service, or one without buttons, a small ordinary window takes its place, as it
-does once the last game has closed. Locking the screen or going to sleep mutes.
-Unmute also works behind the lock, as not every desktop says when that ends.
-Quit, a crash, a display that goes away or the bar's end ends the
-call. After a crash `ferestre-chat` kills the pages' processes, which could be
-too busy to notice.
+does once the last game has closed. Quit, a crash, a display that goes away or
+the bar's end ends the call. After a crash `ferestre-chat` kills the pages'
+processes, which could be too busy to notice.
 
 ## Addresses
 

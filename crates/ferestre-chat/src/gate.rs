@@ -1,10 +1,11 @@
 //! The only way from the microphone to a page.
 //!
-//! The pages' processes are sandboxed and see one sound server socket: the one
-//! here. What they say goes to the real server and back unchanged, but while
-//! the gate is shut every sample recorded for them is replaced by silence. So
-//! it holds from a stream's first sample on, whatever the page does, and
-//! whether or not the sound server answers or remembers a mute.
+//! The pages' processes are sandboxed, and each page's see one sound server
+//! socket: that page's own, which is here. What they say goes to the real
+//! server and back unchanged, but every sample recorded for a page is replaced
+//! by silence, unless the gate is open for that one. So it holds from a
+//! stream's first sample on, whatever the page does, and whether or not the
+//! sound server answers or remembers a mute.
 //!
 //! PulseAudio's protocol is a sequence of frames: five numbers (length,
 //! channel, two for an offset, flags) and that many bytes. Commands are on a
@@ -15,7 +16,7 @@ use std::io::{self, Error, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,11 @@ static MARK: OnceLock<String> = OnceLock::new();
 
 /// On the entry of each of our clients in the sound server. A process in a
 /// sandbox knows only the number it has there, so that cannot tell whose it is.
+/// The mark is followed by a dash and the page's number.
 pub const MARK_NAME: &str = "ferestre.chat";
+/// In place of the number in what the pages are given, which is the same for
+/// all of them.
+const NO_NUMBER: char = 'x';
 
 pub fn mark() -> Option<&'static str> {
     MARK.get().map(String::as_str)
@@ -52,8 +57,14 @@ pub fn environment_before() -> &'static [(&'static str, Option<String>)] {
     ENVIRONMENT.get().map_or(&[], Vec::as_slice)
 }
 
-/// Where the window with this process number has its socket. Its parent
-/// removes it, so that a crash leaves nothing.
+/// The socket of the page with this name, once there is a gate. The page's
+/// sandbox has to have this one and none of the others.
+pub fn socket(name: &str) -> Option<PathBuf> {
+    server().and_then(|_| Some(directory(std::process::id())?.join(name)))
+}
+
+/// Where the window with this process number has its sockets. Its parent
+/// removes them, so that a crash leaves nothing.
 pub fn directory(process: u32) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").filter(|base| !base.is_empty())?;
     Some(PathBuf::from(base).join(format!("ferestre-chat-{process}")))
@@ -77,34 +88,41 @@ fn find_server(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 }
 
 pub struct Gate {
-    shut: AtomicBool,
+    /// The page that may hear, counted from one, and 0 for none. As it is a
+    /// single number, there are never two.
+    open: AtomicUsize,
     began: Instant,
-    /// When recorded sound last came by, in milliseconds, and 0 for never.
-    last: AtomicU64,
-}
-
-impl Default for Gate {
-    fn default() -> Self {
-        Gate {
-            shut: AtomicBool::new(true),
-            began: Instant::now(),
-            last: AtomicU64::new(0),
-        }
-    }
+    /// For each page, when sound recorded for it last came by, in
+    /// milliseconds, and 0 for never.
+    last: Vec<AtomicU64>,
 }
 
 impl Gate {
-    pub fn set_open(&self, open: bool) {
-        self.shut.store(!open, Ordering::SeqCst);
+    pub fn new(pages: usize) -> Self {
+        Gate {
+            open: AtomicUsize::new(0),
+            began: Instant::now(),
+            last: (0..pages).map(|_| AtomicU64::new(0)).collect(),
+        }
     }
 
-    pub fn is_open(&self) -> bool {
-        !self.shut.load(Ordering::SeqCst)
+    pub fn pages(&self) -> usize {
+        self.last.len()
     }
 
-    /// Whether a page is recording, silence included.
-    pub fn is_recording(&self) -> bool {
-        let last = self.last.load(Ordering::SeqCst);
+    /// Lets sound through to this page only, or to none.
+    pub fn open_for(&self, page: Option<usize>) {
+        self.open
+            .store(page.map_or(0, |page| page + 1), Ordering::SeqCst);
+    }
+
+    pub fn is_open(&self, page: usize) -> bool {
+        self.open.load(Ordering::SeqCst) == page + 1
+    }
+
+    /// Whether this page is recording, silence included.
+    pub fn is_recording(&self, page: usize) -> bool {
+        let last = self.last[page].load(Ordering::SeqCst);
         last != 0 && self.now().saturating_sub(last) < RECENT.as_millis() as u64
     }
 
@@ -113,34 +131,48 @@ impl Gate {
     }
 
     /// Puts the gate between the sound server and every process started from
-    /// here on. `heard` is called when a recording starts. Call it before
-    /// there are other threads, as it changes the environment.
-    pub fn install(self: &Arc<Self>, heard: impl Fn() + Send + Sync + 'static) -> io::Result<()> {
+    /// here on, with a socket for each page. `heard` is called when a recording
+    /// starts. Call it before there are other threads, as it changes the
+    /// environment.
+    pub fn install(
+        self: &Arc<Self>,
+        names: &[&str],
+        heard: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<()> {
+        assert!(names.len() == self.pages() && names.len() < 10);
         let variable = |name: &str| std::env::var(name).ok();
         let server = find_server(variable)
             .ok_or_else(|| Error::other("no PulseAudio socket is known to it"))?;
         let mut random = [0u8; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
         let mark: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let given = format!("{MARK_NAME}={mark}-{NO_NUMBER}");
+        let _ = MARK.set(mark);
         let directory =
             directory(std::process::id()).ok_or_else(|| Error::other("no XDG_RUNTIME_DIR"))?;
         // One with our own number is from a process that is long gone.
         let _ = std::fs::remove_dir_all(&directory);
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&directory)?;
-        let socket = directory.join("pulse");
-        self.listen(UnixListener::bind(&socket)?, server.clone(), heard);
+        let heard = Arc::new(heard);
+        let mut servers = Vec::new();
+        for (page, name) in names.iter().enumerate() {
+            let socket = directory.join(name);
+            let listener = UnixListener::bind(&socket)?;
+            self.listen(page, listener, server.clone(), heard.clone());
+            servers.push(format!("unix:{}", socket.display()));
+        }
 
         let with = |name: &str, more: String, between: &str| match variable(name) {
             Some(before) if !before.is_empty() => format!("{before}{between}{more}"),
             _ => more,
         };
         let changed = [
-            ("PULSE_SERVER", format!("unix:{}", socket.display())),
-            (
-                "PULSE_PROP",
-                with("PULSE_PROP", format!("{MARK_NAME}={mark}"), " "),
-            ),
+            // The library takes the first one that is there, and in a page's
+            // sandbox that is its own. WebKit itself puts a socket in every
+            // sandbox if it is the only one here.
+            ("PULSE_SERVER", servers.join(" ")),
+            ("PULSE_PROP", with("PULSE_PROP", given, " ")),
             // The sandbox leaves the sound cards themselves open.
             (
                 "GST_PLUGIN_FEATURE_RANK",
@@ -154,7 +186,6 @@ impl Gate {
             ),
         ];
         let _ = SERVER.set(server);
-        let _ = MARK.set(mark);
         let _ = ENVIRONMENT.set(
             changed
                 .iter()
@@ -169,14 +200,15 @@ impl Gate {
 
     fn listen(
         self: &Arc<Self>,
+        page: usize,
         socket: UnixListener,
         server: PathBuf,
-        heard: impl Fn() + Send + Sync + 'static,
+        heard: Arc<impl Fn() + Send + Sync + 'static>,
     ) {
-        let (gate, heard) = (self.clone(), Arc::new(heard));
+        let gate = self.clone();
         std::thread::spawn(move || {
-            for page in socket.incoming() {
-                let Ok(page) = page else {
+            for client in socket.incoming() {
+                let Ok(client) = client else {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 };
@@ -184,36 +216,40 @@ impl Gate {
                 let Ok(server) = UnixStream::connect(&server) else {
                     continue;
                 };
-                let _ = gate.connect(page, server, heard.clone());
+                let _ = gate.connect(page, client, server, heard.clone());
             }
         });
     }
 
     fn connect(
         self: &Arc<Self>,
-        page: UnixStream,
+        page: usize,
+        client: UnixStream,
         server: UnixStream,
         heard: Arc<impl Fn() + Send + Sync + 'static>,
     ) -> io::Result<()> {
-        let (from_page, to_server) = (page.try_clone()?, server.try_clone()?);
+        let (from_client, to_server) = (client.try_clone()?, server.try_clone()?);
         std::thread::spawn(move || {
-            pass(&from_page, &to_server, |frame| {
+            pass(&from_client, &to_server, |frame| {
                 if frame.channel == COMMANDS {
                     without_shared_memory(frame.data);
+                    if let Some(mark) = mark() {
+                        number_mark(frame.data, mark, page);
+                    }
                 }
             });
         });
         let gate = self.clone();
         std::thread::spawn(move || {
-            pass(&server, &page, |frame| {
+            pass(&server, &client, |frame| {
                 if frame.channel == COMMANDS {
                     return;
                 }
-                if !gate.is_recording() {
+                if !gate.is_recording(page) {
                     heard();
                 }
-                gate.last.store(gate.now(), Ordering::SeqCst);
-                if !gate.is_open() {
+                gate.last[page].store(gate.now(), Ordering::SeqCst);
+                if !gate.is_open(page) {
                     frame.data.fill(0);
                 }
             });
@@ -269,6 +305,19 @@ fn without_shared_memory(command: &mut [u8]) {
     }
 }
 
+/// Puts the page's number on our mark, wherever the command has it.
+fn number_mark(command: &mut [u8], mark: &str, page: usize) {
+    let given = format!("{mark}-{NO_NUMBER}");
+    let mut from = 0;
+    while let Some(at) = command[from..]
+        .windows(given.len())
+        .position(|part| part == given.as_bytes())
+    {
+        from += at + given.len();
+        command[from - 1] = b'0' + page as u8;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,7 +337,10 @@ mod tests {
     }
 
     /// A page's end and a server's end with a gate between them.
-    fn ends(gate: &Arc<Gate>) -> (UnixStream, UnixStream, std::sync::mpsc::Receiver<()>) {
+    fn ends(
+        gate: &Arc<Gate>,
+        number: usize,
+    ) -> (UnixStream, UnixStream, std::sync::mpsc::Receiver<()>) {
         let (page, inner_page) = UnixStream::pair().unwrap();
         let (server, inner_server) = UnixStream::pair().unwrap();
         for end in [&page, &server] {
@@ -296,6 +348,7 @@ mod tests {
         }
         let (tell, heard) = std::sync::mpsc::channel();
         gate.connect(
+            number,
             inner_page,
             inner_server,
             Arc::new(move || tell.send(()).unwrap()),
@@ -312,16 +365,16 @@ mod tests {
 
     #[test]
     fn silences_what_was_recorded_from_the_first_sample_on() {
-        let gate = Arc::new(Gate::default());
-        let (page, mut server, heard) = ends(&gate);
+        let gate = Arc::new(Gate::new(1));
+        let (page, mut server, heard) = ends(&gate, 0);
         let sound = frame(3, 0, &[7; 640]);
         let silence = frame(3, 0, &[0; 640]);
-        assert!(!gate.is_recording());
+        assert!(!gate.is_recording(0));
         server.write_all(&sound).unwrap();
         assert_eq!(read(&page, sound.len()), silence, "shut to begin with");
-        assert!(gate.is_recording() && heard.recv().is_ok());
-        for (open, arrives) in [(true, &sound), (false, &silence), (true, &sound)] {
-            gate.set_open(open);
+        assert!(gate.is_recording(0) && heard.recv().is_ok());
+        for (open, arrives) in [(Some(0), &sound), (None, &silence), (Some(0), &sound)] {
+            gate.open_for(open);
             server.write_all(&sound).unwrap();
             assert_eq!(&read(&page, sound.len()), arrives);
         }
@@ -329,9 +382,49 @@ mod tests {
     }
 
     #[test]
+    fn opens_for_one_page_at_a_time() {
+        let gate = Arc::new(Gate::new(2));
+        let pages = [ends(&gate, 0), ends(&gate, 1)];
+        let sound = frame(3, 0, &[7; 640]);
+        let silence = frame(3, 0, &[0; 640]);
+        for open in [Some(0), Some(1), None, Some(1)] {
+            gate.open_for(open);
+            for (number, (page, server, _)) in pages.iter().enumerate() {
+                let mut server = server;
+                server.write_all(&sound).unwrap();
+                let arrives = if open == Some(number) {
+                    &sound
+                } else {
+                    &silence
+                };
+                assert_eq!(&read(page, sound.len()), arrives, "{number}, {open:?}");
+            }
+        }
+        // Each is known to record, or not, by itself.
+        let gate = Arc::new(Gate::new(2));
+        let (_page, mut server, heard) = ends(&gate, 1);
+        server.write_all(&sound).unwrap();
+        heard.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(gate.is_recording(1) && !gate.is_recording(0));
+    }
+
+    #[test]
+    fn a_page_gets_its_number_in_the_sound_server() {
+        let mut command = b"a ab-x, ab-y, ab-x".to_vec();
+        number_mark(&mut command, "ab", 1);
+        assert_eq!(command, b"a ab-1, ab-y, ab-1");
+        for short in [&b""[..], b"ab-"] {
+            let mut command = short.to_vec();
+            number_mark(&mut command, "ab", 1);
+            assert_eq!(command, short);
+        }
+    }
+
+    #[test]
     fn leaves_everything_else_alone() {
-        let gate = Arc::new(Gate::default());
-        let (mut page, mut server, _heard) = ends(&gate);
+        let gate = Arc::new(Gate::new(1));
+        let (mut page, mut server, _heard) = ends(&gate, 0);
         // The other direction is what the page plays.
         let played = frame(1, 0, &[7; 640]);
         page.write_all(&played).unwrap();
@@ -339,13 +432,13 @@ mod tests {
         let answer = frame(COMMANDS, 0, &command(&[2, 1, 35]));
         server.write_all(&answer).unwrap();
         assert_eq!(read(&page, answer.len()), answer);
-        assert!(!gate.is_recording());
+        assert!(!gate.is_recording(0));
     }
 
     #[test]
     fn lets_no_sound_by_in_shared_memory() {
-        let gate = Arc::new(Gate::default());
-        let (mut page, mut server, _heard) = ends(&gate);
+        let gate = Arc::new(Gate::new(1));
+        let (mut page, mut server, _heard) = ends(&gate, 0);
         let hello = frame(COMMANDS, 0, &command(&[AUTH, 0, 0xc000_0023]));
         page.write_all(&hello).unwrap();
         let plain = frame(COMMANDS, 0, &command(&[AUTH, 0, 0x23]));

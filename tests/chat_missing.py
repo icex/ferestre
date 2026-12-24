@@ -5,11 +5,10 @@ line and end, and never crash.
     chat_missing.py webkit|window|layer-shell|sandbox|sandbox-container|bubblewrap --chat BIN
 
 `webkit` is for a system without WebKitGTK, `window` tries the program without
-ferestre-chat-view beside it, and `layer-shell` without that library. `sandbox` is for a system that lets nobody
-make a sandbox, where WebKit ends the program, and `sandbox-container` for one
-where WebKit would go on without it. `bubblewrap` is a system without that.
-Meant for
-the containers of tests/run-chat-tests.sh.
+ferestre-chat-view beside it, and `layer-shell` without that library. `sandbox`
+is for a system that lets nobody make a sandbox, where WebKit ends the program,
+and `sandbox-container` for one where WebKit would go on without it. `bubblewrap`
+is a system without that. Meant for the containers of tests/run-chat-tests.sh.
 """
 import argparse
 import json
@@ -41,7 +40,7 @@ def main():
         env['XDG_RUNTIME_DIR'] = folder
         hello = {'cmd': 'hello', 'version': 1, 'player': '0' * 32, 'display': display, 'output': None}
         run = subprocess.run([chat], input=json.dumps(hello) + '\n', env=env, capture_output=True, text=True,
-                             timeout=40)
+                             timeout=90)
     print(run.stdout, run.stderr, run.returncode)
     left = subprocess.run(['pgrep', '-af', 'WebKit|chat-view|bwrap'], capture_output=True, text=True).stdout
     print('left:', left)

@@ -56,7 +56,11 @@ pub enum Command {
         on: bool,
     },
     Hangup,
-    Lock,
+    /// The screen is being locked, or with `"on": false` is free again.
+    Lock {
+        #[serde(default = "yes")]
+        on: bool,
+    },
     GameGone,
     Quit,
 }
@@ -254,7 +258,8 @@ mod tests {
             ),
             (r#"{"cmd":"mute","on":true}"#, Command::Mute { on: true }),
             (r#"{"cmd":"hangup"}"#, Command::Hangup),
-            (r#"{"cmd":"lock"}"#, Command::Lock),
+            (r#"{"cmd":"lock"}"#, Command::Lock { on: true }),
+            (r#"{"cmd":"lock","on":false}"#, Command::Lock { on: false }),
             (r#"{"cmd":"game-gone"}"#, Command::GameGone),
             (r#"{"cmd":"quit"}"#, Command::Quit),
         ] {

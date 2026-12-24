@@ -3,6 +3,7 @@
 pub mod calls;
 pub mod capture;
 pub mod gate;
+pub mod locked;
 pub mod protocol;
 pub mod sandbox;
 pub mod sites;

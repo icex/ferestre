@@ -1,97 +1,101 @@
-//! Which pages have the microphone, and whether any of its sound may pass.
+//! Which pages have the microphone, and which of them may hear anything.
 //!
-//! Sound passes in one case only: the player is shown a call, has not muted
-//! it, and the screen is not locked.
+//! One page at most hears the microphone: the one whose call the player is
+//! shown, if that is not muted and the screen is not locked.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Tab {
-    /// The player is shown this tab's call.
-    calling: bool,
-    /// The page's process was given the microphone. It may take it again
-    /// without asking, and nobody has to notice.
-    given: bool,
-}
+use crate::locked::{Locked, Signal};
 
 #[derive(Debug)]
 pub struct Calls {
-    tabs: Vec<Tab>,
+    /// By tab: whether the page's process was given the microphone. It may
+    /// take it again without asking, and nobody has to notice.
+    given: Vec<bool>,
+    /// The tabs in a call. The player is shown the first, which is also the
+    /// one that began first: a page cannot take the place of another's call.
+    calling: Vec<usize>,
     /// Outlasts a call that the page ended. It goes with the processes of the
     /// pages that were given the microphone.
     muted: bool,
-    locked: bool,
+    locked: Locked,
 }
 
 impl Calls {
     pub fn new(tabs: usize) -> Self {
         Calls {
-            tabs: vec![Tab::default(); tabs],
+            given: vec![false; tabs],
+            calling: Vec::new(),
             muted: false,
-            locked: false,
+            locked: Locked::default(),
         }
     }
 
-    pub fn may_sound(&self) -> bool {
-        self.calling().is_some() && !self.muted && !self.locked
+    /// The tab whose page may hear the microphone.
+    pub fn heard_by(&self) -> Option<usize> {
+        self.shown().filter(|_| !self.muted && !self.is_locked())
     }
 
     /// The tab whose call is shown.
-    pub fn calling(&self) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.calling)
+    pub fn shown(&self) -> Option<usize> {
+        self.calling.first().copied()
+    }
+
+    /// The tabs in a call that hear nothing, because another one is shown.
+    pub fn waiting(&self) -> &[usize] {
+        self.calling.get(1..).unwrap_or_default()
     }
 
     pub fn is_calling(&self, tab: usize) -> bool {
-        self.tabs[tab].calling
+        self.calling.contains(&tab)
     }
 
     pub fn was_given(&self, tab: usize) -> bool {
-        self.tabs[tab].given
+        self.given[tab]
     }
 
     pub fn any_given(&self) -> bool {
-        self.tabs.iter().any(|tab| tab.given)
+        self.given.contains(&true)
     }
 
     pub fn muted(&self) -> bool {
         self.muted
     }
 
-    pub fn locked(&self) -> bool {
-        self.locked
+    pub fn is_locked(&self) -> bool {
+        self.locked.is_locked()
     }
 
     pub fn give(&mut self, tab: usize) {
-        self.tabs[tab].given = true;
+        self.given[tab] = true;
     }
 
     /// This tab records. Behind a lock its call starts muted, and stays so.
     pub fn begin(&mut self, tab: usize) {
-        self.tabs[tab] = Tab {
-            calling: true,
-            given: true,
-        };
-        self.muted |= self.locked;
-    }
-
-    /// Something records, and no call is shown. WebKit names the tabs it knows
-    /// of; if it knows of none, it can be any that was given the microphone.
-    pub fn begin_unseen(&mut self, known: impl Fn(usize) -> bool) {
-        let given: Vec<_> = (0..self.tabs.len())
-            .filter(|tab| self.was_given(*tab))
-            .collect();
-        let named: Vec<_> = given.iter().copied().filter(|tab| known(*tab)).collect();
-        for tab in if named.is_empty() { given } else { named } {
-            self.begin(tab);
+        self.given[tab] = true;
+        if !self.is_calling(tab) {
+            self.calling.push(tab);
         }
+        self.muted |= self.is_locked();
     }
 
     /// The page let go of the microphone. A mute stays for its next call.
     pub fn lapse(&mut self, tab: usize) {
-        self.tabs[tab].calling = false;
+        self.leave(&[tab]);
     }
 
-    /// The tab's process is gone, and all it was given with it.
-    pub fn ended(&mut self, tab: usize) {
-        self.tabs[tab] = Tab::default();
+    /// The processes of these tabs are gone, and all they were given.
+    pub fn ended(&mut self, tabs: &[usize]) {
+        for tab in tabs {
+            self.given[*tab] = false;
+        }
+        self.leave(tabs);
+    }
+
+    fn leave(&mut self, tabs: &[usize]) {
+        let before = self.shown();
+        self.calling.retain(|tab| !tabs.contains(tab));
+        // The next one was not heard until now, and nobody has said that it
+        // should be.
+        self.muted |= self.shown().is_some() && self.shown() != before;
     }
 
     /// Only once no process is left that was given the microphone.
@@ -101,22 +105,25 @@ impl Calls {
         }
     }
 
-    /// The player's word. Unmuting is also the word of somebody who is there.
-    pub fn set_muted(&mut self, on: bool) {
-        self.muted = on;
-        if !on {
-            self.locked = false;
+    /// The player's word. False if it was refused: whoever unmutes behind a
+    /// lock does not have to be the player.
+    pub fn set_muted(&mut self, on: bool) -> bool {
+        let taken = on || !self.is_locked();
+        if taken {
+            self.muted = on;
         }
+        taken
     }
 
-    pub fn lock(&mut self) {
-        self.locked = true;
-        self.muted |= self.calling().is_some();
+    /// A lock mutes, and its end does not unmute.
+    pub fn hear(&mut self, signal: Signal) {
+        self.locked.hear(signal);
+        self.muted |= signal.begins() && self.shown().is_some();
     }
 
-    /// The mute stays.
-    pub fn unlock(&mut self) {
-        self.locked = false;
+    /// Somebody pressed something in one of our own windows.
+    pub fn pressed(&mut self) {
+        self.locked.pressed();
     }
 }
 
@@ -124,20 +131,23 @@ impl Calls {
 mod tests {
     use super::*;
 
+    const LOCK: Signal = Signal::Asked(true);
+    const FREE: Signal = Signal::Asked(false);
+
     #[test]
     fn sound_passes_only_in_a_call_that_is_shown() {
         let mut calls = Calls::new(2);
-        assert!(!calls.may_sound());
+        assert_eq!(calls.heard_by(), None);
         calls.give(0);
-        assert!(!calls.may_sound(), "a permission is not a call");
+        assert_eq!(calls.heard_by(), None, "a permission is not a call");
         calls.begin(0);
-        assert!(calls.may_sound());
-        calls.set_muted(true);
-        assert!(!calls.may_sound());
-        calls.set_muted(false);
-        assert!(calls.may_sound());
+        assert_eq!(calls.heard_by(), Some(0));
+        assert!(calls.set_muted(true));
+        assert_eq!(calls.heard_by(), None);
+        assert!(calls.set_muted(false));
+        assert_eq!(calls.heard_by(), Some(0));
         calls.lapse(0);
-        assert!(!calls.may_sound());
+        assert_eq!(calls.heard_by(), None);
     }
 
     #[test]
@@ -148,27 +158,86 @@ mod tests {
         calls.lapse(0);
         calls.forget_mute();
         calls.begin(0);
-        assert!(calls.muted() && !calls.may_sound());
-        calls.ended(0);
+        assert!(calls.muted() && calls.heard_by().is_none());
+        calls.ended(&[0]);
         calls.forget_mute();
         calls.begin(0);
-        assert!(calls.may_sound());
+        assert_eq!(calls.heard_by(), Some(0));
     }
 
     #[test]
     fn a_call_behind_the_lock_starts_and_stays_muted() {
         let mut calls = Calls::new(1);
         calls.give(0);
-        calls.lock();
+        calls.hear(LOCK);
         assert!(!calls.muted(), "there is no call to mute");
         calls.begin(0);
-        assert!(calls.muted() && !calls.may_sound());
-        calls.unlock();
-        assert!(!calls.may_sound(), "the bar showing again does not unmute");
-        calls.set_muted(false);
-        assert!(calls.may_sound());
-        calls.lock();
-        assert!(!calls.may_sound());
+        assert!(calls.muted() && calls.heard_by().is_none());
+        calls.hear(FREE);
+        assert_eq!(calls.heard_by(), None, "the lock's end does not unmute");
+        assert!(calls.set_muted(false));
+        assert_eq!(calls.heard_by(), Some(0));
+        calls.hear(LOCK);
+        assert_eq!(calls.heard_by(), None);
+    }
+
+    #[test]
+    fn nobody_unmutes_behind_the_lock() {
+        let mut calls = Calls::new(1);
+        calls.begin(0);
+        calls.hear(LOCK);
+        assert!(!calls.set_muted(false));
+        assert!(calls.muted() && calls.is_locked() && calls.heard_by().is_none());
+        assert!(calls.set_muted(true), "muting is always taken");
+        calls.hear(FREE);
+        assert!(calls.set_muted(false));
+        assert_eq!(calls.heard_by(), Some(0));
+        calls.hear(Signal::Session(true));
+        calls.pressed();
+        assert!(calls.muted(), "a press alone does not unmute");
+        assert!(calls.set_muted(false));
+    }
+
+    #[test]
+    fn a_second_call_waits_and_is_not_heard() {
+        // Whatever the order of the tabs.
+        for (first, second) in [(0, 1), (1, 0)] {
+            let mut calls = Calls::new(2);
+            calls.begin(first);
+            calls.begin(second);
+            calls.begin(first);
+            assert_eq!(calls.shown(), Some(first));
+            assert_eq!(calls.waiting(), [second]);
+            assert_eq!(calls.heard_by(), Some(first));
+            // It ends without a word about the other.
+            calls.lapse(second);
+            assert_eq!(calls.heard_by(), Some(first));
+            assert!(calls.waiting().is_empty() && !calls.muted());
+        }
+    }
+
+    #[test]
+    fn the_call_that_waited_starts_muted() {
+        for crashed in [false, true] {
+            let mut calls = Calls::new(2);
+            calls.begin(0);
+            calls.begin(1);
+            if crashed {
+                calls.ended(&[0]);
+            } else {
+                calls.lapse(0);
+            }
+            assert_eq!(calls.shown(), Some(1));
+            assert!(calls.muted() && calls.heard_by().is_none());
+            assert!(calls.set_muted(false));
+            assert_eq!(calls.heard_by(), Some(1));
+        }
+        // Not if they end together: then nothing is left to be muted.
+        let mut calls = Calls::new(2);
+        calls.begin(0);
+        calls.begin(1);
+        calls.ended(&[0, 1]);
+        assert!(calls.shown().is_none() && !calls.muted());
     }
 
     #[test]
@@ -178,28 +247,12 @@ mod tests {
         calls.give(1);
         calls.begin(0);
         calls.set_muted(true);
-        calls.ended(0);
+        calls.ended(&[0]);
         calls.forget_mute();
         assert!(calls.muted(), "the other tab may still record");
-        assert_eq!(calls.calling(), None);
-        assert!(!calls.may_sound());
-        calls.begin_unseen(|_| false);
-        assert_eq!(calls.calling(), Some(1));
-        assert!(!calls.may_sound());
-    }
-
-    #[test]
-    fn a_recording_nobody_saw_start_is_shown_for_the_right_tab() {
-        let mut calls = Calls::new(3);
-        calls.give(0);
-        calls.give(1);
-        calls.begin_unseen(|tab| tab > 0);
-        assert!(!calls.is_calling(0) && calls.is_calling(1));
-        assert!(!calls.is_calling(2), "it was never given the microphone");
-        let mut calls = Calls::new(3);
-        calls.give(0);
-        calls.give(1);
-        calls.begin_unseen(|_| false);
-        assert!(calls.is_calling(0) && calls.is_calling(1) && !calls.is_calling(2));
+        assert_eq!(calls.shown(), None);
+        calls.begin(1);
+        assert_eq!(calls.shown(), Some(1));
+        assert_eq!(calls.heard_by(), None);
     }
 }
