@@ -19,6 +19,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/build-dlssnr.sh'
+PATCHES = ROOT / 'scripts/dlssnr-patches'
 
 # Pins of no real release, so that a version the script takes from anywhere
 # but the lock shows.
@@ -166,6 +167,7 @@ class BuildDlssnrTests(unittest.TestCase):
         (root / 'scripts').mkdir(parents=True)
         for name in ('build-dlssnr.sh', 'source-pins.py'):
             shutil.copy(ROOT / 'scripts' / name, root / 'scripts' / name)
+        shutil.copytree(PATCHES, root / 'scripts/dlssnr-patches')
         (root / 'sources.lock.json').write_text(json.dumps(lock))
         result = tmp / 'result'
         result.mkdir()
@@ -219,7 +221,15 @@ class BuildDlssnrTests(unittest.TestCase):
                           + 'd' * 40 + '/LICENSE.md ', log)
             self.assertRegex(log, r'run -i --name \S+ .*docker\.io/library/ubuntu:24\.04@sha256:[0-9a-f]{64} ')
             self.assertNotRegex(log, r'(^|\s)(-v|--volume|--mount)(\s|=)')
-            self.assertEqual((tmp / 'script').read_text(), SCRIPT.read_text())
+            patches = sorted(p.name for p in PATCHES.iterdir())
+            with tarfile.open(tmp / 'script') as given:
+                files = {m.name: given.extractfile(m).read() for m in given if m.isfile()}
+            self.assertEqual(files, {'build-dlssnr.sh': SCRIPT.read_bytes(),
+                                     **{'dlssnr-patches/' + name: (PATCHES / name).read_bytes() for name in patches}})
+            # The sources name each change to DLSSNR-AMD, on a line the release notes take over.
+            named = [line for line in sources.splitlines() if 'https:' in line and "Ferestre's patches" in line]
+            self.assertEqual(len(named), 1, sources)
+            self.assertTrue(named[0].endswith(': ' + ', '.join('dlssnr-patches/' + name for name in patches)), named)
             # The temporary work dir is gone; only what the test made is left.
             self.assertEqual(sorted(p.name for p in tmp.iterdir()),
                              ['engine', 'log', 'out', 'result', 'root', 'script'])
@@ -328,10 +338,30 @@ class BuildDlssnrTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f'left no artifacts/ref/reshade-6.8.0/{name}', result.stderr)
 
+    def test_patches_go_in_by_name_and_one_that_does_not_fit_stops_the_build(self):
+        def patch(old, new):
+            return f'Why.\n\n--- a/code\n+++ b/code\n@@ -1 +1 @@\n-{old}\n+{new}\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            source, patches = Path(tmp) / 'source', Path(tmp) / 'patches'
+            source.mkdir()
+            patches.mkdir()
+            subprocess.run(['git', 'init', '--quiet', str(source)], check=True)
+            (source / 'code').write_text('one\n')
+            (patches / '0002-b.patch').write_text(patch('two', 'three'))
+            (patches / '0001-a.patch').write_text(patch('one', 'two'))
+            result = call('apply_patches', str(source), str(patches))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((source / 'code').read_text(), 'three\n')
+            result = call('apply_patches', str(source), str(patches))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('0001-a.patch does not fit', result.stderr)
+            self.assertEqual((source / 'code').read_text(), 'three\n')
+
     def test_the_build_runs_upstreams_release_steps_at_the_pin(self):
         text = SCRIPT.read_text()
         for needle in ('"$pins" package dlssnr-amd repository', 'package dlssnr-amd commit',
                        'package dlssnr-amd version', 'package dlssnr-amd package_version',
+                       'apply_patches "$src" "$patches"\n    cd -- "$src"\n',
                        'bash fetch_deps.sh\n    use_pinned_hosts /work/hosts\n',
                        'bash linux/build/build_vulkan_loader.sh',
                        'NR_VERSION=$DLSSNR_VERSION NR_ARCH=$arch NR_SIGN=1 bash linux/build/build_package.sh',

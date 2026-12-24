@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the DLSSNR-AMD Linux package Ferestre hosts, from the commit pinned in
 # sources.lock.json (`packages.dlssnr-amd`), with the OptiScaler and ReShade
-# pinned there (`hosts`) in place of the versions upstream packs.
+# pinned there (`hosts`) in place of the versions upstream packs, and with the
+# patches in scripts/dlssnr-patches that DLSSNR-AMD needs to fit them.
 #
 #   scripts/build-dlssnr.sh <output dir>
 #
@@ -20,9 +21,10 @@
 # pinned by digest below) with the same packages and flags, i686 included.
 # ${FERESTRE_CONTAINER:-docker} runs it; podman works too. Needs the network
 # (upstream's fetch_deps.sh downloads its pinned dependencies) and takes tens
-# of minutes. Nothing is bind-mounted: the script goes in on stdin and the
-# packages come out with `cp`, so a remote engine (a Docker context over ssh)
-# works, and every file the host gets is owned by the host user.
+# of minutes. Nothing is bind-mounted: the script and the patches go in on
+# stdin and the packages come out with `cp`, so a remote engine (a Docker
+# context over ssh) works, and every file the host gets is owned by the host
+# user.
 #
 # Upstream packs its tarball without sorting or fixed times; each one is
 # repacked here with sorted names, root ownership and the pinned commit's time,
@@ -139,12 +141,23 @@ use_pinned_hosts() {
     done
 }
 
+# apply_patches <source tree> <folder>: Ferestre's changes to DLSSNR-AMD, in
+# the order of their names. One that no longer fits stops the build.
+apply_patches() {
+    local patch
+    for patch in "$2"/*.patch; do
+        echo ":: ${patch##*/}"
+        git -C "$1" apply -- "$patch" || die "${patch##*/} does not fit DLSSNR-AMD at the pinned commit"
+    done
+}
+
 # Inside the container: install upstream's build packages, fetch exactly the
-# pinned commit, run upstream's release build with the pinned hosts, and leave
-# the packages, the commit and its time in /work/result for the host to copy
-# out.
+# pinned commit, patch it, run upstream's release build with the pinned hosts,
+# and leave the packages, the commit and its time in /work/result for the host
+# to copy out.
 inside() {
-    local src=/work/src result=/work/result arch
+    local src=/work/src result=/work/result arch patches
+    patches=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/dlssnr-patches
     # Set only by main's container command; the engine's own marker file
     # (Docker's /.dockerenv, Podman's /run/.containerenv) on top.
     [[ ${FERESTRE_DLSSNR_INSIDE:-} == 1 && ( -e /.dockerenv || -e /run/.containerenv ) ]] ||
@@ -158,6 +171,7 @@ inside() {
     git -C "$src" checkout --quiet --detach FETCH_HEAD
     [[ $(git -C "$src" rev-parse HEAD) == "$DLSSNR_COMMIT" ]] ||
         die "fetched $(git -C "$src" rev-parse HEAD), not the pinned $DLSSNR_COMMIT"
+    apply_patches "$src" "$patches"
     cd -- "$src"
     bash fetch_deps.sh
     use_pinned_hosts /work/hosts
@@ -193,7 +207,7 @@ main() {
     [[ $# -eq 1 && -n $1 && $1 != -* ]] || die "usage: scripts/build-dlssnr.sh <output dir>"
 
     local root pins repository commit version package host field name value
-    local out work engine container arch built mtime
+    local out work engine container arch built mtime patches
     local -a host_env=()
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
     pins=$root/scripts/source-pins.py
@@ -229,12 +243,13 @@ main() {
     CLEANUP_CONTAINER=$container
     echo ":: package $package: DLSSNR-AMD $version ($commit) with OptiScaler $OPTISCALER_VERSION" \
         "and ReShade $RESHADE_VERSION, in $IMAGE"
-    "$engine" run -i --name "$container" \
-        -e FERESTRE_DLSSNR_INSIDE=1 \
-        -e DLSSNR_REPOSITORY="$repository" -e DLSSNR_COMMIT="$commit" -e DLSSNR_VERSION="$version" \
-        "${host_env[@]}" \
-        "$IMAGE" bash -c 'cat >/build-dlssnr.sh && bash /build-dlssnr.sh --inside' \
-        <"$root/scripts/build-dlssnr.sh"
+    patches=$(cd -- "$root/scripts" && echo dlssnr-patches/*.patch)
+    tar --owner=0 --group=0 -C "$root/scripts" -cf - build-dlssnr.sh dlssnr-patches |
+        "$engine" run -i --name "$container" \
+            -e FERESTRE_DLSSNR_INSIDE=1 \
+            -e DLSSNR_REPOSITORY="$repository" -e DLSSNR_COMMIT="$commit" -e DLSSNR_VERSION="$version" \
+            "${host_env[@]}" \
+            "$IMAGE" bash -c 'mkdir /build && tar -xf - -C /build && bash /build/build-dlssnr.sh --inside'
     "$engine" cp "$container:/work/result" "$work/result"
 
     [[ $(cat -- "$work/result/commit") == "$commit" ]] || die "the build did not use the pinned commit"
@@ -256,6 +271,7 @@ main() {
     {
         echo "DLSSNR-AMD package $package for Ferestre"
         echo "DLSSNR-AMD $version (MIT), built from $repository at $commit in $IMAGE"
+        echo "Ferestre's patches to DLSSNR-AMD, from scripts/ in https://github.com/icex/ferestre: ${patches// /, }"
         echo "OptiScaler $OPTISCALER_VERSION (GPL-3.0), unmodified, from $OPTISCALER_URL; source: $OPTISCALER_REPOSITORY at $OPTISCALER_COMMIT"
         echo "ReShade $RESHADE_VERSION (BSD-3-Clause), unmodified, from $RESHADE_URL; source: $RESHADE_REPOSITORY at $RESHADE_COMMIT"
         echo "The build adds its own signature to every Windows file that has none."

@@ -176,7 +176,8 @@ jobs:
 
           Built from the upstream commit
           \`$COMMIT\` of https://github.com/TheAutomatic/DLSSNR-AMD, pinned in
-          \`sources.lock.json\` at this tag, by \`scripts/build-dlssnr.sh\`.
+          \`sources.lock.json\` at this tag, with the patches in
+          \`scripts/dlssnr-patches\`, by \`scripts/build-dlssnr.sh\`.
           What is inside, and where its source is (also in \`SOURCES.txt\`):
 
           $(sed -n '/https:/s/^/- /p' out/SOURCES.txt)

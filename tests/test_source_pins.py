@@ -85,6 +85,7 @@ class SourcePinsTests(unittest.TestCase):
                 self.assertLessEqual(set(re.findall(r'dlssnr-(\d+(?:\.\d+)+)',text)),{pin['package_version']})
         for said in (optiscaler['version'],optiscaler['commit'],reshade['version'],reshade['commit']):
             self.assertIn(said,texts['NOTICE'])
+        for patch in (ROOT/'scripts/dlssnr-patches').iterdir():self.assertIn(patch.name,texts['NOTICE'])
         self.assertIn('Package '+pin['package_version']+' holds DLSSNR-AMD '+pin['version']+' ',neural)
         for said in ('OptiScaler '+optiscaler['version'],'ReShade '+reshade['version']):self.assertIn(said,neural)
         # The release a Ferestre built from this tree downloads, which can be an older one.

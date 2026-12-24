@@ -207,6 +207,10 @@ alone:
      number. Raise it for every release, also when only a host changed: a
      game's copy is installed again only when this number differs.
 
+   The patches in `scripts/dlssnr-patches` make DLSSNR-AMD fit the pinned
+   hosts. The build stops when one no longer applies; drop it when upstream
+   has the change, and name every patch in `NOTICE`.
+
    `python3 tests/test_source_pins.py` checks the shape and lists the texts
    (`NOTICE`, the docs, the workflow) that still name the old versions.
    Optionally build it locally first with

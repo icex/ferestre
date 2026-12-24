@@ -79,9 +79,13 @@ DLSSNR-AMD package (released as dlssnr-<version>, not in this tree)
   https://github.com/TheAutomatic/DLSSNR-AMD         MIT
 
   scripts/build-dlssnr.sh builds DLSSNR-AMD's Linux package from the upstream
-  commit pinned in sources.lock.json (`packages`), unmodified, with the
-  OptiScaler and ReShade pinned there, and the dlssnr-* releases host it. The
-  package bundles, each with its licence text beside it:
+  commit pinned in sources.lock.json (`packages`), with the OptiScaler and
+  ReShade pinned there, and the dlssnr-* releases host it. Two small changes of
+  Ferestre's own, under DLSSNR-AMD's licence, make it fit them; they are the
+  patches in scripts/dlssnr-patches:
+    0001-follow-the-vkDestroyDevice-OptiScaler-gives-out.patch
+    0002-leave-8-bit-vulkan-back-buffers-alone.patch
+  The package bundles, each with its licence text beside it:
     OptiScaler      GPL-3.0, shipped unmodified from its nightly-20261224
                     release; source:
                     https://github.com/optiscaler/OptiScaler
