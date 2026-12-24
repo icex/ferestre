@@ -452,6 +452,8 @@ def check_switching(f):
     window.click("Open")
     window.wait(lambda r: any(BEN in line for line in f.opened()), "Ben's page")
     s.check(not any(ANNA in line for line in f.opened()), "it is not Anna's")
+    # Once that browser has stayed, its buttons ask no more: they are drawn anew.
+    time.sleep(2)
     # A question that is open says a name: it goes too.
     window.click("View profile")
     window.shows("gamerscore")
