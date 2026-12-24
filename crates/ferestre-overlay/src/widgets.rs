@@ -177,6 +177,7 @@ pub struct Session {
     time: gtk::Label,
     player: gtk::Label,
     buttons: gtk::Box,
+    resume: gtk::Button,
     stop: gtk::Button,
     confirm: gtk::Box,
     keep: gtk::Button,
@@ -202,7 +203,8 @@ impl Session {
         let note = wrapped("", "quiet");
         let buttons = row(8);
         buttons.set_homogeneous(true);
-        buttons.append(&action("Resume", acts, Act::Close("resume")));
+        let resume = action("Resume", acts, Act::Close("resume"));
+        buttons.append(&resume);
         let stop = gtk::Button::builder()
             .label("Stop game")
             .css_classes(["action"])
@@ -244,6 +246,7 @@ impl Session {
             time,
             player,
             buttons,
+            resume,
             stop,
             confirm,
             keep,
@@ -267,11 +270,19 @@ impl Session {
                 session.stop_asking();
                 session.note.set_label("Asking the game to close…");
                 session.note.set_visible(true);
-                session.stop.set_sensitive(false);
+                session.set_can_stop(false);
                 acts(Act::Request(Request::Stop));
             }
         });
         session
+    }
+
+    /// A button that can't be used loses the focus, and then nothing has it.
+    fn set_can_stop(&self, on: bool) {
+        if !on && self.stop.is_focus() {
+            self.resume.grab_focus();
+        }
+        self.stop.set_sensitive(on);
     }
 
     pub fn ask(&self) {
@@ -331,7 +342,7 @@ impl Session {
         self.note.set_label(text);
         self.note
             .set_visible(!text.is_empty() && !self.confirm.is_visible());
-        self.stop.set_sensitive(can);
+        self.set_can_stop(can);
     }
 
     pub fn show_time(&self, played: Option<Duration>) {
@@ -1233,6 +1244,8 @@ pub enum ChatPhase {
     Ready,
     /// It is on a call for another Player than this game's.
     OtherPlayer,
+    /// Its window can't be over this game, and why. A call in it goes on.
+    KeptOut(&'static str),
     /// It said why, or did not start.
     Unavailable(String),
     Crashed,
@@ -1295,6 +1308,17 @@ pub fn call_buttons(call: &Call, acts: &Acts, class: &str) -> [gtk::Button; 2] {
     [mute, end]
 }
 
+/// Over the game while somebody can hear the player and the bar is closed.
+pub fn microphone_sign() -> gtk::Box {
+    let sign = row(0);
+    sign.set_css_classes(&["panel", "microphone"]);
+    name(&sign, "The microphone is on");
+    let picture = icon("mic", 18).area;
+    picture.set_hexpand(true);
+    sign.append(&picture);
+    sign
+}
+
 impl ChatRoom {
     pub fn new() -> Self {
         let root = column(0);
@@ -1324,6 +1348,16 @@ impl ChatRoom {
                 "You are on a call as another Player",
                 "This game has a Player of its own. Their chat can open once you hang up.",
                 Some(action("Hang up and open the chat", acts, Act::SwitchChat)),
+            )),
+            ChatPhase::KeptOut(why) => self.hole.append(&message(
+                "chat",
+                "The chat can't open over this game",
+                &if call.state == CallState::None {
+                    why.to_string()
+                } else {
+                    format!("{why} The call goes on, and you can mute it or hang up here.")
+                },
+                None,
             )),
             ChatPhase::Unavailable(why) => self.hole.append(&message(
                 "chat",

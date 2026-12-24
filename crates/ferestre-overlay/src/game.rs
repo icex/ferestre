@@ -309,13 +309,28 @@ impl Lookup {
     /// Whether a screen locker is over the game: another program's unmanaged
     /// window hides all of it, and the keyboard is taken.
     pub fn is_locked_over(&self, game: &GameWindow) -> bool {
-        self.is_covered(game).unwrap_or(false) && self.keyboard_is_taken().unwrap_or(false)
+        let covered = self
+            .frame_of(game.id)
+            .and_then(|top| self.is_covered(Some(top), &[game.visible]));
+        covered.unwrap_or(false) && self.keyboard_is_taken().unwrap_or(false)
     }
 
-    fn is_covered(&self, game: &GameWindow) -> Result<bool> {
-        let top = self.frame_of(game.id)?;
+    /// The same where the game is gone: the window then hides a whole output.
+    pub fn is_locked_without(&self) -> bool {
+        let outputs = self.outputs().unwrap_or_default();
+        let outputs: Vec<_> = outputs.iter().map(|output| output.rect).collect();
+        self.is_covered(None, &outputs).unwrap_or(false)
+            && self.keyboard_is_taken().unwrap_or(false)
+    }
+
+    /// Whether another program's unmanaged window hides all of one of these
+    /// places. Only those over `top` count, if there is one.
+    fn is_covered(&self, top: Option<Window>, places: &[Rect]) -> Result<bool> {
         let order = self.conn.query_tree(self.root)?.reply()?.children;
-        let over = order.iter().rev().take_while(|window| **window != top);
+        let over = order
+            .iter()
+            .rev()
+            .take_while(|window| Some(**window) != top);
         for window in over.copied() {
             // It can close at any time.
             let Ok(about) = self.conn.get_window_attributes(window)?.reply() else {
@@ -324,7 +339,10 @@ impl Lookup {
             let solid = about.override_redirect
                 && about.map_state == MapState::VIEWABLE
                 && about.class == WindowClass::INPUT_OUTPUT;
-            let hides = |rect: Rect| rect.intersect(game.visible) == Some(game.visible);
+            let hides = |rect: Rect| {
+                let hides = |place: &Rect| rect.intersect(*place) == Some(*place);
+                places.iter().any(hides)
+            };
             if !solid || !self.rect(window).is_ok_and(hides) {
                 continue;
             }

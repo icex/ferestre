@@ -396,6 +396,7 @@ def stop(rig):
     rig.state(stop='no-answer')
     rest(.2)
     rig.check('the answer is shown', any('answer' in (name or '') for name in tree.names()), tree.names())
+    rig.check('and the focus is where the question was asked', tree.where() == ('Session', 'Resume'), tree.where())
     rig.close()
     rig.launch(can_stop=False)
     rig.open()
@@ -729,6 +730,15 @@ def chat(rig):
     until('the chat again', lambda: heard('hello'), 4)
     rig.check('it can be started again', True)
     rest(.3)
+    rig.check('and the player is in it', heard('focus') == [{'cmd': 'focus', 'on': True}] and tree.focus() is None,
+              (heard('focus'), tree.where()))
+    # Its own keys: Esc leaves it, as B does.
+    rig.say(event='close-request')
+    rest(.3)
+    rig.check('Esc in the chat only leaves it', heard('focus')[-1] == {'cmd': 'focus', 'on': False}
+              and 'Chat' in rig.now_open() and not heard('hide'), (heard('focus', 'hide'), rig.now_open()))
+    rig.close()
+    rig.open()
     clear()
     rig.overlay.child.send_signal(signal.SIGTERM)
     rig.overlay.child.wait(5)
@@ -770,6 +780,26 @@ def paused(folder):
     return struct.unpack_from('<I', (folder / 'input').read_bytes(), 8)[0]
 
 
+def other_program(rig):
+    """One that waits behind the game, what brings it to the front, and whether
+    it is there."""
+    if rig.args.session == 'x11':
+        other = rig.scene('other', None)
+        rig.to_front('game')
+        return other, lambda: rig.to_front('other'), lambda: True
+    state = rig.runtime / 'wayland-window'
+    state.write_text('')
+    if rig.args.session == 'sway':
+        rig.session.workspace(2)
+    other = rig.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
+                              GDK_BACKEND='wayland')
+    # It can take the focus when it comes, and that can be late.
+    until('the other window', state.read_text, 20)
+    rest(1)
+    rig.to_front('game')
+    return other, rig.session.switch_native, lambda: state.read_text().split()[-1:] == ['True']
+
+
 def leaving(rig):
     """The player goes from the chat to another program."""
     if rig.args.session == 'kwin':
@@ -787,22 +817,7 @@ def leaving(rig):
     layout(rig)
     (rig.chat / 'heard').write_text('')
     rig.start()
-    if rig.args.session == 'x11':
-        other = rig.scene('other', None)
-        rig.to_front('game')
-        go, active = lambda: rig.to_front('other'), lambda: True
-    else:
-        state = rig.runtime / 'wayland-window'
-        state.touch()
-        if rig.args.session == 'sway':
-            rig.session.workspace(2)
-        other = rig.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
-                                  GDK_BACKEND='wayland')
-        # It can take the focus when it comes, and that can be late.
-        until('the other window', state.read_text, 20)
-        rest(1)
-        rig.to_front('game')
-        go, active = rig.session.switch_native, lambda: state.read_text().split()[-1:] == ['True']
+    other, go, active = other_program(rig)
     to_chat(rig)
     rig.check('the chat has the keyboard', any(line == {'cmd': 'focus', 'on': True} for line in told(rig)), told(rig))
     go()
@@ -835,6 +850,138 @@ def leaving(rig):
     rig.pad.stick(0, 0)
     sent = [line for line in told(rig) if line['cmd'] in ('click', 'nav', 'pointer', 'text')]
     rig.check('a chat without the keyboard is not steered', not sent, sent)
+
+
+CALL = dict(event='call', site='discord', state='active', muted=False)
+NO_CALL = dict(event='call', site=None, state='none', muted=False)
+
+
+def microphone(rig):
+    """With the bar closed a small sign says that somebody can hear the player.
+    Desktops keep notifications from fullscreen games."""
+    layout(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.start()
+    rig.open()
+    rig.tab('Chat')
+    until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
+    rig.close()
+    rest(.5)
+    middle, scale = rig.session.size[0] // 2, rig.opened['scale']
+    place = middle - 60 * scale, 0, middle + 60 * scale, 90 * scale
+    look = lambda name: rig.shot(name).crop(place)
+    differ = lambda a, b: sum(not same(p, q) for p, q in zip(a.getdata(), b.getdata())) > 200
+    plain = look('sign-none')
+    there = lambda: differ(look('sign'), plain)
+    rig.check('without a call there is no sign', not there())
+    rig.say(**CALL)
+    rig.check('a call with the bar closed has one', soon(there))
+    rig.say(**dict(CALL, muted=True))
+    rig.check('and a muted one has none', soon(lambda: not there()))
+    rig.say(**CALL)
+    rig.check('it is back when the microphone is', soon(there))
+    rig.open()
+    rest(.3)
+    rig.close()
+    rig.check('also after the bar was open', soon(there))
+    # The microphone is on wherever the player is.
+    other, go, active = other_program(rig)
+    go()
+    until('the other program', active)
+    rest(1.5)
+    during = look('sign-elsewhere')
+    rig.say(**dict(CALL, muted=True))
+    rest(1.5)
+    rig.check('it stays over what the player goes to', differ(during, look('sign-elsewhere-muted')))
+    rig.say(**CALL)
+    os.killpg(other.pid, signal.SIGTERM)
+    rest(.5)
+    rig.to_front('game')
+    rig.check('and is over the game again', soon(there))
+    start = len(log(rig))
+    rig.session.move(middle, 30 * scale)
+    rig.press_button()
+    rest(.3)
+    rig.check('a click on it is the game\'s', any(line.startswith('button') for line in log(rig)[start:]),
+              log(rig)[start:])
+    rig.say(**NO_CALL)
+    rig.check('it goes with the call', soon(lambda: not there()))
+    rig.stop()
+
+
+def kept_out(rig):
+    """A game that has to keep the focus: the chat would take it."""
+    if rig.args.session not in ('x11', 'gnome'):
+        return
+    tree = Tree()
+    layout(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.start()
+    rig.open()
+    rig.tab('Chat')
+    until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
+    rig.say(**CALL)
+    rig.close()
+    (rig.chat / 'heard').write_text('')
+    rig.launch(capabilities=[PADS, 'bar.keep-focus'])
+    rig.open()
+    rest(.3)
+    found = tree.names()
+    rig.check('the widget says that the chat cannot open there', 'The chat can\'t open over this game' in found, found)
+    rig.check('and that the call goes on', {'Mute the microphone', 'Hang up'} <= found
+              and any('The call goes on' in (name or '') for name in found), found)
+    rig.shot('chat-kept-out')
+    rig.pad.press(*['rb'] * 7)
+    rig.click(rig.opened['widgets']['Chat'])
+    rest(.3)
+    rig.say(event='focused')
+    rest(.5)
+    said = [line['cmd'] for line in told(rig)]
+    rig.check('nothing leads into it', not {'show', 'focus'} & set(said) and not rig.overlay.is_closed(), said)
+    rig.close()
+    rig.launch(capabilities=[PADS])
+    rig.open()
+    rig.check('in another game it is there again', soon(lambda: told(rig)[-1]['cmd'] == 'show'), told(rig))
+    rig.say(**NO_CALL)
+    rig.close()
+
+
+def locked_calls(rig):
+    """An X11 locker that a key or a timer starts tells nobody, and a call may
+    not go on unmuted behind it."""
+    if rig.args.session != 'x11':
+        return
+    # Whatever in the bar notices a lock says so, and the chat counts it once.
+    heard = lambda: [line for line, _ in itertools.groupby(line for line in told(rig) if line['cmd'] == 'lock')]
+    for name in 'with the bar closed', 'with something pinned', 'from the chat':
+        layout(rig, pinned=['performance'] if 'pinned' in name else [])
+        (rig.chat / 'heard').write_text('')
+        rig.start()
+        to_chat(rig)
+        rig.say(**CALL)
+        rest(.3)
+        if name != 'from the chat':
+            rig.pad.press('b')
+            rig.close()
+        rest(1)
+        child = locker(rig, 'i3lock')
+        rig.check(f'the chat hears of a locker {name}', soon(lambda: heard() == [LOCK], 3) and child.poll() is None, heard())
+        rig.check(f'and the bar is closed {name}', soon(rig.overlay.is_closed, 3), rig.overlay.seen[-2:])
+        child.kill()
+        child.wait()
+        rig.check(f'and that it is gone {name}', soon(lambda: heard() == [LOCK, FREE], 3), heard())
+        rig.to_front('game')
+    # The game is gone, and the call goes on.
+    os.killpg(rig.game.pid, signal.SIGTERM)
+    rest(1)
+    (rig.chat / 'heard').write_text('')
+    child = locker(rig, 'i3lock')
+    rig.check('without a game too', soon(lambda: heard() == [LOCK], 3) and child.poll() is None, heard())
+    child.kill()
+    child.wait()
+    rig.stop()
+    rig.game = rig.scene('game', rig.bar_dir)
+    rest(1)
 
 
 def players(rig):
@@ -1847,6 +1994,79 @@ def minimizing(rig):
     rig.stop()
 
 
+def minimizing_call(rig):
+    """The same during a call. The bar starts again for such a game, and the
+    call has to outlast that."""
+    if rig.args.session == 'sway':
+        return
+    tree = Tree()
+    rig.stop()
+    end_game(rig)
+    (rig.chat / 'heard').write_text('')
+    env = dict(rig.session.env, FERESTRE_TEST_PAD=str(rig.runtime / 'pad'), LD_LIBRARY_PATH=str(rig.args.sdl),
+               XDG_STATE_HOME=str(rig.runtime / 'state-minimizing-call'), FERESTRE_CHAT=str(HERE / 'fake_chat.py'),
+               FERESTRE_TEST_CHAT=str(rig.chat), FERESTRE_TEST_CHAT_WINDOW=rig.args.session)
+    bar = rig.overlay = Bar([str(rig.args.overlay)], env, rig.session)
+    one = FakeLaunch(rig, 71)
+    until('the launch', lambda: one.said, 5)
+    rig.game = rig.scene('before', one.dir)
+    rig.open()
+    rig.tab('Chat')
+    until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
+    rig.say(**CALL)
+    rig.close()
+    one.end()
+    end_game(rig)
+    two = FakeLaunch(rig, 72)
+    until('the next launch', lambda: two.said, 5)
+    rig.game = rig.scene('minimizing', two.dir, FERESTRE_TEST_MINIMIZES='1')
+    first = bar.ready['backend']
+    bar.send('open')
+    closed = bar.wait('closed')
+    rig.check('during a call it closes too when the game minimizes itself', closed['reason'] == 'minimized', closed)
+    if first == 'layer-shell':
+        again_ = bar.wait('ready', 15)
+        rig.check('and starts again for it', again_['backend'] == 'x11', again_)
+        until('the launch again', lambda: len(two.said) > 1, 5)
+        rig.check('the call goes on', soon(lambda: told(rig)[-1]['cmd'] == 'repeat')
+                  and not any(line['cmd'] in ('quit', 'hangup') for line in told(rig)), told(rig)[-4:])
+    rest(1.5)
+    rig.to_front('minimizing')
+    minimized = lambda: rig.game.log.read_text().count('minimized')
+    before = minimized()
+    bar.said()
+    bar.seen.clear()
+    bar.send('open')
+    rig.opened = bar.wait('opened')
+    rest(1)
+    found = tree.names()
+    rig.check('the bar opens over the game', minimized() == before and not bar.is_closed(), bar.seen[-2:])
+    rig.check('and has the call', {'Mute the microphone', 'Hang up'} <= found, found)
+    rig.shot('minimizing-call')
+    (rig.chat / 'heard').write_text('')
+    for _ in range(12):
+        if tree.focus() == 'Mute the microphone':
+            break
+        rig.pad.press('right')
+    rig.pad.press('a')
+    rig.check('Mute reaches the chat', soon(lambda: {'cmd': 'mute', 'on': True} in told(rig), 3), told(rig))
+    rig.say(**NO_CALL)
+    rest(.5)
+    bar.send('close')
+    bar.wait('closed')
+    if first == 'layer-shell':
+        rig.check('the old chat ends with the call', soon(lambda: any(line['cmd'] == 'quit' for line in told(rig)), 5),
+                  told(rig))
+    two.end()
+    end_game(rig)
+    if first == 'layer-shell':
+        back = bar.wait('ready', 15)
+        rig.check('and the bar goes back to the first method', back['backend'] == first, back)
+    rig.stop()
+    left = lambda: subprocess.run(['pgrep', '-f', 'fake_chat.py'], capture_output=True, text=True).stdout.split()
+    rig.check('and no chat is left', soon(lambda: not left(), 5), left())
+
+
 def desktops(rig):
     """The player goes to another desktop, or minimizes the game. That is not
     the game minimizing itself."""
@@ -2045,8 +2265,8 @@ def signed_out(rig):
 
 # The last ones end the picture that stands for the game.
 CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, lists,
-          chat, again, leaving, players, in_use, locking, unlocking, lockers, service, workers, sound, launched,
-          minimizing, desktops, two_players, signed_out)
+          chat, again, leaving, microphone, kept_out, players, in_use, locking, unlocking, lockers, locked_calls,
+          service, workers, sound, launched, minimizing, minimizing_call, desktops, two_players, signed_out)
 
 
 def run(rig):

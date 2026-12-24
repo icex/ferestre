@@ -197,6 +197,9 @@ fn run() -> Result<()> {
     } else {
         pick_backend(options.forced)?
     };
+    // Not before the start with the layer-shell library, which hands it on.
+    let ready = restarted || backend == Backend::X11;
+    let handed = if ready { chat::Handed::take() } else { None };
     let shell = match backend {
         Backend::Layer if !restarted => {
             return Err(layer::restart_with_library()).context("restarting with layer-shell");
@@ -247,6 +250,9 @@ fn run() -> Result<()> {
         }
     };
     let bar = bar::Bar::new(&options, shell, links)?;
+    if let Some(handed) = handed {
+        bar.take_over_chat(handed);
+    }
     if let Some(workers) = &workers {
         workers.listen(&feed);
         let (weak, workers) = (Rc::downgrade(&bar), workers.clone());

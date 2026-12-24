@@ -132,6 +132,8 @@ window.passive.square { background: #1c1c1e; }
 .passive .panel { box-shadow: none; }
 .counter { padding: 6px 12px; background: rgba(28, 28, 30, 0.78); }
 .counter .value { font-weight: 700; font-size: 16px; font-feature-settings: 'tnum'; }
+.microphone { padding: 5px; border-radius: 15px; background: rgba(28, 28, 30, 0.78); color: #ff9d96; }
+.square .microphone { border-radius: 0; }
 .notice { padding: 12px 18px 12px 14px; border-radius: 34px; }
 .square .notice { border-radius: 0; }
 ";

@@ -40,7 +40,7 @@ from PIL import Image
 
 # evdev codes, and the Windows virtual keys the game logs for them.
 KEYS = {'esc': 1, 'tab': 15, 'enter': 28, 'a': 30, 'space': 57, 'b': 48, 'c': 46, 'w': 17,
-        'left': 105}
+        'left': 105, 'ctrl': 29}
 WIDTH, HEIGHT = 1280, 720
 # How much longer to wait for everything, for a busy machine.
 SLOW = float(os.environ.get('SLOW', 1))
@@ -205,7 +205,10 @@ class KWin(Session):
             until('the picture', lambda: os.fstat(file.fileno()).st_size >= size)
             file.seek(0)
             data = file.read(size)
-        image = Image.frombuffer('RGBA', (info['width'], info['height']), data, 'raw', 'BGRA',
+        # QImage's formats RGBX8888, RGBA8888 and the premultiplied one, which
+        # KWin 6.8 gives. Earlier ones have blue first.
+        order = 'RGBA' if info['format'] in (16, 17, 18) else 'BGRA'
+        image = Image.frombuffer('RGBA', (info['width'], info['height']), data, 'raw', order,
                                  info['stride'], 1).convert('RGB')
         image.save(path)
         return image
@@ -388,11 +391,12 @@ SESSIONS = {'kwin': KWin, 'sway': Sway, 'gnome': Gnome, 'x11': X11}
 
 
 class Game:
-    def __init__(self, session, args, runtime, bar_dir, name='game', options=()):
+    def __init__(self, session, args, runtime, bar_dir, name='game', options=(), wine=None, **env):
         self.path = runtime / f'{name}.log'
         self.path.touch()
-        env = {'FERESTRE_BAR_DIR': str(bar_dir)} if bar_dir else {}
-        self.child = session.spawn(['wine', str(args.game), f'Z:{self.path}', *map(str, options)], **env)
+        if bar_dir:
+            env['FERESTRE_BAR_DIR'] = str(bar_dir)
+        self.child = session.spawn([wine or args.wine, str(args.game), f'Z:{self.path}', *map(str, options)], **env)
         until('the game', lambda: any(kind == 'ready' for _, kind, _ in self.lines()), 60)
 
     def lines(self, start=0, end=None):
@@ -411,13 +415,13 @@ class Game:
 
 
 class Overlay:
-    def __init__(self, session, args, bar_dir):
+    def __init__(self, session, args, bar_dir, **more):
         command = [str(args.overlay), '--bar-dir', str(bar_dir), '--title', 'Ferestre test game']
         if args.keep_focus:
             command += ['--input', 'keep-focus']
         if args.backend != 'auto':
             command += ['--backend', args.backend]
-        env = dict(session.env, **dict(pair.split('=', 1) for pair in args.overlay_env))
+        env = dict(session.env, **more, **dict(pair.split('=', 1) for pair in args.overlay_env))
         self.child = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, text=True,
                                       stdout=subprocess.PIPE, stderr=session.log, start_new_session=True)
         session.children.append(self.child)
@@ -477,6 +481,7 @@ class Heartbeat:
 class Test:
     def __init__(self, args, session, runtime):
         self.args, self.session, self.runtime = args, session, runtime
+        self.ferestre_wine = '/' in args.wine
         self.checks = []
         self.notes = {}
 
@@ -573,10 +578,21 @@ class Test:
         start = self.game.mark()
         self.tap(key)
         self.click()
+        nudged = time.monotonic()
+
+        def reacted():
+            nonlocal nudged
+            if self.ferestre_wine and time.monotonic() - nudged > .5:
+                # That Wine now and then gives a game the end of a click only
+                # with the next event, whether there is a bar or not.
+                nudged = time.monotonic()
+                self.session.nudge(1, 0)
+                self.session.nudge(-1, 0)
+            return (self.got(start, 'key', f'{code} down') and self.got(start, 'key', f'{code} up')
+                    and self.got(start, 'button', 'left down') and self.got(start, 'button', 'left up')
+                    and self.let_go(start))
         try:
-            until(name, lambda: self.got(start, 'key', f'{code} down') and self.got(start, 'key', f'{code} up')
-                  and self.got(start, 'button', 'left down') and self.got(start, 'button', 'left up')
-                  and self.let_go(start), 2)
+            until(name, reacted, 2)
             return self.check(name, True)
         except TimeoutError:
             return self.check(name, False, [r[1:] for r in self.game.lines(start)][:12])
@@ -769,7 +785,12 @@ class Test:
         before = self.windows('_NET_CLIENT_LIST')
         if self.args.session == 'sway':
             self.session.workspace(2)
-        other = Game(self.session, self.args, self.runtime, None, 'other')
+        apart = {}
+        if self.ferestre_wine:
+            # That Wine does not switch between two programs in one prefix that
+            # both confine the pointer, whether there is a bar or not.
+            apart = {'wine': 'wine', 'WINEPREFIX': str(self.runtime / 'other-prefix'), 'WINEDLLPATH': ''}
+        other = Game(self.session, self.args, self.runtime, None, 'other', **apart)
         window = until('the other window', lambda: [
             w for w in self.windows('_NET_CLIENT_LIST') if w not in before], 5)[0]
         time.sleep(1)
@@ -913,8 +934,9 @@ class Test:
         self.session.switch(self.game_window)
         self.in_front(self.game, self.game_window)
 
-    def lock(self, name, start=None):
-        """A real screen locker, which needs the X11 grabs."""
+    def lock(self, name, start=None, sure=True):
+        """A real screen locker, which needs the X11 grabs. Only noted if it is
+        not `sure` that the game lets it have them."""
         locker = self.session.spawn(['i3lock', '--nofork', '--color', '00aa00'])
         if start:
             start()
@@ -924,8 +946,11 @@ class Test:
         image = self.session.shot(self.args.out / f'locked-{name.replace(" ", "-")}.png')
         # Its indicator is in the middle, and nowhere near these.
         spots = [image.getpixel((x, y)) for x in (100, 900, 1200) for y in (100, 600)]
-        self.check(f'the screen locks {name}', locker.poll() is None and self.game_holds_pointer()
-                   and set(spots) == {(0, 170, 0)}, f'exit {locker.poll()}, {set(spots)}')
+        locked = locker.poll() is None and self.game_holds_pointer() and set(spots) == {(0, 170, 0)}
+        if sure:
+            self.check(f'the screen locks {name}', locked, f'exit {locker.poll()}, {set(spots)}')
+        else:
+            self.notes[f'the screen locks {name}'] = locked
         return locker
 
     def locker(self):
@@ -933,8 +958,10 @@ class Test:
         # The X server's screen saver starts it, as with xss-lock.
         self.overlay.send('open')
         self.overlay.wait('opened')
+        # The game has the pointer again before the locker asks for it. With the
+        # runtime's Wine i3lock never gets it from a game, bar or no bar.
         locker = self.lock('from the screen saver', lambda: subprocess.run(
-            ['xset', 's', 'activate'], env=self.session.env, check=True))
+            ['xset', 's', 'activate'], env=self.session.env, check=True), sure=not self.ferestre_wine)
         self.check('it closed for the screen saver', self.closed(1)['reason'] == 'locked')
         locker.kill()
         subprocess.run(['xset', 's', 'reset'], env=self.session.env, check=True)
@@ -964,6 +991,71 @@ class Test:
         time.sleep(.5)
         self.back_in_game()
 
+    def with_chat(self):
+        """Another overlay, whose chat is tests/overlay/fake_chat.py."""
+        self.overlay.child.terminate()
+        self.overlay.child.wait(10)
+        self.chat = self.runtime / 'chat'
+        self.chat.mkdir()
+        (self.chat / 'heard').touch()
+        os.mkfifo(self.chat / 'say')
+        self.overlay = Overlay(self.session, self.args, self.bar_dir, FERESTRE_CHAT=str(HERE / 'fake_chat.py'),
+                               FERESTRE_TEST_CHAT=str(self.chat), FERESTRE_TEST_CHAT_WINDOW=self.args.session)
+
+    def heard(self):
+        """What the chat got from the bar."""
+        return [json.loads(line) for line in (self.chat / 'heard').read_text().splitlines()]
+
+    def try_chat(self):
+        """Opens the bar and goes from widget to widget until the chat has the
+        keyboard. Whether it got it."""
+        self.overlay.send('open')
+        opened = self.overlay.wait('opened')
+        time.sleep(.3)
+        if 'Chat' not in opened['widgets']:
+            self.pressed('Chat', lambda: self.click(*self.to_pointer(opened['buttons']['Chat'])))
+            rest(1)
+        for _ in range(8):
+            if {'cmd': 'focus', 'on': True} in self.heard():
+                rest(.5)
+                return opened, True
+            self.session.key('ctrl', True)
+            self.tap('tab')
+            self.session.key('ctrl', False)
+            rest(.3)
+        return opened, False
+
+    def longest_pause(self, seconds):
+        """How long the game drew nothing at most, for this long from now on."""
+        start, frames, pause = self.game.mark(), None, 0
+        last = began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            now = sum(kind == 'drawn' for _, kind, _ in self.game.lines(start))
+            if now != frames:
+                frames, last = now, time.monotonic()
+            pause = max(pause, time.monotonic() - last)
+            time.sleep(.02)
+        return pause
+
+    def chat_ends(self):
+        """The chat's program ends while the player is in it. The desktop then
+        offers the focus to the game, which must not wait for the pointer: the
+        bar has that until it closes."""
+        self.with_chat()
+        opened, there = self.try_chat()
+        self.check('the chat has the keyboard', there, self.heard()[-3:])
+        subprocess.run(['pkill', '-KILL', '-f', 'fake_chat.py'], check=False)
+        pause = self.longest_pause(4)
+        self.check('the game goes on when the chat ends under the player', pause < 1, f'{pause:.1f} s without a frame')
+        self.check('the bar has the mouse again', self.pressed(
+            'Audio', lambda: self.click(*self.to_pointer(opened['buttons']['Audio']))))
+        self.tap('tab')
+        self.check('and the keyboard', self.pressed('Performance', lambda: self.tap('space')))
+        self.overlay.send('close')
+        self.closed()
+        self.overlay.wait('focus')
+        self.game_reacts('and then the game has both', 'a', '41')
+
     def game_exit(self):
         self.click()
         time.sleep(.5)
@@ -976,14 +1068,24 @@ class Test:
         except TimeoutError as error:
             self.check('it closes when the game ends', False, error)
 
-    def run(self):
+    def prepare(self):
+        """The desktop, the bar's folder and the game's Wine."""
         self.bar_dir = self.runtime / 'ferestre' / 'bar' / 'test-launch'
         self.bar_dir.mkdir(parents=True, mode=0o700)
         (self.bar_dir / 'input').write_bytes(b'FBIN' + struct.pack('<I', 1) + bytes(56))
         self.session.start()
         self.x_outputs = self.read_x_outputs()
-        subprocess.run(['wine', 'wineboot', '-i'], env=self.session.env, stdout=self.session.log,
-                       stderr=self.session.log, check=True, timeout=180)
+        if self.ferestre_wine:
+            # As a runtime's own script does: its vkd3d is not beside its Wine.
+            libraries = Path(self.args.wine).parent.parent / 'lib'
+            self.session.env['WINEDLLPATH'] = f'{libraries}/vkd3d:{libraries}/wine'
+        # With the folder, as the game: Wine's own programs, which get the raw
+        # mouse input, may stay from here.
+        subprocess.run([self.args.wine, 'wineboot', '-i'], env=dict(self.session.env, FERESTRE_BAR_DIR=str(self.bar_dir)),
+                       stdout=self.session.log, stderr=self.session.log, check=True, timeout=180)
+
+    def run(self):
+        self.prepare()
         place = self.args.monitor
         if self.args.session == 'x11' and place:
             # Wine does not see the outputs xrandr --setmonitor makes up.
@@ -1022,7 +1124,7 @@ class Test:
             extras = [self.held_key, self.reopen, self.crash, self.hang, self.other_window]
             extras += [self.lock_signals]
             extras += [self.locker] if self.args.session == 'x11' else [self.native_window]
-            for extra in (*extras, self.game_exit):
+            for extra in (*extras, self.chat_ends, self.game_exit):
                 try:
                     extra()
                 except (TimeoutError, RuntimeError) as error:
@@ -1047,6 +1149,7 @@ def main():
     parser.add_argument('--session', choices=SESSIONS, required=True)
     parser.add_argument('--overlay', type=Path, required=True)
     parser.add_argument('--game', type=Path, required=True)
+    parser.add_argument('--wine', default='wine', help='another Wine, such as files/bin/wine of a Ferestre runtime')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--cycles', type=int, default=20)
     parser.add_argument('--scales', default='1', help='one output per scale, such as 1,2')

@@ -12,6 +12,10 @@
 # tests/overlay/known-failures.json fail.
 # JOBS runs at once (default 2, two CPUs each). SKIP_BUILD=1 keeps the last build.
 # On a busy machine SLOW=2 waits twice as long for each thing to happen.
+# RUNTIME is an unpacked Ferestre runtime (the folder with files/bin/wine). The
+# runs that end in -runtime start the game with its Wine, and are left out
+# without one. It lets go of the pointer and the focus at other times than the
+# distribution's Wine, so a change to how the bar takes them needs these runs.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -48,6 +52,10 @@ x11-d3d9-keep|--session x11 --game-options d3d9 --keep-focus --cycles 4
 x11-xfwm4|--session x11 --window-manager xfwm4 --cycles 4
 kwin-no-library|--session kwin --overlay-env FERESTRE_LAYER_SHELL_LIBRARY=/missing --expect-backend x11 --cycles 4
 sway-no-library|--session sway --overlay-env FERESTRE_LAYER_SHELL_LIBRARY=/missing --expect-unavailable library
+kwin-runtime|--session kwin --extras --wine /runtime/files/bin/wine
+sway-runtime|--session sway --extras --wine /runtime/files/bin/wine
+gnome-runtime|--session gnome --extras --wine /runtime/files/bin/wine
+x11-runtime|--session x11 --extras --wine /runtime/files/bin/wine
 "
 
 if [ "${1:-}" = --list ]; then
@@ -61,6 +69,9 @@ gpu=()
 for node in /dev/dri/renderD*; do
     [ -e "$node" ] && gpu=(--device "$node" --group-add "$(stat -c %g "$node")") && break
 done
+
+runtime=()
+[ -z "${RUNTIME:-}" ] || runtime=(-v "$RUNTIME:/runtime:ro")
 
 if [ -z "${SKIP_BUILD:-}" ]; then
     nice -n 19 docker build -t "$IMAGE" "$REPO/tests/overlay"
@@ -78,7 +89,7 @@ one() {
     rm -rf "$out"
     mkdir -p "$out"
     # shellcheck disable=SC2086 # the arguments are words
-    if docker run --rm --init --name "ferestre-bar-overlay-$name-$$" "${limits[@]}" "${gpu[@]}" --cpus 2 \
+    if docker run --rm --init --name "ferestre-bar-overlay-$name-$$" "${limits[@]}" "${gpu[@]}" "${runtime[@]}" --cpus 2 \
         --shm-size 1g --tmpfs /tmp/.X11-unix:mode=1777 -e SLOW="${SLOW:-1}" -v "$REPO:/src:ro" -v "$WORK:/work" "$IMAGE" \
         timeout 900 python3 /src/tests/overlay_session.py --overlay /work/target/debug/ferestre-overlay \
         --game /work/game.exe --out "/work/out/$name" $2 >"$out/output.txt" 2>&1; then
@@ -99,6 +110,10 @@ while IFS='|' read -r name arguments; do
     [ -n "$name" ] || continue
     if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
     found=$((found + 1))
+    if [[ $name = *-runtime ]] && [ -z "${RUNTIME:-}" ]; then
+        echo "left out $name: RUNTIME is not set"
+        continue
+    fi
     if [ "$running" -ge "$JOBS" ]; then
         wait -n || failed=1
         running=$((running - 1))

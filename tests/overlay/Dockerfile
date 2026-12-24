@@ -35,3 +35,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         fonts-noto-color-emoji fonts-droid-fallback \
     && rm -rf /var/lib/apt/lists/*
+# For the runs with a Ferestre runtime's Wine, which starts 32-bit programs with
+# the system's loader, and a Sway locker that tells nobody it is there.
+RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
+        libc6:i386 libgcc-s1:i386 swaylock \
+    && rm -rf /var/lib/apt/lists/*

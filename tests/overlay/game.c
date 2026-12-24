@@ -15,6 +15,7 @@
  *   cursor  what GetCursorPos says, when it changes and the game is in front
  *   async   a key or button that GetAsyncKeyState says is down or up
  *   active, foreground, clip, minimized   state, when it changes
+ *   drawn  how many frames there were, a few times a second
  */
 #define COBJMACROS
 #include <windows.h>
@@ -228,6 +229,7 @@ int main( int argc, char **argv )
         }
         poll_state();
         draw( frame++ );
+        if (!(frame % 12)) put( "drawn", "%d", frame );
         Sleep( 15 );
     }
 }

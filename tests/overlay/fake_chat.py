@@ -67,7 +67,21 @@ class X11Window:
         self.focused = on
         if on:
             self.window.set_input_focus(self.X.RevertToParent, self.X.CurrentTime)
+            if SESSION == 'gnome':
+                threading.Thread(target=self.be_noticed, daemon=True).start()
         self.d.sync()
+
+    def be_noticed(self):
+        """As the real one: GNOME counts a window that takes the focus only if
+        it knew that window before."""
+        from Xlib import display
+        time.sleep(.25)
+        d = display.Display()
+        if self.focused:
+            d.set_input_focus(self.X.PointerRoot, self.X.RevertToPointerRoot, self.X.CurrentTime)
+            d.set_input_focus(self.window.id, self.X.RevertToParent, self.X.CurrentTime)
+        d.sync()
+        d.close()
 
     def watch(self):
         from Xlib import display
@@ -162,6 +176,7 @@ def main():
         log.write(json.dumps(line) + '\n')
 
     window = kind(heard) if kind else None
+    call = ['{"event": "call", "site": null, "state": "none", "muted": false}']
 
     def from_test():
         while True:
@@ -170,6 +185,8 @@ def main():
                     note(f'is told to say {line.strip()}')
                     if line.strip() == 'die':
                         os._exit(3)
+                    if '"call"' in line:
+                        call[0] = line.strip()
                     print(line.strip(), flush=True)
 
     def from_bar(do):
@@ -181,6 +198,8 @@ def main():
                 say({'event': 'ready', 'version': 1, 'voice': True})
             elif cmd == 'quit':
                 return
+            elif cmd == 'repeat':
+                print(call[0], flush=True)
             elif cmd == 'focus':
                 if window:
                     do(window.focus, line['on'])

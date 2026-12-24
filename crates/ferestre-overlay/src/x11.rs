@@ -1,11 +1,12 @@
 //! The X11 window: outside the window manager's control, with the keyboard and
 //! pointer grabbed while it is open.
 //!
-//! The input focus is taken first. Wine then sees the game as no longer in
-//! front and lets go of a confined pointer, and only then can the pointer be
-//! grabbed. A keyboard grab alone would also free the pointer, without the game
-//! noticing, but a game that still thinks it is in front keeps reading the
-//! pointer and putting it back in the middle, under the player's hand.
+//! The order matters: the keyboard first, then the input focus, and the
+//! pointer last. Wine gives a confined pointer back when somebody grabs the
+//! keyboard. On a plain change of the focus the runtime's Wine keeps it, for as
+//! long as the bar is open, and Ubuntu's gives it back. The focus is taken as
+//! well, as a game that still has it can keep putting the pointer in the
+//! middle, under the player's hand.
 //!
 //! The pointer is put back where it was as well. Wine otherwise reports the
 //! way it travelled in the panel to the game as one large motion. XWayland
@@ -137,6 +138,16 @@ impl Grabber {
         let before = self.focus(&target);
         self.set_focus(&target, (target.window, xlib::RevertToParent));
         (self.focus(&target).0 == target.window).then_some(before)
+    }
+
+    /// Lets go of the focus and takes it again, for a desktop that did not see
+    /// it coming.
+    pub fn renew_focus(&self, window: &gtk::Window) {
+        if let Some(target) = target(window) {
+            let nowhere = xlib::PointerRoot as xlib::Window;
+            self.set_focus(&target, (nowhere, xlib::RevertToPointerRoot));
+            self.set_focus(&target, (target.window, xlib::RevertToParent));
+        }
     }
 
     pub fn return_focus(&self, window: &gtk::Window, focus: Focus) {

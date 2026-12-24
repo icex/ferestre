@@ -977,6 +977,18 @@ impl Ui {
             let all = nav::focusable(body);
             if let Some(widget) = all.get(place).or(all.last()) {
                 widget.grab_focus();
+            } else {
+                self.tabs[&kind].grab_focus();
+                if kind == Kind::Chat {
+                    // It is there now, and the player was waiting in it. Its
+                    // window first has to be told where to go.
+                    self.later(|ui| {
+                        let tab = ui.tabs[&Kind::Chat].upcast_ref::<gtk::Widget>();
+                        if ui.focus().as_ref() == Some(tab) {
+                            ui.enter(Kind::Chat);
+                        }
+                    });
+                }
             }
         }
     }
@@ -1464,6 +1476,9 @@ impl Ui {
             return;
         }
         let Some(kind) = self.current() else { return };
+        // It would stay where the widget was.
+        self.tip.set_place(None);
+        self.tell_change();
         self.moving.set(Some((kind, self.place_of(kind))));
         self.frames[&kind].root.add_css_class("moving");
         self.render_hints();

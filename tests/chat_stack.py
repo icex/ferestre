@@ -5,6 +5,7 @@ over and back.
 
     chat_stack.py --session kwin --overlay BIN --chat BIN --game game.exe
                   --certificates DIR --out DIR [--scales 1,2 --monitor 1]
+                  [--wine files/bin/wine of a Ferestre runtime]
 
 Uses the desktops, input and game of overlay_session.py and the local copy of
 the sites in tests/chat/sites.py. Meant for the containers of
@@ -79,13 +80,7 @@ class Bar(Overlay):
 
 class Stack(overlay_session.Test):
     def start(self):
-        self.bar_dir = self.runtime / 'ferestre' / 'bar' / 'test-launch'
-        self.bar_dir.mkdir(parents=True, mode=0o700)
-        (self.bar_dir / 'input').write_bytes(b'FBIN\x01\0\0\0' + bytes(56))
-        self.session.start()
-        self.x_outputs = self.read_x_outputs()
-        subprocess.run(['wine', 'wineboot', '-i'], env=self.session.env, stdout=self.session.log,
-                       stderr=self.session.log, check=True, timeout=180)
+        self.prepare()
         self.game = Game(self.session, self.args, self.runtime, self.bar_dir, options=[self.args.monitor])
         output = self.session.outputs[self.args.monitor]
         time.sleep(1)
@@ -171,12 +166,17 @@ class Stack(overlay_session.Test):
         self.check('the bar stays open meanwhile', not self.overlay.closed(), self.overlay.seen)
         self.check('and the chat on top', self.green('chat with the keyboard') == place)
         self.tap('esc')
-        self.check('Escape hides the chat', self.soon(lambda: self.green('back in the bar') is None))
-        time.sleep(.7)
-        self.check('and leaves the bar open', not self.overlay.closed(), self.overlay.seen)
+        time.sleep(1)
+        self.check('Escape in the chat leaves the bar open', not self.overlay.closed(), self.overlay.seen)
+        self.check('and the chat in it', self.green('back in the bar') == place)
         count = len(sites.heard('key'))
+        self.tap('b')
+        time.sleep(.7)
+        self.check('but gives the bar the keyboard', len(sites.heard('key')) == count, sites.heard('key'))
         self.click(*self.middle(opened['buttons']['Chat']))
-        self.check('the widget shows it again', self.soon(lambda: self.green('shown again') == place))
+        self.check('the button hides the chat', self.soon(lambda: self.green('hidden') is None))
+        self.click(*self.middle(opened['buttons']['Chat']))
+        self.check('and shows it again', self.soon(lambda: self.green('shown again') == place))
         time.sleep(1)
         leaks = [row[1:] for row in self.game.lines(mark) if row[1] in overlay_session.INPUT]
         self.check('the game got none of it', not leaks, leaks[:6])
@@ -237,6 +237,7 @@ def main():
     parser.add_argument('--scales', type=lambda text: [float(s) if '.' in s else int(s) for s in text.split(',')],
                         default=[1])
     parser.add_argument('--monitor', type=int, default=0)
+    parser.add_argument('--wine', default='wine', help='as in overlay_session.py')
     args = parser.parse_args()
     args.keep_focus, args.backend, args.overlay_env = False, 'auto', []
     args.wlr_renderer, args.window_manager = 'pixman', 'openbox'

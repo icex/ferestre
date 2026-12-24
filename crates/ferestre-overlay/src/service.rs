@@ -28,6 +28,7 @@ use futures_channel::mpsc::UnboundedSender;
 use serde_json::json;
 
 use crate::bar::Bar;
+use crate::chat::Handed;
 use crate::pads::Feed;
 use crate::state::{
     AudioState, AudioStatus, List, Listing, Picture, Request, SocialStatus, Sources, Stop, Update,
@@ -470,15 +471,17 @@ pub fn end(bar: &Rc<Bar>, workers: Option<&Rc<Workers>>) {
 }
 
 /// Starts this program again with another display method. The launches find
-/// the new one by themselves, as after a crash.
+/// the new one by themselves, as after a crash. A chat with a call goes on.
 pub fn restart(bar: &Rc<Bar>, workers: &Rc<Workers>, backend: Option<&str>) {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     emit(json!({"event": "restarting", "backend": backend.unwrap_or("auto")}));
+    let chat = bar.hand_over_chat();
     end(bar, Some(workers));
     let mut command = std::process::Command::new(exe);
+    Handed::give(chat.as_ref(), &mut command);
     match backend {
         Some(backend) => command.args(["--backend", backend]).env(FOR_FOCUS_VAR, "1"),
         None => command.env_remove(FOR_FOCUS_VAR),

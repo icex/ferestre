@@ -13,6 +13,7 @@ use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::trigger::{ChatEnd, Shortcut};
 use ferestre_core::bar::{Launch, PAD_CAPABILITY};
 use ferestre_core::frames::Reader;
+use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 use glib::translate::IntoGlib;
 use gtk::prelude::*;
@@ -20,7 +21,7 @@ use gtk::{gdk, glib, graphene};
 use serde_json::json;
 
 use crate::backend::compositor_is_kwin;
-use crate::chat::{CallState, Chat, FromChat, Output, ToChat};
+use crate::chat::{CallState, Chat, FromChat, Handed, Known, Output, ToChat};
 use crate::game::{GameWindow, Lookup, Part, Rect};
 use crate::layer::LayerShell;
 use crate::layout::{Kind, Store};
@@ -31,7 +32,7 @@ use crate::pause::PauseFile;
 use crate::state::{Achievement, Request, Sources, Update};
 use crate::sway::Sway;
 use crate::ui::{PadSupport, Ui};
-use crate::widgets::{unlock_notice, Act, Call, ChatPhase, Counted};
+use crate::widgets::{microphone_sign, unlock_notice, Act, Call, ChatPhase, Counted};
 use crate::x11::{Focus, Grabber};
 use crate::{emit, service, theme, Options};
 
@@ -77,6 +78,18 @@ const POINTER_STEP: f64 = 9.0;
 const PIN_TICK: Duration = Duration::from_millis(500);
 /// How often to look whether the player is back after a lock.
 const UNLOCK_TICK: Duration = Duration::from_secs(1);
+/// During a call, how often to look for a screen locker that says nothing.
+const LOCKER_TICK: Duration = Duration::from_millis(500);
+/// How long the game gets the pointer for once the chat's window is gone.
+const CATCH_UP: Duration = Duration::from_millis(200);
+/// How long after that the bar takes the focus back from it.
+const CATCHES_UP_WITHIN: Duration = Duration::from_secs(2);
+/// After a new start, how long the games may take to find this process.
+const GAMES_COME: Duration = Duration::from_secs(5);
+/// The sign of a microphone that is on, in GTK's pixels, and how far it is
+/// from the edge.
+const SIGN: i32 = 30;
+const SIGN_TOP: i32 = 8;
 const NOTICE: Duration = Duration::from_secs(6);
 /// A launch says with this that its game minimizes itself without the focus.
 const KEEP_FOCUS_CAPABILITY: &str = "bar.keep-focus";
@@ -138,6 +151,9 @@ struct Opened {
 #[derive(Default)]
 struct ChatSide {
     chat: Option<Chat>,
+    /// How its window gets on screen. After a new start of this program that
+    /// can be another way than the bar's.
+    display: &'static str,
     /// Whose sign-ins and messages it shows.
     player: Option<String>,
     ready: bool,
@@ -209,11 +225,25 @@ pub struct Bar {
     chat: RefCell<ChatSide>,
     /// The window's parts, where it is cut to them.
     cut: RefCell<Option<Vec<Part>>>,
+    /// When the chat's window went away with the keyboard in it: see
+    /// [`Bar::let_game_catch_up`].
+    chat_gone: Cell<Option<Instant>>,
     pins: RefCell<Vec<Passive>>,
-    /// The game they are over.
+    /// The game they are over, or that the bar was last open over.
     pin_game: RefCell<Option<GameWindow>>,
     /// Counts the times they were shown, so that an earlier time's timer ends.
     pin_round: Cell<u32>,
+    /// That timer runs, for the pins or for the sign.
+    pins_watched: Cell<bool>,
+    /// Says that a site can hear the player while the bar is closed.
+    sign: RefCell<Option<Passive>>,
+    /// Looks for a screen locker, for as long as there is a call.
+    call_watched: Cell<bool>,
+    /// There was one at the last look.
+    locker: Cell<bool>,
+    /// The chat was handed over at this time, by this program before its new
+    /// start.
+    taken_over: Cell<Option<Instant>>,
     notice: RefCell<Option<Passive>>,
     /// Counts them, so that an earlier one's time does not end a later one.
     notice_round: Cell<u32>,
@@ -289,9 +319,15 @@ impl Bar {
             pads: RefCell::new(None),
             chat: RefCell::default(),
             cut: RefCell::new(None),
+            chat_gone: Cell::new(None),
             pins: RefCell::default(),
             pin_game: RefCell::new(None),
             pin_round: Cell::new(0),
+            pins_watched: Cell::new(false),
+            sign: RefCell::new(None),
+            call_watched: Cell::new(false),
+            locker: Cell::new(false),
+            taken_over: Cell::new(None),
             notice: RefCell::new(None),
             notice_round: Cell::new(0),
             notices: RefCell::default(),
@@ -393,8 +429,7 @@ impl Bar {
     fn make_room_for_lock(self: &Rc<Self>) {
         let game = self.game.borrow().clone();
         let game = game.or_else(|| self.pin_game.borrow().clone());
-        self.chat.borrow_mut().locked = true;
-        self.tell_chat(ToChat::Lock { on: true });
+        self.tell_lock();
         self.finish_close("locked");
         // Nothing of the game over a lock screen.
         self.drop_pins();
@@ -411,6 +446,59 @@ impl Bar {
     fn is_locked(&self, game: &GameWindow) -> bool {
         let said = self.locked.borrow().is_locked(Instant::now());
         said || (!self.lookup.nested && self.lookup.is_locked_over(game))
+    }
+
+    /// Nobody may hear the player behind a lock screen, and the chat may not
+    /// know of this one. Said each time it is noticed: the chat counts it once.
+    fn tell_lock(&self) {
+        self.chat.borrow_mut().locked = true;
+        self.tell_chat(ToChat::Lock { on: true });
+    }
+
+    /// During a call on an X11 session. A locker that a key or a timer starts
+    /// tells nobody, and only its window shows that it is there. The bar may be
+    /// closed, and the game gone. On Wayland the chat looks by itself.
+    fn watch_call(self: &Rc<Self>) {
+        if self.lookup.nested || self.call_watched.replace(true) {
+            return;
+        }
+        let bar = Rc::downgrade(self);
+        glib::timeout_add_local(LOCKER_TICK, move || {
+            let Some(bar) = bar.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if bar.ui.call.borrow().state == CallState::None {
+                bar.call_watched.set(false);
+                bar.locker.set(false);
+                return glib::ControlFlow::Break;
+            }
+            bar.look_for_locker();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn look_for_locker(self: &Rc<Self>) {
+        if self.grabbed.get().keyboard {
+            // Every locker needs that.
+            return;
+        }
+        let open = self.game.borrow().clone();
+        let game = open.or_else(|| self.pin_game.borrow().clone());
+        let there = match game.filter(|game| self.lookup.exists(game.id)) {
+            Some(game) => self.lookup.is_locked_over(&game),
+            None => self.lookup.is_locked_without(),
+        };
+        if self.locker.replace(there) == there {
+            return;
+        }
+        emit(json!({"event": "locker", "there": there}));
+        if there {
+            self.make_room_for_lock();
+        } else {
+            // The call stays muted: only the player ends that.
+            self.chat.borrow_mut().locked = false;
+            self.tell_chat(ToChat::Lock { on: false });
+        }
     }
 
     /// What the player did in the bar.
@@ -579,6 +667,7 @@ impl Bar {
     fn try_open(self: &Rc<Self>) -> Result<()> {
         let (game, dir, launch) = self.find_game()?;
         if self.is_locked(&game) {
+            self.tell_lock();
             bail!("the screen is locked");
         }
         let keep_focus = self.always_keep_focus || self.wants_keep_focus(&launch);
@@ -727,7 +816,6 @@ impl Bar {
         };
         let launches = overlay.launches();
         self.phase.get() != Phase::Closed
-            || self.ui.call.borrow().state != CallState::None
             || launches.iter().any(|launch| self.wants_keep_focus(launch))
     }
 
@@ -747,11 +835,9 @@ impl Bar {
             && self.restart.get().is_some()
     }
 
+    /// A call goes on over this: see [`Self::hand_over_chat`].
     pub fn restart_for_focus(self: &Rc<Self>) {
-        if self.can_restart_for_focus()
-            && self.phase.get() == Phase::Closed
-            && self.ui.call.borrow().state == CallState::None
-        {
+        if self.can_restart_for_focus() && self.phase.get() == Phase::Closed {
             self.start_again(Some("x11"));
         }
     }
@@ -764,7 +850,9 @@ impl Bar {
 
     /// Back to the usual display method once no game needs the other one.
     pub fn restart_when_idle(&self) {
-        if service::is_for_focus() && self.is_without_games() {
+        let games = &self.links.games;
+        let none = matches!(games, Games::Registered(overlay) if overlay.launches().is_empty());
+        if service::is_for_focus() && none && !self.awaits_games() {
             self.start_again(None);
         }
     }
@@ -800,12 +888,7 @@ impl Bar {
                 Shell::Layer(_) => self.window.is_active(),
                 Shell::X11(grabber) => {
                     grabber.raise(&self.window);
-                    let keep_focus = self.keep_focus.get();
-                    if !keep_focus && self.focus.get().is_none() {
-                        self.focus.set(grabber.take_focus(&self.window));
-                    }
-                    let focused = keep_focus || self.focus.get().is_some();
-                    focused && self.take_grabs(grabber, true, true)
+                    self.take_input(grabber)
                 }
             }
     }
@@ -938,6 +1021,44 @@ impl Bar {
         self.ui.render_call();
     }
 
+    /// How this bar gets on screen, in the chat's words.
+    fn display(&self) -> &'static str {
+        match &self.shell {
+            Shell::Layer(_) => "layer",
+            Shell::X11(_) => "x11",
+        }
+    }
+
+    /// Why the chat's window cannot be over this game, if so.
+    fn keeps_chat_out(&self) -> Option<&'static str> {
+        let side = self.chat.borrow();
+        if self.keep_focus.get() {
+            Some("This game minimizes itself as soon as another window has the keyboard.")
+        } else if side.chat.is_some() && side.display != self.display() {
+            Some("The call started in another game. The chat can open here once it is over.")
+        } else {
+            None
+        }
+    }
+
+    /// What the widget shows of a chat that runs.
+    fn running_phase(&self) -> ChatPhase {
+        let player = {
+            let context = self.context.borrow();
+            context.as_ref().and_then(|c| c.launch.player.clone())
+        };
+        let (same, ready) = {
+            let side = self.chat.borrow();
+            (side.player == player, side.ready)
+        };
+        match self.keeps_chat_out() {
+            _ if !same => ChatPhase::OtherPlayer,
+            Some(why) => ChatPhase::KeptOut(why),
+            None if ready => ChatPhase::Ready,
+            None => ChatPhase::Starting,
+        }
+    }
+
     /// It is a browser, so it is started only when somebody wants to see it.
     fn start_chat_if_shown(self: &Rc<Self>) {
         if self.phase.get() == Phase::Closed
@@ -950,10 +1071,10 @@ impl Bar {
             let reason = "It needs Sway 1.10 or newer. This one would show it under the bar.";
             return self.chat_is_unavailable(reason.into());
         }
-        let display = match &self.shell {
-            Shell::Layer(_) => "layer",
-            Shell::X11(_) => "x11",
-        };
+        if let Some(why) = self.keeps_chat_out() {
+            return self.set_chat_phase(ChatPhase::KeptOut(why));
+        }
+        let display = self.display();
         let output = self.output();
         let player = self
             .context
@@ -961,27 +1082,9 @@ impl Bar {
             .as_ref()
             .and_then(|context| context.launch.player.clone());
         match Chat::start(player.clone(), display, output) {
-            Ok((chat, mut events)) => {
-                let mut side = self.chat.borrow_mut();
-                let number = side.number + 1;
-                *side = ChatSide {
-                    chat: Some(chat),
-                    player,
-                    number,
-                    ..ChatSide::default()
-                };
-                drop(side);
+            Ok((chat, events)) => {
+                self.listen_to_chat(events, chat, player, display);
                 self.set_chat_phase(ChatPhase::Starting);
-                let bar = Rc::downgrade(self);
-                glib::spawn_future_local(async move {
-                    while let Some(event) = events.next().await {
-                        let Some(bar) = bar.upgrade() else { return };
-                        if bar.chat.borrow().number != number {
-                            return;
-                        }
-                        bar.chat_says(event);
-                    }
-                });
             }
             Err(error) => {
                 self.chat_is_unavailable(if error.kind() == std::io::ErrorKind::NotFound {
@@ -991,6 +1094,101 @@ impl Bar {
                 });
             }
         }
+    }
+
+    fn listen_to_chat(
+        self: &Rc<Self>,
+        mut events: UnboundedReceiver<FromChat>,
+        chat: Chat,
+        player: Option<String>,
+        display: &'static str,
+    ) {
+        let mut side = self.chat.borrow_mut();
+        let number = side.number + 1;
+        *side = ChatSide {
+            chat: Some(chat),
+            display,
+            player,
+            number,
+            ..ChatSide::default()
+        };
+        drop(side);
+        let bar = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Some(event) = events.next().await {
+                let Some(bar) = bar.upgrade() else { return };
+                if bar.chat.borrow().number != number {
+                    return;
+                }
+                bar.chat_says(event);
+            }
+        });
+    }
+
+    /// Before a new start of this program with another display method: a call
+    /// must not end because of that. The program after it keeps this process's
+    /// number and files, and so can go on with the chat.
+    pub fn hand_over_chat(&self) -> Option<Handed> {
+        if self.ui.call.borrow().state == CallState::None {
+            return None;
+        }
+        let call = self.ui.call.take();
+        let side = self.chat.take();
+        side.chat?.hand_over(Known {
+            display: side.display.into(),
+            player: side.player,
+            ready: side.ready,
+            game_gone: side.game_gone,
+            locked: side.locked,
+            site: call.site,
+            muted: call.muted,
+        })
+    }
+
+    /// The other side of [`Self::hand_over_chat`].
+    pub fn take_over_chat(self: &Rc<Self>, handed: Handed) {
+        let Some((chat, events)) = Chat::take_over(&handed) else {
+            return emit(json!({"event": "chat-error", "code": "not-taken-over"}));
+        };
+        emit(json!({"event": "chat-taken-over"}));
+        let known = handed.known;
+        let display = if known.display == "layer" {
+            "layer"
+        } else {
+            "x11"
+        };
+        self.taken_over.set(Some(Instant::now()));
+        self.listen_to_chat(events, chat, known.player, display);
+        {
+            let mut side = self.chat.borrow_mut();
+            side.ready = known.ready;
+            side.game_gone = known.game_gone;
+            side.locked = known.locked;
+        }
+        self.ui.call.replace(Call {
+            state: CallState::Active,
+            site: known.site,
+            muted: known.muted,
+        });
+        self.set_chat_phase(self.running_phase());
+        self.watch_call();
+        // What it said meanwhile may be lost.
+        self.tell_chat(ToChat::Repeat);
+        // Its game may have ended meanwhile, and nothing would say so.
+        let bar = Rc::downgrade(self);
+        glib::timeout_add_local_once(GAMES_COME + TICK, move || {
+            if let Some(bar) = bar.upgrade() {
+                bar.launches_changed();
+                bar.restart_when_idle();
+            }
+        });
+    }
+
+    /// Just after a new start the games have yet to find this process.
+    fn awaits_games(&self) -> bool {
+        self.taken_over
+            .get()
+            .is_some_and(|at| at.elapsed() < GAMES_COME)
     }
 
     fn chat_is_unavailable(&self, reason: String) {
@@ -1003,9 +1201,7 @@ impl Bar {
         match event {
             FromChat::Ready => {
                 self.chat.borrow_mut().ready = true;
-                if !for_another {
-                    self.set_chat_phase(ChatPhase::Ready);
-                }
+                self.set_chat_phase(self.running_phase());
             }
             FromChat::Unavailable { .. } if for_another => self.start_chat_afresh(),
             FromChat::Unavailable { reason } => {
@@ -1015,7 +1211,7 @@ impl Bar {
             }
             // Its window is hidden.
             FromChat::Focused | FromChat::CloseRequest | FromChat::WantKeyboard { .. }
-                if for_another => {}
+                if for_another || self.keeps_chat_out().is_some() => {}
             FromChat::Focused if self.phase.get() == Phase::Open => {
                 {
                     let mut chat = self.chat.borrow_mut();
@@ -1039,12 +1235,7 @@ impl Bar {
                     chat.blurred = true;
                 }
             }
-            FromChat::CloseRequest => {
-                self.leave_chat();
-                if self.ui.visible().contains(&Kind::Chat) {
-                    self.ui.toggle(Kind::Chat);
-                }
-            }
+            FromChat::CloseRequest => self.leave_chat(),
             FromChat::Call { site, state, muted } => {
                 self.ui.call.replace(Call {
                     state,
@@ -1052,11 +1243,13 @@ impl Bar {
                     muted,
                 });
                 self.ui.render_call();
-                if for_another && state == CallState::None {
+                let of_before = self.chat.borrow().display != self.display();
+                if state == CallState::None && (for_another || of_before) {
                     self.start_chat_afresh();
                 } else {
                     self.end_chat_without_game();
                 }
+                self.follow_call();
             }
             FromChat::WantKeyboard { on } => self.ui.want_keyboard(on),
             FromChat::Error { code } => {
@@ -1065,6 +1258,7 @@ impl Bar {
             FromChat::Ended if for_another => self.start_chat_afresh(),
             FromChat::Ended => {
                 let phase = self.ui.chat_phase.borrow().clone();
+                self.let_game_catch_up();
                 self.end_chat();
                 // One that said why it cannot work has said more than this.
                 self.set_chat_phase(match phase {
@@ -1091,16 +1285,58 @@ impl Bar {
             match &self.shell {
                 Shell::Layer(layer) => layer.hold_keyboard(&self.window, true),
                 Shell::X11(grabber) => {
-                    if !self.keep_focus.get() {
-                        grabber.take_focus(&self.window);
-                    }
-                    self.take_grabs(grabber, true, true);
+                    self.take_input(grabber);
                 }
             }
             // The desktop may need a moment.
             self.unfocused.set(0);
         }
         self.ui.set_in_chat(false);
+    }
+
+    /// The chat's window went away with the keyboard in it, and the window
+    /// manager then offers that to the game. Wine first waits for the pointer,
+    /// which the bar has, and the game stands still until it gets it.
+    fn let_game_catch_up(&self) {
+        let had = {
+            let chat = self.chat.borrow();
+            chat.focused || chat.blurred
+        };
+        if let (Shell::X11(grabber), true, Phase::Open) = (&self.shell, had, self.phase.get()) {
+            self.chat_gone.set(Some(Instant::now()));
+            grabber.free_pointer(&self.window);
+            self.grabbed.set(Grabs {
+                pointer: false,
+                ..self.grabbed.get()
+            });
+        }
+    }
+
+    /// Wine takes the focus too once it had the pointer, and the desktop has
+    /// the game in front then. The player did not go there.
+    fn take_back_from_game(&self) {
+        let (Shell::X11(grabber), Some(since)) = (&self.shell, self.chat_gone.get()) else {
+            return;
+        };
+        if since.elapsed() > CATCHES_UP_WITHIN {
+            return self.chat_gone.set(None);
+        }
+        let game = self.game.borrow().as_ref().map(|game| game.id);
+        let elsewhere = self.lookup.active_client().filter(|id| Some(*id) != game);
+        if elsewhere.is_some() {
+            return;
+        }
+        if self.lost_focus() {
+            self.take_input(grabber);
+            self.unfocused.set(0);
+        } else if self.ticks.get().is_multiple_of(2) {
+            // GNOME can miss one of these changes, and then gives the keys to
+            // a window of its own.
+            let active = self.lookup.active().ok().flatten();
+            if active != game && active != grabber.id(&self.window) {
+                grabber.renew_focus(&self.window);
+            }
+        }
     }
 
     /// Ends the program. What it still says does not count any more.
@@ -1153,30 +1389,27 @@ impl Bar {
     /// The chat is for one Player. With a game of another one it starts afresh,
     /// and during a call it asks first, and is out of sight until then.
     fn follow_player(self: &Rc<Self>) {
-        let player = {
-            let context = self.context.borrow();
-            context.as_ref().and_then(|c| c.launch.player.clone())
-        };
-        let (same, ready) = {
-            let side = self.chat.borrow();
-            if side.chat.is_none() {
-                return;
+        let before = self.ui.chat_phase.borrow().clone();
+        if self.chat.borrow().chat.is_none() {
+            if matches!(before, ChatPhase::KeptOut(_)) {
+                // The game may do without the focus by now.
+                self.set_chat_phase(ChatPhase::Off);
             }
-            (side.player == player, side.ready)
-        };
-        let asking = *self.ui.chat_phase.borrow() == ChatPhase::OtherPlayer;
-        if same && asking {
-            self.set_chat_phase(if ready {
-                ChatPhase::Ready
-            } else {
-                ChatPhase::Starting
-            });
-        } else if !same && self.ui.call.borrow().state == CallState::None {
+            return;
+        }
+        if matches!(before, ChatPhase::Unavailable(_)) {
+            return;
+        }
+        let now = self.running_phase();
+        let idle = self.ui.call.borrow().state == CallState::None;
+        if now == ChatPhase::OtherPlayer && idle {
             self.start_chat_afresh();
-        } else if !same && !asking {
-            self.leave_chat();
-            self.ui.drop_keyboard();
-            self.set_chat_phase(ChatPhase::OtherPlayer);
+        } else if now != before {
+            if matches!(now, ChatPhase::OtherPlayer | ChatPhase::KeptOut(_)) {
+                self.leave_chat();
+                self.ui.drop_keyboard();
+            }
+            self.set_chat_phase(now);
         }
         self.follow_page();
     }
@@ -1192,7 +1425,7 @@ impl Bar {
                 launches.iter().any(|launch| launch.player == side.player)
             }
         };
-        if self.chat.borrow().chat.is_none() {
+        if self.chat.borrow().chat.is_none() || (!has_game && self.awaits_games()) {
             return;
         }
         if !has_game && self.ui.call.borrow().state == CallState::None {
@@ -1307,19 +1540,61 @@ impl Bar {
 
     fn drop_pins(&self) {
         self.pin_round.set(self.pin_round.get().wrapping_add(1));
+        self.pins_watched.set(false);
+        self.sign.take();
         self.pins.borrow_mut().clear();
         self.ui.give_back_pins();
     }
 
-    /// Leaves the pinned widgets on screen, and watches the game for them.
-    /// With nothing pinned nothing is left running.
+    /// A call began, ended, or was muted.
+    fn follow_call(self: &Rc<Self>) {
+        if self.ui.call.borrow().state == CallState::None {
+            return;
+        }
+        self.watch_call();
+        let game = self.pin_game.borrow().clone();
+        if self.phase.get() == Phase::Closed && !self.pins_watched.get() {
+            if let Some(game) = game.filter(|game| self.lookup.exists(game.id)) {
+                self.show_pins(game);
+            }
+        }
+    }
+
+    /// Desktops keep notifications from fullscreen games, so this is all that
+    /// shows a player with the bar closed that somebody can hear them. It stays
+    /// also over what they go to from the game.
+    fn mind_sign(&self, screen: &Screen, area: Rect, game: u32) {
+        let heard = {
+            let call = self.ui.call.borrow();
+            call.state == CallState::Active && !call.muted
+        };
+        if heard == self.sign.borrow().is_some() {
+            return;
+        }
+        emit(json!({"event": "microphone-sign", "shown": heard}));
+        self.sign.replace(heard.then(|| {
+            let at = Rect {
+                x: area.x + (area.width - SIGN) / 2,
+                y: area.y + SIGN_TOP,
+                width: SIGN,
+                height: SIGN,
+            };
+            self.put_up(screen, microphone_sign().upcast_ref(), at, game)
+        }));
+    }
+
+    /// Leaves the pinned widgets on screen, and during a call the sign of the
+    /// microphone, and watches the game for them. Without any of that nothing
+    /// is left running.
     fn show_pins(self: &Rc<Self>, game: GameWindow) {
         if self.is_locked(&game) {
+            self.tell_lock();
             return self.show_pins_after_lock(game);
         }
-        let Ok((screen, _)) = self.screen(&game) else {
+        let Ok((screen, whole)) = self.screen(&game) else {
             return;
         };
+        let area = part_of(&game, whole);
         self.drop_pins();
         let pins: Vec<_> = self
             .ui
@@ -1327,10 +1602,13 @@ impl Bar {
             .into_iter()
             .map(|(_, widget, at)| self.put_up(&screen, &widget, at, game.id))
             .collect();
-        if pins.is_empty() {
+        let calling = |bar: &Bar| bar.ui.call.borrow().state != CallState::None;
+        if pins.is_empty() && !calling(self) {
             return;
         }
         self.pins.replace(pins);
+        self.pins_watched.set(true);
+        self.mind_sign(&screen, area, game.id);
         let bar = Rc::downgrade(self);
         let (id, round) = (game.id, self.pin_round.get());
         self.pin_game.replace(Some(game.clone()));
@@ -1341,25 +1619,30 @@ impl Bar {
             else {
                 return glib::ControlFlow::Break;
             };
-            if !bar.lookup.exists(id) {
+            if !bar.lookup.exists(id) || (bar.pins.borrow().is_empty() && !calling(&bar)) {
                 bar.drop_pins();
                 return glib::ControlFlow::Break;
             }
             if bar.is_locked(&game) {
+                bar.tell_lock();
                 bar.show_pins_after_lock(game.clone());
                 return glib::ControlFlow::Break;
             }
+            bar.mind_sign(&screen, area, id);
+            let in_front = bar.lookup.active_client();
             // Only over the game, and not over what the player went to.
-            let shown = bar.lookup.active_client() == Some(id) && bar.lookup.is_shown(id);
+            let shown = in_front == Some(id) && bar.lookup.is_shown(id);
             for pin in &*bar.pins.borrow() {
                 pin.set_shown(shown);
-                if let (true, Shell::X11(grabber)) = (shown, &bar.shell) {
-                    if let Some(pin) = grabber.id(pin.window()) {
-                        let _ = bar.lookup.keep_over(pin, id);
-                    }
+                if shown {
+                    bar.keep_over(pin, id);
                 }
             }
-            if shown {
+            // But the microphone is on wherever the player is.
+            if let Some(sign) = &*bar.sign.borrow() {
+                bar.keep_over(sign, in_front.unwrap_or(id));
+            }
+            if shown && !bar.pins.borrow().is_empty() {
                 bar.count_frames();
             }
             glib::ControlFlow::Continue
@@ -1410,7 +1693,13 @@ impl Bar {
                 .ok()
                 .map(|(game, _, launch)| (game, launch.id))
         };
-        let in_front = in_front.filter(|(game, _)| open || !self.is_locked(game));
+        let in_front = in_front.filter(|(game, _)| {
+            let locked = !open && self.is_locked(game);
+            if locked {
+                self.tell_lock();
+            }
+            !locked
+        });
         let Some((game, launch)) = in_front else {
             self.notices.borrow_mut().clear();
             return;
@@ -1472,6 +1761,14 @@ impl Bar {
         }
         passive.set_shown(true);
         passive
+    }
+
+    fn keep_over(&self, passive: &Passive, client: u32) {
+        if let Shell::X11(grabber) = &self.shell {
+            if let Some(id) = grabber.id(passive.window()) {
+                let _ = self.lookup.keep_over(id, client);
+            }
+        }
     }
 
     fn pause(&self, at_most: Duration) {
@@ -1537,6 +1834,25 @@ impl Bar {
         chat.chat.is_some() && !chat.blurred
     }
 
+    /// Takes the keyboard, the focus and the pointer, in the order in which
+    /// Wine lets go of them: see [`crate::x11`]. False while something of that
+    /// is missing. The next call goes on from there.
+    fn take_input(&self, grabber: &Grabber) -> bool {
+        if !self.take_grabs(grabber, true, false) {
+            return false;
+        }
+        if !self.keep_focus.get() && !grabber.has_focus(&self.window) {
+            let Some(before) = grabber.take_focus(&self.window) else {
+                return false;
+            };
+            // Coming back from the chat, that is the chat's window.
+            if self.focus.get().is_none() {
+                self.focus.set(Some(before));
+            }
+        }
+        self.take_grabs(grabber, true, true)
+    }
+
     /// Takes the grabs that are missing. False if another program has one, such
     /// as a screen locker. The pointer comes second: Wine lets go of a confined
     /// one only then.
@@ -1544,6 +1860,8 @@ impl Bar {
         let mut held = self.grabbed.get();
         held.keyboard = held.keyboard || (keyboard && grabber.grab_keyboard(&self.window));
         let has_keyboard = held.keyboard || !keyboard;
+        let lent = self.chat_gone.get();
+        let pointer = pointer && lent.is_none_or(|since| since.elapsed() > CATCH_UP);
         held.pointer =
             held.pointer || (pointer && has_keyboard && grabber.grab_pointer(&self.window));
         self.grabbed.set(held);
@@ -1699,6 +2017,7 @@ impl Bar {
             }
             self.hidden.set(0);
         }
+        self.take_back_from_game();
         let unfocused = if self.lost_focus() {
             self.unfocused.get() + 1
         } else {
@@ -1945,6 +2264,8 @@ impl Bar {
         WidgetExt::display(&self.window).flush();
         emit(json!({"event": "closed", "reason": reason}));
         let game = self.game.take();
+        // During a call it is also where to look for a screen locker.
+        self.pin_game.replace(game.clone());
         match (reason, game.clone()) {
             ("quit" | "game-gone", _) | (_, None) => {}
             // Without the input something may be over everything, such as a
