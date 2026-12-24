@@ -1094,7 +1094,9 @@ def players(rig):
             break
         rig.pad.press('rb')
     rig.pad.press('a')
-    until('the other chat', lambda: hellos() and told(rig)[-1]['cmd'] == 'show', 5)
+    # It can get the focus at once, and is told so right after.
+    shown = lambda: [line['cmd'] for line in told(rig) if line['cmd'] in ('show', 'hide')][-1:] == ['show']
+    until('the other chat', lambda: hellos() and shown(), 5)
     said = [line['cmd'] for line in told(rig)]
     rig.check('Hang up ends the call, and the right chat opens', 'hangup' in said and 'quit' in said
               and hellos() == ['p1'] and 'Hang up' not in tree.names(), told(rig))
