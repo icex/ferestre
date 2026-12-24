@@ -227,13 +227,10 @@ not known whether `/play` offers it in WebKitGTK.
 
 ## Not done
 
-- The sandbox has not been tried in the packages, nor with a sound card: the
-  chat turns off GStreamer's direct use of ALSA, as WebKit's sandbox leaves
-  `/dev/snd` open.
+- The sandbox has not been tried with a sound card: the chat turns off
+  GStreamer's direct use of ALSA, as WebKit's sandbox leaves `/dev/snd` open.
 - A sound server that is only named in PulseAudio's configuration files or is
   on another machine is not found, and there are no calls then.
-- Changing the Player during a call: the bar has to ask, then `quit` this chat
-  and start another.
 - A desktop in "do not disturb" may hide the notification. The bar still shows
   the call.
 

@@ -1,8 +1,10 @@
 # The in-game bar
 
-A panel that opens over a running game, from the controller or the keyboard.
+A panel that opens over a running game, from the controller or the keyboard:
+the game's volume, its frame rate, your achievements and friends, and chat.
 It is off until you turn it on in **Settings, In-game bar**. The setting counts
-for games started after that.
+for games started after that. Turn it off, and a game that is running keeps the
+bar until it ends; its chat ends at once, and a call in it.
 
 ## Opening it
 
@@ -34,17 +36,43 @@ Sway's configuration, for example:
 bindsym Mod4+Shift+g exec /home/me/Ferestre.AppImage bar toggle
 ```
 
+## Using it
+
+The buttons at the top open and close the widgets, and lead to the menu and the
+bar's own settings. The line at the bottom names the keys for what you are doing.
+
+| | Controller | Keyboard | Mouse |
+|---|---|---|---|
+| Go around, choose | D-pad or left stick, A | arrows, Enter | click |
+| Next widget | LB, RB | Ctrl+Tab | |
+| Scroll a list | LT, RT | Page Up, Page Down | wheel |
+| Pin a widget | X | the pin in its title | the pin in its title |
+| Move a widget | Menu, then the D-pad, then A | Ctrl+M, then the arrows, then Enter | drag its title |
+| Close a widget | Y | the cross in its title | the cross in its title |
+| Menu | View | the button at the top | the button at the top |
+| Back, close the bar | B | Esc | click beside it |
+
+- The names are those of an Xbox controller. The bar shows those of yours.
+- **A pinned widget** stays on screen after the bar closes. Clicks go through it
+  to the game, and it hides while another window is in front. Chat cannot be
+  pinned.
+- **The bar remembers** what is pinned and, for each screen size, what is open
+  and where. **Put widgets back in place** in the menu undoes the moving. On a
+  small screen there is one widget at a time, and it does not move.
+- The game goes on while the bar is open, unless it pauses by itself when it
+  loses the keyboard.
+
 ## What is in it
 
 - **Session**: the game, the Player, the time played, and Stop, which asks the
   game to close and never ends it by force.
 - **Audio**: the volume of the game alone.
-- **Performance**: the frame rate. It can stay on screen when the bar is closed.
+- **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says
   what you just unlocked.
 - **Friends**: who is online and what they play. They are the friends of the
   Player that the game was started with.
-- **Chat**: Discord or Xbox chat, in a window of its own ([CHAT.md](CHAT.md)).
+- **Chat**: Discord or Xbox chat, see [below](#chat-and-calls).
 
 The two lists are read while you look at them. For the notices your unlocks
 are also checked from the start of an Xbox game to its end. If a list cannot
@@ -56,6 +84,41 @@ Friends' pictures and achievement icons come from Xbox's picture servers,
 without your account, and are kept in `~/.cache/ferestre/bar-pictures`.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
+
+## Chat and calls
+
+**Chat** opens the web pages of Discord and Xbox. It is new: it was tested
+against stand-ins for the two sites, and not yet with real accounts. Whether
+Xbox's page offers party chat here is not known.
+
+- **Sign in** on the page. Discord and Xbox each have a sign-in of their own
+  there, apart from your browser and from the account Ferestre plays with.
+- **Each Player has their own.** In a game of another Player the chat is that
+  Player's. Games without a Player, such as those you added yourself, share one:
+  whoever plays them sees the same signed-in chat.
+- **Signing out** of an account in Ferestre also ends its chat and deletes its
+  sign-ins here. For the one that games without a Player share, sign out on the
+  page.
+- **With a controller** the left stick moves a pointer and A clicks. Y shows a
+  keyboard on the screen, and B leaves the chat.
+- Links to other sites open in your browser. Files, camera and screen sharing do
+  not work in the chat.
+
+**Calls** need a WebKitGTK that has them. Arch's does; Ubuntu's does not, and
+there the chat has messages only and says so.
+
+- A site has to ask for the **microphone** first. Ferestre remembers a yes for
+  this Player and site.
+- During a call the bar has **Mute** and **Hang up**, and so has a notification.
+  Muted means that the site gets silence, whatever its page shows.
+- **Locking the screen** or going to sleep mutes the call. It stays muted until
+  you unmute it.
+- When the game ends, a call goes on in a small window with the same two
+  buttons. Hang up ends it, and so does signing out, turning the bar off or a
+  crash of the chat.
+- One site is heard at a time.
+
+How it works, and what each site may do, is in [CHAT.md](CHAT.md).
 
 ## Where it works
 
