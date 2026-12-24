@@ -1,11 +1,15 @@
 //! Every connected game controller, read through SDL 2.
 //!
-//! SDL is optional and loaded at run time, as it already is for Wine. Pads are
-//! only read: none is grabbed, and nothing is sent to one. The Library and the
-//! overlay both read them from here. A process should have one [`Pads`] and
-//! use it from one thread.
+//! SDL is optional and loaded at run time, as it already is for Wine. The
+//! Library and the overlay both read the pads from here. Only the overlay may
+//! keep them from a game while it does, see [`super::hold`]. A process should
+//! have one [`Pads`] and use it from one thread.
 
-use std::ffi::{c_char, c_int, c_void};
+pub use super::hold::Kept;
+use super::hold::{self, Hold};
+use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 type Handle = *mut c_void;
 type Init = unsafe extern "C" fn(u32) -> c_int;
@@ -18,6 +22,7 @@ type Update = unsafe extern "C" fn();
 type Poll = unsafe extern "C" fn(*mut c_void) -> c_int;
 type ByHandle = unsafe extern "C" fn(Handle) -> c_int;
 type Number = unsafe extern "C" fn(Handle) -> u16;
+type Text = unsafe extern "C" fn(Handle) -> *const c_char;
 type Button = unsafe extern "C" fn(Handle, c_int) -> u8;
 type Axis = unsafe extern "C" fn(Handle, c_int) -> i16;
 type Hint = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
@@ -69,6 +74,7 @@ pub struct Sample {
     /// Steam Input's pad. It repeats another one, a little later and maybe with
     /// other names for the buttons. The other one may be hidden or shown too.
     pub copy: bool,
+    pub kept: Kept,
     pub input: Input,
 }
 
@@ -76,6 +82,7 @@ struct Pad {
     id: i32,
     handle: Handle,
     copy: bool,
+    device: hold::Pad,
 }
 
 pub struct Pads {
@@ -96,6 +103,7 @@ pub struct Pads {
     kind: Option<ByHandle>,
     vendor: Option<Number>,
     product: Option<Number>,
+    path: Option<Text>,
 }
 
 impl Pads {
@@ -132,6 +140,7 @@ impl Pads {
                     kind: symbol(library, c"SDL_GameControllerGetType"),
                     vendor: symbol(library, c"SDL_GameControllerGetVendor"),
                     product: symbol(library, c"SDL_GameControllerGetProduct"),
+                    path: symbol(library, c"SDL_GameControllerPath"),
                 };
                 // SDL has no window of its own by which to tell whether this
                 // program is in front; whoever reads the pads decides that.
@@ -154,8 +163,22 @@ impl Pads {
         }
     }
 
-    /// Every pad now. Finds new ones and forgets those that have gone.
+    /// Every pad now.
     pub fn sample(&mut self) -> Vec<Sample> {
+        self.refresh();
+        self.samples()
+    }
+
+    /// The same for the in-game bar, which wants them kept from its game while
+    /// it is open.
+    pub fn sample_for_bar(&mut self, hold: &Hold) -> Vec<Sample> {
+        self.refresh();
+        hold.turn(self.open_pads.iter_mut().map(|pad| &mut pad.device));
+        self.samples()
+    }
+
+    /// Reads them, finds new ones and forgets those that have gone.
+    fn refresh(&mut self) {
         // Safety: handles are SDL's own, opened here and closed once.
         unsafe {
             // Updating the buttons alone does not find new pads: that takes
@@ -190,15 +213,31 @@ impl Pads {
                 if !handle.is_null() {
                     let made_by = self.vendor.zip(self.product);
                     let copy = made_by.is_some_and(|(v, p)| (v(handle), p(handle)) == STEAM);
-                    self.open_pads.push(Pad { id, handle, copy });
+                    let path = self.path.map(|path| path(handle));
+                    let path = path.filter(|path| !path.is_null()).map(|path| {
+                        PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()))
+                    });
+                    self.open_pads.push(Pad {
+                        id,
+                        handle,
+                        copy,
+                        device: hold::Pad::new(path),
+                    });
                 }
             }
+        }
+    }
+
+    fn samples(&self) -> Vec<Sample> {
+        // Safety: as in `refresh`.
+        unsafe {
             self.open_pads
                 .iter()
                 .map(|pad| Sample {
                     id: pad.id,
                     kind: self.kind.map_or(0, |kind| kind(pad.handle)),
                     copy: pad.copy,
+                    kept: pad.device.kept,
                     input: Input {
                         buttons: (0..15)
                             .filter(|button| (self.button)(pad.handle, *button) != 0)
@@ -219,7 +258,7 @@ impl Drop for Pads {
         if self.library.is_null() {
             return;
         }
-        // Safety: as in `sample`; nothing uses the library after this.
+        // Safety: as in `refresh`; nothing uses the library after this.
         unsafe {
             for pad in self.open_pads.drain(..) {
                 (self.close)(pad.handle);
@@ -231,7 +270,7 @@ impl Drop for Pads {
 }
 
 /// Safety: `T` must be a function pointer matching the named declaration.
-unsafe fn symbol<T: Copy>(library: Handle, name: &std::ffi::CStr) -> Option<T> {
+unsafe fn symbol<T: Copy>(library: Handle, name: &CStr) -> Option<T> {
     let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
     if pointer.is_null() || std::mem::size_of::<T>() != std::mem::size_of::<Handle>() {
         return None;

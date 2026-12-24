@@ -228,16 +228,18 @@ def controller(rig):
         e['event'] in ('closed', 'pressed') for e in rig.overlay.said()), rig.overlay.seen)
     rig.close()
 
+    # Without a runtime that keeps the pad from the game the bar has to do it,
+    # as in overlay_pads.py. It cannot here: this SDL does not name the device.
     layout(rig)
     rig.start(capabilities=())
     rig.launch(capabilities=[])
-    polls = rig.pad.polls()
     rig.open()
-    rig.pad.press('right', 'a')
+    rig.pad.press('right', 'a', 'b')
     names = tree.names()
-    rig.check('without a runtime that keeps the pad from the game it is not read',
-              rig.pad.polls() == polls and tree.focus() == 'Resume', (rig.pad.polls() - polls, tree.focus()))
-    rig.check('and the bar says why', any('newer Ferestre runtime' in name for name in names if name), names)
+    rig.check('a controller that the game gets too does nothing in the bar',
+              tree.focus() == 'Resume' and not rig.overlay.is_closed(), (tree.focus(), rig.overlay.seen))
+    rig.check('and the bar says why',
+              "This controller can't be used in the bar with this game's Proton" in names, names)
     rig.close()
 
 

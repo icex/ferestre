@@ -179,6 +179,45 @@ docker run --rm --init --network none --device /dev/uinput \
 
 CI does not run it.
 
+### The controller in the bar, and what the game gets of it
+
+**`tests/overlay_pads.py`** checks that a controller steers the bar and that the
+game gets nothing of it meanwhile, whatever Wine or Proton runs the game. It
+starts the login's real bar in a private X11 session. Virtual gamepads open it
+and go through every widget. The game is `tests/overlay/pads.c`, which shows what
+it sees through XInput, DirectInput and raw input, and a plain reader of the
+gamepads' event devices stands for every other program. The checks:
+
+- `everywhere`: a stick, triggers and buttons that are held while the bar opens,
+  each widget, and the press that closes the bar.
+- `closing`: with the button that opened it and with a stick that never rests,
+  many times in a row, and with a button that never comes up.
+- `pinned`: the game has the pad while only a pinned widget shows.
+- `lost`: a bar whose main loop hangs, one that is killed, and a locked screen.
+- `others`: a second pad that comes and goes, one that another program has for
+  itself, and Steam Input's copy of a pad.
+- `raw_hid`: a pad that the game reads through hidraw, which the bar must not use.
+
+At the end it prints how long each of these took. It needs a build of
+`ferestre-overlay` and the image of `tests/overlay/Dockerfile`, and runs only as
+root in a container. As above, other programs on the machine see the gamepads:
+
+```sh
+hidraw=$(awk '$2 == "hidraw" { print $1 }' /proc/devices)
+docker run --rm --init --network none --device /dev/uinput --device /dev/uhid \
+    --device-cgroup-rule 'c 13:* rmw' --device-cgroup-rule "c $hidraw:* rmw" \
+    --shm-size 1g -v "$PWD:/src:ro" -v PROTON/files:/wine:ro -v WORK:/work IMAGE sh -c '
+        x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/pads.exe \
+            /src/tests/overlay/pads.c -lxinput -ldinput8 -ldxguid -lgdi32
+        python3 /src/tests/overlay_pads.py --overlay /work/target/debug/ferestre-overlay \
+            --wine /wine/bin/wine64 --program /work/pads.exe --out /work/out'
+```
+
+Some Protons have only `bin/wine`. A runtime with `input.bar-suppress` keeps the
+pads from the game by itself: `--suppresses` checks that the bar then leaves them
+alone. Without `--wine` a picture stands in for the game, which takes about two
+minutes. Names of checks run only these, after `everywhere`. CI does not run it.
+
 ### The in-game bar over a fullscreen game
 
 **`tests/run-overlay-sessions.sh`** runs `ferestre-overlay` over a fullscreen

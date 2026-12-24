@@ -59,6 +59,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use backend::{Backend, Offer};
+use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::start::Idle;
 use ferestre_core::bar::trigger::{ChatEnd, Source};
 use futures_channel::mpsc::{unbounded, UnboundedSender};
@@ -224,13 +225,14 @@ fn run() -> Result<()> {
     let (send, mut controls) = unbounded();
     let one = options.bar_dir.clone();
     let quit_at_the_end = one.is_some();
-    let feed = Arc::new(pads::Feed::default());
+    let (feed, hold) = (Arc::new(pads::Feed::default()), Hold::default());
     let (links, workers) = match one {
         Some(dir) => (
             bar::Links {
                 games: bar::Games::One(dir),
                 sources: Rc::new(service::Told),
-                pads: pads::Source::Own,
+                pads: pads::Source::Own(hold.clone()),
+                hold: hold.clone(),
                 settings: None,
             },
             None,
@@ -244,6 +246,7 @@ fn run() -> Result<()> {
                 games: bar::Games::Registered(workers.overlay.clone()),
                 sources: workers.clone(),
                 pads: pads::Source::Shared(feed.clone()),
+                hold: hold.clone(),
                 settings: Some(workers.dirs.config.clone()),
             };
             (links, Some(workers))
@@ -254,7 +257,7 @@ fn run() -> Result<()> {
         bar.take_over_chat(handed);
     }
     if let Some(workers) = &workers {
-        workers.listen(&feed);
+        workers.listen(&feed, &hold);
         let (weak, workers) = (Rc::downgrade(&bar), workers.clone());
         let _ = bar.restart.set(Box::new(move |backend| {
             if let Some(bar) = weak.upgrade() {

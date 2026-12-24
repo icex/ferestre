@@ -32,6 +32,7 @@
 pub mod audio;
 pub mod chat;
 pub mod desktop;
+pub mod hold;
 pub mod launch;
 pub mod layer_shell;
 pub mod overlay;

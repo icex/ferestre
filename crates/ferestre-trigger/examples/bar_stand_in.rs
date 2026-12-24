@@ -7,6 +7,7 @@
 //! been saved, and writes what came of it. `bar_stand_in look-again` does what
 //! it does when the player comes back to it.
 
+use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::start::Idle;
 use ferestre_core::paths::Paths;
@@ -48,6 +49,7 @@ fn main() {
     let main_loop = glib::MainLoop::new(None, false);
     let triggers = ferestre_trigger::start(
         &dirs,
+        &Hold::default(),
         |toggle| say(json!({"event": "toggle", "source": toggle.source})),
         |end| say(json!({"event": "end-chat", "end": end})),
         {

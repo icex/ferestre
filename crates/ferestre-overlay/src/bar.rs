@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use ferestre_core::bar::hold::{self, Hold};
 use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::trigger::{ChatEnd, Shortcut};
 use ferestre_core::bar::{Launch, PAD_CAPABILITY};
@@ -112,6 +113,7 @@ pub struct Links {
     pub games: Games,
     pub sources: Rc<dyn Sources>,
     pub pads: pads::Source,
+    pub hold: Hold,
     /// The folder with Ferestre's settings, which say what else closes the bar.
     /// Not in a test.
     pub settings: Option<PathBuf>,
@@ -145,6 +147,13 @@ struct Opened {
     dir: PathBuf,
     pause: Option<PauseFile>,
     frames: Option<Reader>,
+}
+
+impl Opened {
+    /// Whether the game's Wine keeps the controllers from it while it is paused.
+    fn holds_pads(&self) -> bool {
+        self.pause.is_some() && self.launch.provides(PAD_CAPABILITY)
+    }
 }
 
 /// The chat's program, and what it was last told.
@@ -722,7 +731,13 @@ impl Bar {
         let settings = self.links.settings.as_deref();
         let (pair, shortcut) = settings.map(service::closers).unwrap_or_default();
         self.shortcut.replace(shortcut);
-        let support = self.pad_support(pair);
+        let held = self
+            .context
+            .borrow()
+            .as_ref()
+            .is_some_and(Opened::holds_pads);
+        self.pads.replace(self.links.pads.open(pair, !held));
+        let support = self.pad_support();
         let family = self.pads.borrow().as_ref().and_then(Pads::family);
         self.ui.open(part_of(&game, whole), support, family);
         self.held.borrow_mut().clear();
@@ -761,7 +776,9 @@ impl Bar {
                 bar.finish_close("switched");
             } else if bar.is_locked_now(false) {
                 bar.make_room_for_lock();
-            } else if bar.has_input() {
+            } else if bar.has_input()
+                && (bar.pads.borrow().is_none() || bar.links.hold.is_at_rest())
+            {
                 bar.opened();
             } else if left == 0 {
                 bar.finish_close("no-input");
@@ -774,23 +791,11 @@ impl Bar {
         Ok(())
     }
 
-    /// `pair`: see [`service::closers`].
-    fn pad_support(&self, pair: u16) -> PadSupport {
-        let context = self.context.borrow();
-        let paused = context
-            .as_ref()
-            .is_some_and(|c| c.pause.is_some() && c.launch.provides(PAD_CAPABILITY));
-        if !paused {
-            return PadSupport::OldRuntime;
-        }
-        let mut pads = self.pads.borrow_mut();
-        if pads.is_none() {
-            *pads = self.links.pads.open(pair);
-        }
-        if pads.is_some() {
-            PadSupport::Yes
-        } else {
-            PadSupport::NoLibrary
+    fn pad_support(&self) -> PadSupport {
+        match &*self.pads.borrow() {
+            Some(pads) if pads.are_refused() => PadSupport::Refused,
+            Some(_) => PadSupport::Yes,
+            None => PadSupport::NoLibrary,
         }
     }
 
@@ -977,6 +982,7 @@ impl Bar {
         let pointer = self.ui.is_in_chat();
         let events = self.pads.borrow_mut().as_mut().map(|p| p.poll(pointer));
         let Some(events) = events else { return };
+        self.ui.set_pads(self.pad_support());
         if events.used {
             self.pad_used.set(Instant::now());
         }
@@ -1796,8 +1802,17 @@ impl Bar {
 
     fn pause(&self, at_most: Duration) {
         let context = self.context.borrow();
-        if let Some(pause) = context.as_ref().and_then(|c| c.pause.as_ref()) {
+        let Some(context) = context.as_ref() else {
+            return;
+        };
+        if let Some(pause) = &context.pause {
             pause.pause(at_most);
+        }
+        if !context.holds_pads() {
+            self.links.hold.keep(hold::Game {
+                folder: context.dir.clone(),
+                hidraw_is_held: false,
+            });
         }
     }
 
@@ -2275,6 +2290,11 @@ impl Bar {
         self.window.set_visible(false);
         self.resume();
         self.pads.take();
+        if matches!(reason, "locked" | "game-gone" | "quit") {
+            self.links.hold.let_go_now();
+        } else {
+            self.links.hold.let_go();
+        }
         if self.chat.borrow_mut().place.take().is_some() {
             self.tell_chat(ToChat::Hide);
         }

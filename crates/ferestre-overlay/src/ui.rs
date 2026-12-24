@@ -31,7 +31,7 @@ const STEP: i32 = 24;
 pub enum PadSupport {
     Yes,
     /// The game would see it too.
-    OldRuntime,
+    Refused,
     /// SDL is not there.
     NoLibrary,
 }
@@ -339,7 +339,7 @@ impl Ui {
             chat_room,
             settings,
             hand: Cell::new(Hand::Keyboard),
-            pads: Cell::new(PadSupport::OldRuntime),
+            pads: Cell::new(PadSupport::NoLibrary),
             moving: Cell::new(None),
             in_chat: Cell::new(false),
             wants_keyboard: Cell::new(false),
@@ -1013,9 +1013,9 @@ impl Ui {
                     PadSupport::Yes => {
                         "The game does not see the controller while the bar is open."
                     }
-                    PadSupport::OldRuntime => {
-                        "This game's runtime can't keep the controller from the game, so the bar \
-                         is for the keyboard and mouse here. A newer Ferestre runtime can."
+                    PadSupport::Refused => {
+                        "This game's Proton reads the controller in a way that the bar can't hold \
+                         back, so the bar is for the keyboard and mouse here."
                     }
                     PadSupport::NoLibrary => {
                         "SDL is missing, so the bar is for the keyboard and mouse."
@@ -1586,6 +1586,19 @@ impl Ui {
         self.render_hints();
     }
 
+    /// This is known only once the pads that are there were looked at, and
+    /// another one can be connected later.
+    pub fn set_pads(&self, pads: PadSupport) {
+        if self.pads.replace(pads) == pads {
+            return;
+        }
+        if pads != PadSupport::Yes {
+            self.hand.set(Hand::Keyboard);
+        }
+        self.render_hints();
+        self.render(Kind::Settings);
+    }
+
     pub fn is_in_chat(&self) -> bool {
         self.in_chat.get()
     }
@@ -1826,7 +1839,9 @@ impl Ui {
         }
         if self.pads.get() != PadSupport::Yes && self.hand.get() == Hand::Keyboard {
             let text = match self.pads.get() {
-                PadSupport::OldRuntime => "Controllers need a newer Ferestre runtime",
+                PadSupport::Refused => {
+                    "This controller can't be used in the bar with this game's Proton"
+                }
                 _ => "Controllers need SDL",
             };
             self.hints.append(&whole(text, "quiet"));
