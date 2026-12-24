@@ -108,9 +108,9 @@ count as one.
 - **GNOME** does not notice if a window takes the keyboard while it shows for the
   first time, and then gives the keys to nobody. The chat finds that out and
   takes it again. So the first half second of typing can be lost if `focus` comes
-  right after the first `show`. It also does not always tell the window that its
-  frame is on screen. GTK would wait for that and not paint the window again, so
-  the chat turns this waiting off.
+  right after the first `show`. It also does not always tell a window it does not
+  manage that its frame is on screen. GTK would wait for that and not paint the
+  window again, so the chat and the bar turn this waiting off.
 
 ## Rules
 

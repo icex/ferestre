@@ -461,6 +461,46 @@ def pinned(rig):
     rig.check('unpinned it is gone', not shown())
 
 
+def unanswered(rig):
+    """The desktop says that it tells each window when a frame of it is on
+    screen, and does not. GNOME forgets that at times for a window it does not
+    manage, as the bar's are on X11."""
+    if rig.args.session != 'x11':
+        return
+    from Xlib import X, Xatom, display
+    x = display.Display(rig.session.env['DISPLAY'])
+    root, name = x.screen().root, x.intern_atom('_NET_SUPPORTED')
+    before = root.get_full_property(name, Xatom.ATOM).value
+    layout(rig, pinned=['performance'])
+    root.change_property(name, Xatom.ATOM, 32, [x.intern_atom('_NET_WM_FRAME_DRAWN')], X.PropModeAppend)
+    x.sync()
+    try:
+        rig.start()
+        left, top, width, height = rig.open()['widgets']['Session']
+        box = int(left), int(top), int(left + width), int(top + height)
+        image = rig.shot('unanswered-open').crop(box)
+        rig.tab('Session')
+        rest(.5)
+        changed = sum(not same(a, b) for a, b in zip(image.getdata(), rig.shot('unanswered-less').crop(box).getdata()))
+        rig.check('the open bar is painted without a word from the compositor', changed > width * height / 2,
+                  (changed, box))
+        rig.close()
+        rest(.8)
+        corner = 0, rig.session.size[1] * 2 // 3, rig.session.size[0] // 3, rig.session.size[1]
+        image = rig.shot('unanswered-counter').crop(corner)
+        rig.frames.fps = 45
+        rest(3)
+        changed = sum(not same(a, b) for a, b in
+                      zip(image.getdata(), rig.shot('unanswered-count').crop(corner).getdata()))
+        rig.check('and so is the pinned counter', changed > 20, changed)
+    finally:
+        rig.frames.fps = 90
+        rig.stop()
+        root.change_property(name, Xatom.ATOM, 32, before, X.PropModeReplace)
+        x.sync()
+        x.close()
+
+
 def notice(rig):
     layout(rig)
     rig.start()
@@ -1927,10 +1967,9 @@ def two_players(rig):
     rig.stop()
 
 
-# The last ones end the picture that stands for the game.
-CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, notice, lists, chat, again,
-          leaving, players, in_use, locking, unlocking, lockers, service, workers, sound, launched, minimizing,
-          desktops, two_players)
+CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, lists,
+          chat, again, leaving, players, in_use, locking, unlocking, lockers, service, workers, sound, launched,
+          minimizing, desktops, two_players)
 
 
 def run(rig):

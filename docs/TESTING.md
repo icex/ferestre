@@ -260,7 +260,9 @@ X11 screen saver, and `lockers` with i3lock and `tests/overlay/locker.py`, which
 nobody announces, over the open bar and over what is pinned. They go to another
 desktop or program with the bar or the chat open, change the Player during a
 call, show one controller twice as Steam Input does, and use the bar for more
-than half a minute with a controller alone, also with its stick stuck.
+than half a minute with a controller alone, also with its stick stuck. On X11
+`unanswered` checks that the bar is painted although the compositor never says
+that a frame is on screen, which GNOME forgets at times.
 `idle` measures processor time and wake-ups of the closed bar for half a
 minute each: with nothing pinned, with the counter, after opening the bar many
 times, and of the login's bar in a game, which waits for the controller's

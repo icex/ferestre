@@ -81,6 +81,12 @@ impl Grabber {
         let Some(target) = target(window) else {
             return false;
         };
+        // GTK waits after each frame until the compositor says that it is on
+        // screen. GNOME does not always say so of a window it does not manage,
+        // and then this one would never be painted again.
+        if let Some(surface) = window.surface().and_downcast::<gdk4_x11::X11Surface>() {
+            surface.set_frame_sync_enabled(false);
+        }
         unsafe {
             if self.arrow.get() == 0 {
                 let arrow = (self.xlib.XCreateFontCursor)(target.display, XC_LEFT_PTR);
