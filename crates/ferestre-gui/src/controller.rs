@@ -2,6 +2,7 @@
 //! injecting global input. The pads are read by `ferestre_core::bar::pads`, and
 //! `ferestre_core::bar::trigger` says when the Xbox button is this window's.
 use super::*;
+use ferestre_core::bar::is_open as bar_is_open;
 use ferestre_core::bar::pads::{Input, Pads, Sample};
 use ferestre_core::bar::trigger::{Owner, XboxButton};
 use std::time::{Duration, Instant};
@@ -1394,11 +1395,12 @@ pub(super) fn install(ui: &Ui) {
     let Some(mut pads) = Pads::load() else {
         return;
     };
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let mut home = XboxButton::new(
-        runtime_dir.as_deref().filter(|dir| dir.is_absolute()),
-        Owner::Library,
-    );
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute());
+    let mut home = XboxButton::new(runtime_dir.as_deref(), Owner::Library);
+    // Whether the in-game bar is open, and when that was looked up.
+    let mut bar = (false, Instant::now());
     let ui = ui.clone();
     let mut controllers = Controllers::default();
     let mut was_active = false;
@@ -1435,7 +1437,14 @@ pub(super) fn install(ui: &Ui) {
             focus_content(&ui);
             focus_pending = false;
         }
-        if active_app_window(&ui).is_none() {
+        let active = active_app_window(&ui).is_some();
+        if active && bar.1.elapsed() >= Duration::from_millis(100) {
+            let open = runtime_dir.as_deref().is_some_and(bar_is_open);
+            bar = (open, Instant::now());
+        }
+        // The desktop can put this window in front while the player is in the
+        // in-game bar, and the controller is the bar's then.
+        if !active || bar.0 {
             controllers.suppress(&samples);
             was_active = false;
             return glib::ControlFlow::Continue;

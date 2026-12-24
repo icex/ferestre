@@ -11,16 +11,13 @@ use ferestre_core::paths::Paths;
 use ferestre_core::settings;
 
 /// The choices for the controller, in [`Button::ALL`]'s order.
-const BUTTONS: [&str; 4] = [
-    "Xbox or PS button",
-    "View and Menu together",
-    "Both sticks pressed in",
-    "None",
-];
+const BUTTONS: [&str; 4] = ["Xbox or PS", "View + Menu", "Both sticks", "None"];
 
 thread_local! {
     /// The shortcut is being agreed on with the desktop.
     static ASKING: Cell<bool> = const { Cell::new(false) };
+    /// The desktop may have opened its settings for the shortcut since.
+    static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
     /// Keys typed but not applied yet: the page is rebuilt on every redraw.
     static KEYS_DRAFT: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -109,17 +106,36 @@ fn shortcut_line(state: Option<&ShortcutState>, asking: bool) -> String {
     }
 }
 
+fn dirs(paths: &Paths) -> ferestre_trigger::Dirs {
+    ferestre_trigger::Dirs {
+        runtime: paths.var("XDG_RUNTIME_DIR").unwrap_or_default().into(),
+        config: paths.config_dir().into(),
+        state: paths.state_dir().into(),
+    }
+}
+
+/// The window is active again, perhaps after the desktop's settings.
+pub(crate) fn is_back(ui: &Ui) {
+    if ASKING.get() || !ELSEWHERE.replace(false) {
+        return;
+    }
+    let Some(dirs) = ui.model.borrow().paths.as_ref().map(dirs) else {
+        return;
+    };
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        ferestre_trigger::look_again(&dirs).await;
+        render(&ui);
+    });
+}
+
 /// Agree on the shortcut with the desktop, then show what came of it.
 fn ask_for_shortcut(ui: &Ui, paths: &Paths) {
     if ASKING.replace(true) {
         return;
     }
     let ui = ui.clone();
-    let dirs = ferestre_trigger::Dirs {
-        runtime: paths.var("XDG_RUNTIME_DIR").unwrap_or_default().into(),
-        config: paths.config_dir().into(),
-        state: paths.state_dir().into(),
-    };
+    let dirs = dirs(paths);
     glib::spawn_future_local(async move {
         match settings::in_game_bar_shortcut(&dirs.config) {
             Ok(keys) => {
@@ -128,6 +144,7 @@ fn ask_for_shortcut(ui: &Ui, paths: &Paths) {
             Err(error) => ui.toasts.add_toast(toast(format!("{error:#}"))),
         }
         ASKING.set(false);
+        ELSEWHERE.set(true);
         render(&ui);
     });
 }
@@ -426,7 +443,7 @@ mod tests {
     #[test]
     fn every_button_has_a_name() {
         assert_eq!(BUTTONS.len(), Button::ALL.len());
-        assert_eq!(BUTTONS[0], "Xbox or PS button");
+        assert_eq!(BUTTONS[0], "Xbox or PS");
         assert_eq!(Button::ALL[0], Button::default());
     }
 }

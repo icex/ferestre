@@ -7,8 +7,13 @@ STATE is a folder. The shortcuts the "desktop" knows are in STATE/shortcuts,
 as JSON {id: keys}; every call is a line of STATE/calls. The test tells it what
 to do by lines on standard input:
 
-    answer N       what the next BindShortcuts gets: 0 granted, 1 refused
-    press ID       the player presses the shortcut
+    answer N       what the next BindShortcuts gets: 0 granted, 1 refused,
+                   2 GNOME's word for a cancelled question
+    menu no        Ferestre has no entry in the application menu
+    quiet yes      as GNOME: nothing is listed to a session that has not bound,
+                   and it cannot open the settings either
+    press ID       the player presses the shortcut. As on KDE only a session
+                   that bound it hears that
     keys ID KEYS   the player changes its keys, or takes them away
 
 It prints "ready" once it has its name.
@@ -35,6 +40,9 @@ XML = """
     <method name="ListShortcuts">
       <arg type="o" direction="in"/><arg type="a{sv}" direction="in"/>
       <arg type="o" direction="out"/></method>
+    <method name="ConfigureShortcuts">
+      <arg type="o" direction="in"/><arg type="s" direction="in"/>
+      <arg type="a{sv}" direction="in"/></method>
     <signal name="Activated">
       <arg type="o"/><arg type="s"/><arg type="t"/><arg type="a{sv}"/></signal>
     <signal name="ShortcutsChanged"><arg type="o"/><arg type="a(sa{sv})"/></signal>
@@ -52,9 +60,12 @@ class Portal:
     def __init__(self, bus, state):
         self.bus, self.state = bus, state
         self.answer = 0
+        self.in_menu = True
+        self.quiet = False
         self.sessions = {}
+        self.bound = set()
         for interface in Gio.DBusNodeInfo.new_for_xml(XML).interfaces:
-            bus.register_object(DESKTOP, interface, self.call, lambda *a: GLib.Variant("u", 1), None)
+            bus.register_object(DESKTOP, interface, self.call, lambda *a: GLib.Variant("u", 2), None)
 
     def known(self):
         path = self.state / "shortcuts"
@@ -75,6 +86,15 @@ class Portal:
         if method == "Register":
             self.note(method, args[0])
             return invocation.return_value(None)
+        if method == "ConfigureShortcuts":
+            if self.quiet and args[0] not in self.bound:
+                return invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs",
+                                                    "Session not bound")
+            self.note(method)
+            return invocation.return_value(None)
+        if method == "CreateSession" and not self.in_menu:
+            return invocation.return_dbus_error("org.freedesktop.portal.Error.NotAllowed",
+                                                "An app id is required")
         options = args[-1]
         client = sender.lstrip(":").replace(".", "_")
         request = f"{DESKTOP}/request/{client}/{options['handle_token']}"
@@ -88,14 +108,19 @@ class Portal:
             return invocation.return_dbus_error("org.freedesktop.portal.Error.NotFound", "session")
         elif method == "ListShortcuts":
             self.note(method)
-            results["shortcuts"] = self.listed()
+            if not self.quiet or args[0] in self.bound:
+                results["shortcuts"] = self.listed()
+            else:
+                results["shortcuts"] = GLib.Variant("a(sa{sv})", [])
         else:
             self.note(method, args[1])
             code = self.answer
             if code == 0:
+                self.bound.add(args[0])
                 known = self.known()
                 for id, about in args[1]:
-                    known[id] = about["preferred_trigger"].replace("LOGO", "Meta").title()
+                    # The player is asked only about one that is not known.
+                    known.setdefault(id, about["preferred_trigger"].replace("LOGO", "Meta").title())
                 (self.state / "shortcuts").write_text(json.dumps(known))
                 results["shortcuts"] = self.listed()
         invocation.return_value(GLib.Variant("(o)", (request,)))
@@ -104,6 +129,8 @@ class Portal:
 
     def signal(self, name, about):
         for session, sender in self.sessions.items():
+            if name == "Activated" and session not in self.bound:
+                continue
             self.bus.emit_signal(sender, DESKTOP, "org.freedesktop.portal.GlobalShortcuts", name,
                                  GLib.Variant.new_tuple(GLib.Variant("o", session), *about))
 
@@ -115,6 +142,10 @@ class Portal:
         words = line.decode().split()
         if words[0] == "answer":
             self.answer = int(words[1])
+        elif words[0] == "menu":
+            self.in_menu = words[1] == "yes"
+        elif words[0] == "quiet":
+            self.quiet = words[1] == "yes"
         elif words[0] == "press":
             self.signal("Activated", (GLib.Variant("s", words[1]), GLib.Variant("t", 0),
                                       GLib.Variant("a{sv}", {})))

@@ -1166,6 +1166,7 @@ fn build_ui(app: &adw::Application) {
                 // Files may have changed while the person was elsewhere.
                 ui.model.borrow().forget_probes();
                 client_check::check_if_blocked(&ui);
+                bar_ui::is_back(&ui);
             }
         }
     ));

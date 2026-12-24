@@ -29,17 +29,44 @@ const ANSWER: Duration = Duration::from_secs(15);
 /// For one that waits for the player.
 const PLAYER: Duration = Duration::from_secs(300);
 
+/// What a portal answers a program that is not in the application menu.
+const NOT_ALLOWED: &str = "org.freedesktop.portal.Error.NotAllowed";
+
 #[derive(Debug)]
 pub enum Problem {
     /// No portal, or one without global shortcuts.
     NoService,
+    /// The desktop finds no menu entry for this program.
+    NotInMenu,
     /// The player, or the desktop, said no.
     Declined,
     Failed(String),
 }
 
+/// What the desktop has for our shortcut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Known {
+    Nothing,
+    /// The shortcut, but no keys for it. Only its settings change that: asked
+    /// for the shortcut once more, KDE shows the player nothing.
+    WithoutKeys,
+    Keys(String),
+}
+
+impl Known {
+    pub fn keys(self) -> Option<String> {
+        match self {
+            Known::Keys(keys) => Some(keys),
+            _ => None,
+        }
+    }
+}
+
 impl From<glib::Error> for Problem {
     fn from(error: glib::Error) -> Self {
+        if gio::DBusError::remote_error(&error).is_some_and(|name| name == NOT_ALLOWED) {
+            return Problem::NotInMenu;
+        }
         let missing = [
             gio::DBusError::ServiceUnknown,
             gio::DBusError::NameHasNoOwner,
@@ -73,16 +100,42 @@ fn request_path(unique: &str, token: &str) -> String {
     format!("{DESKTOP}/request/{sender}/{token}")
 }
 
-/// The keys of our shortcut in an `a(sa{sv})`. `None` when it is not there or
-/// has none.
-fn keys_in(shortcuts: &Variant) -> Option<String> {
-    shortcuts.iter().find_map(|shortcut| {
-        (shortcut.n_children() == 2 && shortcut.child_value(0).str() == Some(TOGGLE))
-            .then(|| VariantDict::new(Some(&shortcut.child_value(1))))
-            .and_then(|about| about.lookup::<String>("trigger_description").ok()?)
-            .map(|keys| keys.trim().to_string())
-            .filter(|keys| !keys.is_empty())
-    })
+/// Our shortcut in an `a(sa{sv})`.
+fn known_in(shortcuts: &Variant) -> Known {
+    let ours = shortcuts.iter().find(|shortcut| {
+        shortcut.n_children() == 2 && shortcut.child_value(0).str() == Some(TOGGLE)
+    });
+    let Some(ours) = ours else {
+        return Known::Nothing;
+    };
+    let keys = VariantDict::new(Some(&ours.child_value(1))).lookup::<String>("trigger_description");
+    let keys = keys.ok().flatten().unwrap_or_default();
+    match keys.trim() {
+        "" => Known::WithoutKeys,
+        keys => Known::Keys(readable(keys)),
+    }
+}
+
+/// GNOME gives the keys as `Press <Shift><Super>g`.
+fn readable(keys: &str) -> String {
+    let mut parts = Vec::new();
+    let mut key = keys.find('<').map_or(keys, |at| &keys[at..]);
+    while let Some((modifier, rest)) = key.strip_prefix('<').and_then(|k| k.split_once('>')) {
+        parts.push(match modifier {
+            "Primary" | "Control" => "Ctrl",
+            other => other,
+        });
+        key = rest;
+    }
+    if parts.is_empty() || key.is_empty() || key.contains(' ') {
+        return keys.to_string();
+    }
+    let key = match key.len() {
+        1 => key.to_uppercase(),
+        _ => key.to_string(),
+    };
+    parts.push(&key);
+    parts.join("+")
 }
 
 /// Drops the signal subscription with the value.
@@ -138,8 +191,9 @@ impl Session {
         Ok(Session { bus, path })
     }
 
-    /// The keys the desktop has for the bar already.
-    pub async fn current(&self) -> Result<Option<String>, Problem> {
+    /// What the desktop has for the bar already. GNOME says that only to a
+    /// session that has bound it.
+    pub async fn current(&self) -> Result<Known, Problem> {
         let known = request(
             &self.bus,
             "ListShortcuts",
@@ -150,11 +204,12 @@ impl Session {
         .await?;
         Ok(known
             .lookup_value("shortcuts", None)
-            .and_then(|shortcuts| keys_in(&shortcuts)))
+            .map_or(Known::Nothing, |shortcuts| known_in(&shortcuts)))
     }
 
     /// Ask for the shortcut. The desktop may ask the player, and may give
-    /// other keys than `wanted` or none.
+    /// other keys than `wanted` or none. KDE sends the presses only to a
+    /// session that did this.
     pub async fn bind(&self, wanted: &Shortcut, parent: &str) -> Result<Option<String>, Problem> {
         let about = VariantDict::new(None);
         about.insert("description", "Open or close the in-game bar");
@@ -168,13 +223,15 @@ impl Session {
             |options| (&self.path, shortcuts, parent, options).to_variant(),
         )
         .await?;
-        match bound.lookup_value("shortcuts", None) {
-            Some(shortcuts) => Ok(keys_in(&shortcuts)),
-            None => self.current().await,
-        }
+        let known = match bound.lookup_value("shortcuts", None) {
+            Some(shortcuts) => known_in(&shortcuts),
+            None => self.current().await?,
+        };
+        Ok(known.keys())
     }
 
-    /// Open the desktop's settings for the shortcut, where the portal can.
+    /// Open the desktop's settings for the shortcut, where the portal can. On
+    /// GNOME only for a session that has bound it.
     pub async fn configure(&self, parent: &str) {
         let parameters = (&self.path, parent, VariantDict::new(None)).to_variant();
         let _ = call(&self.bus, SHORTCUTS, "ConfigureShortcuts", &parameters).await;
@@ -206,7 +263,7 @@ impl Session {
             DESKTOP,
             move |args| {
                 if is_ours(args) {
-                    changed(keys_in(&args.child_value(1)));
+                    changed(known_in(&args.child_value(1)).keys());
                 }
             },
         );
@@ -310,6 +367,8 @@ async fn request(
     match response.child_value(0).get::<u32>() {
         Some(0) => Ok(VariantDict::new(Some(&response.child_value(1)))),
         Some(1) => Err(Problem::Declined),
+        // GNOME says this when the player cancels its question.
+        Some(2) if method == "BindShortcuts" => Err(Problem::Declined),
         _ => Err(Problem::Failed(format!("it turned down {method}"))),
     }
 }
@@ -344,11 +403,27 @@ mod tests {
         };
         let other = ("other", Some("F1"));
         assert_eq!(
-            keys_in(&list(&[other, (TOGGLE, Some("Meta+Shift+G"))])).as_deref(),
-            Some("Meta+Shift+G")
+            known_in(&list(&[other, (TOGGLE, Some("Meta+Shift+G"))])),
+            Known::Keys("Meta+Shift+G".into())
         );
-        for none in [&[][..], &[other], &[(TOGGLE, None)], &[(TOGGLE, Some(" "))]] {
-            assert_eq!(keys_in(&list(none)), None);
+        for (raw, shown) in [
+            ("<Shift><Super>g", "Shift+Super+G"),
+            ("<Primary><Alt>F9", "Ctrl+Alt+F9"),
+            ("Press <Shift><Super>g", "Shift+Super+G"),
+            ("Press F9", "Press F9"),
+            ("<Super>g or <Super>h", "<Super>g or <Super>h"),
+            ("Ctrl+<", "Ctrl+<"),
+        ] {
+            assert_eq!(
+                known_in(&list(&[(TOGGLE, Some(raw))])),
+                Known::Keys(shown.into())
+            );
+        }
+        for none in [&[][..], &[other]] {
+            assert_eq!(known_in(&list(none)), Known::Nothing);
+        }
+        for none in [&[(TOGGLE, None)], &[(TOGGLE, Some(" "))]] {
+            assert_eq!(known_in(&list(none)), Known::WithoutKeys);
         }
     }
 }

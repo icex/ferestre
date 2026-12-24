@@ -2,6 +2,7 @@
 //! launch's own details. Nothing here can stop a game from starting: without
 //! a folder, or an overlay, it starts as it would with the bar off.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -263,7 +264,15 @@ fn overlay_program(paths: &Paths) -> Option<Program> {
 pub fn cmd_toggle() -> Result<ExitCode> {
     let paths = Paths::from_env()?;
     match trigger::request_toggle(&runtime_dir(&paths)?) {
-        Ok(()) => Ok(ExitCode::SUCCESS),
+        Ok(()) => {
+            if std::io::stdout().is_terminal() {
+                println!(
+                    "The bar opens only while its game is in front. \
+                     Bind this command to a key to use it there."
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("no game with the in-game bar is running")
         }

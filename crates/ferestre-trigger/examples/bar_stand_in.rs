@@ -4,7 +4,8 @@
 //! needed it for a while.
 //!
 //! `bar_stand_in set-up` does what Settings does for a shortcut that has just
-//! been saved, and writes what came of it.
+//! been saved, and writes what came of it. `bar_stand_in look-again` does what
+//! it does when the player comes back to it.
 
 use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::start::Idle;
@@ -31,6 +32,10 @@ fn main() {
         let state =
             glib::MainContext::default().block_on(ferestre_trigger::set_up(&keys, &dirs, ""));
         return say(json!(state));
+    }
+    if std::env::args().nth(1).as_deref() == Some("look-again") {
+        glib::MainContext::default().block_on(ferestre_trigger::look_again(&dirs));
+        return say(json!(ferestre_trigger::state(&dirs.state)));
     }
     let Some(overlay) = Overlay::start(&dirs.runtime, || {}).expect("the socket") else {
         return say(json!({"event": "second"}));

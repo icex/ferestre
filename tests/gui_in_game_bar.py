@@ -178,7 +178,7 @@ def main():
         window = Window(home, program, **wayland)
         window.shows("Not set up yet")
         s.click(window.switch()[0])
-        window.shows("The shortcut was not allowed.")
+        window.shows("No keys were set: the desktop's question was cancelled or turned down.")
         s.check("enabled = true" in saved(), "a refused shortcut leaves the bar on")
         portal.stdin.write("answer 0\n")
         time.sleep(0.3)

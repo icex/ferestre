@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -92,6 +93,52 @@ pub fn root(runtime_dir: &Path) -> PathBuf {
 /// heartbeat in CLOCK_MONOTONIC nanoseconds, rest zero.
 pub fn input_page() -> [u8; INPUT_SIZE] {
     page(b"FBIN")
+}
+
+/// How old the heartbeat may get. The runtime gives the game its controller
+/// back after that, whatever the overlay last said.
+const HEARTBEAT_LIFE: Duration = Duration::from_secs(1);
+
+/// Whether the bar is open over a game of this login, and so has the
+/// controllers. For our own window, which reads them too.
+pub fn is_open(runtime_dir: &Path) -> bool {
+    let Ok(launches) = std::fs::read_dir(root(runtime_dir)) else {
+        return false;
+    };
+    launches
+        .flatten()
+        .any(|launch| is_paused(&launch.path().join(INPUT_FILE)))
+}
+
+fn is_paused(input: &Path) -> bool {
+    let mut page = [0; INPUT_SIZE];
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(input);
+    if file
+        .and_then(|mut file| file.read_exact(&mut page))
+        .is_err()
+    {
+        return false;
+    }
+    let number = |at: usize| u32::from_le_bytes(page[at..at + 4].try_into().unwrap());
+    let beat = u64::from_le_bytes(page[16..24].try_into().unwrap());
+    let age = monotonic_ns().checked_sub(beat);
+    page[..4] == *b"FBIN"
+        && number(4) == VERSION
+        && number(8) == 1
+        && age.is_some_and(|age| u128::from(age) <= HEARTBEAT_LIFE.as_nanos())
+}
+
+fn monotonic_ns() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // Safety: it only fills in `now`.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
 /// A new `frames` file: no frame counted yet.
@@ -479,6 +526,37 @@ mod tests {
         assert_eq!(frames.len(), 4096);
         assert_eq!(&frames[..8], b"FBFR\x01\0\0\0");
         assert!(frames[8..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn the_bar_is_open_while_an_overlay_keeps_a_controller_paused() {
+        let run = tempfile::tempdir().unwrap();
+        assert!(!is_open(run.path()));
+        for launch in ["00000000000000a1", "00000000000000a2"] {
+            std::fs::create_dir_all(root(run.path()).join(launch)).unwrap();
+        }
+        let input = root(run.path()).join("00000000000000a2").join(INPUT_FILE);
+        let says = |change: &dyn Fn(&mut [u8; INPUT_SIZE])| {
+            let mut page = input_page();
+            page[8] = 1;
+            page[16..24].copy_from_slice(&monotonic_ns().to_le_bytes());
+            change(&mut page);
+            std::fs::write(&input, page).unwrap();
+            is_open(run.path())
+        };
+        assert!(says(&|_| ()));
+        assert!(!says(&|page| page[8] = 0), "closed");
+        assert!(!says(&|page| page[4] = 9), "of another version");
+        assert!(!says(&|page| page[0] = 0), "another file");
+        let old = monotonic_ns() - 1_500_000_000;
+        assert!(
+            !says(&|page| page[16..24].copy_from_slice(&old.to_le_bytes())),
+            "an overlay that is gone"
+        );
+        assert!(says(&|_| ()));
+        std::fs::rename(&input, run.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(run.path().join("elsewhere"), &input).unwrap();
+        assert!(!is_open(run.path()), "not the launch's own file");
     }
 
     #[test]

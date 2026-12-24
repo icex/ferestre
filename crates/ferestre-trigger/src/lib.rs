@@ -319,18 +319,23 @@ async fn hold_shortcut(
         move |keys| save(&keys.map_or_else(not_set, has), &changed_dir),
     );
     let result = match session.current().await {
-        Ok(Some(keys)) => has(keys),
-        Ok(None) if state(&dirs.state).is_some_and(|state| state.keys.is_some()) => {
-            match settings::in_game_bar_shortcut(&dirs.config) {
-                Ok(wanted) => match session.bind(&wanted, "").await {
-                    Ok(keys) => keys.map_or_else(not_set, has),
-                    Err(e) => none(explain(e)),
-                },
-                Err(e) => none(format!("{e:#}")),
+        Ok(known) if matches!(known, portal::Known::Keys(_)) || has_agreed(dirs) => {
+            let bound = match settings::in_game_bar_shortcut(&dirs.config) {
+                Ok(wanted) => session.bind(&wanted, "").await.map_err(explain),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            match (bound, known) {
+                (Ok(keys), _) => keys.map_or_else(not_set, has),
+                // GNOME sends the presses also without this.
+                (Err(why), portal::Known::Keys(keys)) => {
+                    eprintln!("the desktop's shortcut may not open the bar: {why}");
+                    has(keys)
+                }
+                (Err(why), _) => none(why),
             }
         }
         // Not a refusal: there may be no answer now and one next time.
-        Ok(None) => {
+        Ok(_) => {
             session.close().await;
             return None;
         }
@@ -349,14 +354,24 @@ async fn hold_shortcut(
     Some((session, listening))
 }
 
+/// Whether the player has agreed to a shortcut on this desktop before.
+fn has_agreed(dirs: &Dirs) -> bool {
+    state(&dirs.state).is_some_and(|state| state.keys.is_some())
+}
+
 fn not_set() -> ShortcutState {
-    none("No key is set in the desktop's shortcut settings.")
+    none("The desktop has no keys for the bar. Set them in its settings, under Shortcuts.")
 }
 
 fn explain(problem: portal::Problem) -> String {
     match problem {
         portal::Problem::NoService => NO_SERVICE.into(),
-        portal::Problem::Declined => "The shortcut was not allowed.".into(),
+        portal::Problem::NotInMenu => "The desktop gives shortcuts only to programs in its \
+             application menu. Run the AppImage once with --install to add Ferestre."
+            .into(),
+        portal::Problem::Declined => {
+            "No keys were set: the desktop's question was cancelled or turned down.".into()
+        }
         portal::Problem::Failed(why) => format!("The desktop's shortcut service failed: {why}"),
     }
 }
@@ -397,6 +412,34 @@ pub async fn set_up(wanted: &Shortcut, dirs: &Dirs, parent: &str) -> ShortcutSta
     state
 }
 
+/// Take note of what the player has set in the desktop's own settings since
+/// [`set_up`]. For the window, when the player is back in it.
+pub async fn look_again(dirs: &Dirs) {
+    if grab::is_x11_session() {
+        return;
+    }
+    let Ok(session) = portal::Session::open().await else {
+        return;
+    };
+    let now = match session.current().await {
+        Ok(portal::Known::Keys(keys)) => Some(has(keys)),
+        Ok(portal::Known::WithoutKeys) => Some(not_set()),
+        // GNOME: it gives what was agreed to at once.
+        Ok(portal::Known::Nothing) if has_agreed(dirs) => {
+            match settings::in_game_bar_shortcut(&dirs.config) {
+                Ok(wanted) => session.bind(&wanted, "").await.ok(),
+                Err(_) => None,
+            }
+            .map(|keys| keys.map_or_else(not_set, has))
+        }
+        _ => None,
+    };
+    session.close().await;
+    if let Some(now) = now {
+        save(&now, &dirs.state);
+    }
+}
+
 fn tell_overlay(runtime: &Path) -> Option<ShortcutState> {
     if !runtime.is_absolute() {
         return None;
@@ -406,15 +449,22 @@ fn tell_overlay(runtime: &Path) -> Option<ShortcutState> {
 
 async fn agree(wanted: &Shortcut, parent: &str) -> Result<Option<String>, portal::Problem> {
     let session = portal::Session::open().await?;
-    let keys = match session.current().await? {
-        Some(keys) => {
-            // The desktop has one already, and only its own settings change
-            // it. A version 1 service cannot open them.
-            session.configure(parent).await;
-            session.current().await?.or(Some(keys))
-        }
-        None => session.bind(wanted, parent).await?,
-    };
+    let mut keys = None;
+    let known = session.current().await?;
+    let mut asked = false;
+    if known == portal::Known::Nothing {
+        let begun = Instant::now();
+        keys = session.bind(wanted, parent).await?;
+        // Nobody answers a question in less. GNOME gives keys that it has at
+        // once.
+        asked = begun.elapsed() > Duration::from_secs(1);
+    }
+    if !asked {
+        // The desktop has the shortcut already, with or without keys, and only
+        // its own settings change them. A version 1 service cannot open those.
+        session.configure(parent).await;
+        keys = session.current().await?.keys().or(known.keys()).or(keys);
+    }
     session.close().await;
     Ok(keys)
 }

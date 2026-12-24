@@ -134,11 +134,11 @@ class Home(unittest.TestCase):
         states = json.loads(self.state.read_text()) if self.state.exists() else {}
         return states.get(giver or self.giver)
 
-    def set_up(self, keys=None):
+    def set_up(self, keys=None, step="set-up"):
         """What Settings does when a shortcut is applied."""
         if keys:
             self.settings.write_text(f'[in-game-bar]\nshortcut = "{keys}"\n')
-        done = subprocess.run([STAND_IN, "set-up"], env=self.env, text=True, capture_output=True,
+        done = subprocess.run([STAND_IN, step], env=self.env, text=True, capture_output=True,
                               timeout=20)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
@@ -251,7 +251,7 @@ class Portal(Home):
         self.state.write_text(json.dumps({giver: {"keys": "Meta+G", "problem": None}}))
 
     def asked(self):
-        """How often the player was asked."""
+        """How often a shortcut was asked for."""
         return [call[0] for call in self.calls()].count("BindShortcuts")
 
     def test_each_press_of_the_desktops_shortcut_is_one_toggle(self):
@@ -267,9 +267,78 @@ class Portal(Home):
         tell(f"press {ID}")
         self.assertEqual(overlay.toggles(), ["shortcut", "shortcut"])
         self.assertEqual(self.calls()[0], ["Register", "io.github.icex.ferestre"])
-        self.assertNotIn("BindShortcuts", [call[0] for call in self.calls()])
+        # KDE sends the presses only to a session that bound the shortcut. For
+        # one that the desktop knows nobody is asked.
+        self.assertEqual(self.asked(), 1)
         tell(f"keys {ID} F9")
         self.until(lambda: self.shortcut()["keys"] == "F9")
+
+    def test_a_known_shortcut_stays_when_the_desktop_does_not_bind_it_again(self):
+        tell = self.portal()
+        tell("answer 1")
+        self.known("Meta+Shift+G")
+        self.overlay()
+        self.until(self.shortcut)
+        self.assertEqual(self.asked(), 1)
+        self.assertEqual(self.shortcut(), {"keys": "Meta+Shift+G", "problem": None})
+        tell(f"keys {ID} F9")
+        self.until(lambda: self.shortcut()["keys"] == "F9")
+
+    def test_a_shortcut_without_keys_is_set_in_the_desktops_settings(self):
+        self.portal()
+        self.known("")
+        state = self.set_up()
+        self.assertIsNone(state["keys"])
+        self.assertIn("Set them in its settings", state["problem"])
+        self.assertIn("ConfigureShortcuts", [call[0] for call in self.calls()])
+        self.assertEqual(self.asked(), 0)
+        # The player sets them there, and comes back.
+        self.known("Meta+Shift+G")
+        self.assertEqual(self.set_up(step="look-again")["keys"], "Meta+Shift+G")
+        self.assertEqual(self.asked(), 0)
+
+    def test_gnome_lists_nothing_until_the_shortcut_is_bound(self):
+        tell = self.portal()
+        tell("quiet yes")
+        time.sleep(0.3)
+        self.assertEqual(self.set_up()["keys"], "Meta+Shift+G")
+        # Changed in the desktop's dialog, which opens only for a session that
+        # bound it.
+        self.assertIn("ConfigureShortcuts", [call[0] for call in self.calls()])
+        self.known("Ctrl+F9")
+        self.assertEqual(self.set_up(step="look-again")["keys"], "Ctrl+F9")
+        overlay = self.overlay()
+        self.until(lambda: self.asked() == 3)
+        time.sleep(0.5)
+        tell(f"press {ID}")
+        self.assertEqual(overlay.toggles(), ["shortcut"])
+
+    def test_nothing_is_looked_up_for_a_player_who_never_agreed(self):
+        self.portal()
+        self.assertIsNone(self.set_up(step="look-again"))
+        self.assertEqual(self.asked(), 0)
+
+    def test_a_cancel_is_called_one_and_the_next_try_asks_again(self):
+        tell = self.portal()
+        for answer in (1, 2):
+            tell(f"answer {answer}")
+            time.sleep(0.3)
+            state = self.set_up()
+            self.assertIsNone(state["keys"])
+            self.assertIn("cancelled", state["problem"])
+        self.assertEqual(self.asked(), 2)
+        tell("answer 0")
+        time.sleep(0.3)
+        self.assertEqual(self.set_up()["keys"], "Meta+Shift+G")
+
+    def test_a_ferestre_that_is_not_in_the_menu_is_told_how_to_get_there(self):
+        tell = self.portal()
+        tell("menu no")
+        time.sleep(0.3)
+        state = self.set_up()
+        self.assertIsNone(state["keys"])
+        self.assertIn("--install", state["problem"])
+        self.assertNotIn("GDBus", state["problem"])
 
     def test_nothing_is_asked_over_a_game_that_was_not_agreed_to(self):
         self.portal()
@@ -318,7 +387,8 @@ class Portal(Home):
             time.sleep(1)
             self.assertEqual(self.asked(), 1)
             self.assertEqual(self.shortcut(),
-                             {"keys": None, "problem": "The shortcut was not allowed."})
+                             {"keys": None, "problem": "No keys were set: the desktop's question "
+                                                       "was cancelled or turned down."})
             overlay.close()
 
     def test_what_is_agreed_to_in_settings_reaches_an_overlay_that_is_there(self):
