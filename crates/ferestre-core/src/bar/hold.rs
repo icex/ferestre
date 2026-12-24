@@ -286,7 +286,7 @@ impl Hold {
         ensure!(!game.still_reads(event.nodes), HIDRAW);
         (pad.nodes, pad.number) = (event.nodes, 0);
         // If there will be nobody to give it back, it goes back here.
-        let grabbed = Grabbed::new(event)?;
+        let grabbed = Grabbed::new(event, pad.right)?;
         let mut state = self.lock();
         if !state.minded {
             let hold = self.clone();
@@ -329,6 +329,8 @@ const HIDRAW: &str = "the game reads it through hidraw";
 pub(super) struct Pad {
     /// What SDL says it reads.
     path: Option<PathBuf>,
+    /// Which of its axes SDL has for the right stick, by SDL's numbers.
+    right: Option<[usize; 2]>,
     /// Once it was taken.
     nodes: Nodes,
     /// Which [`Taken`] it was last.
@@ -338,9 +340,10 @@ pub(super) struct Pad {
 }
 
 impl Pad {
-    pub(super) fn new(path: Option<PathBuf>) -> Pad {
+    pub(super) fn new(path: Option<PathBuf>, right: Option<[usize; 2]>) -> Pad {
         Pad {
             path,
+            right,
             nodes: Nodes::default(),
             number: 0,
             look_again: None,
@@ -502,14 +505,19 @@ struct Pose {
 type Move = (u16, u16, i32);
 
 impl Grabbed {
-    fn new(event: Event) -> Result<Grabbed> {
+    fn new(event: Event, right: Option<[usize; 2]>) -> Result<Grabbed> {
         let own = open(&event.path)?;
         ensure!(own.metadata()?.rdev() == event.nodes.event, "it is gone");
+        // Of a pad that SDL reads through hidraw it has numbers of its own.
+        let said = match right.filter(|_| event.file.is_some()) {
+            Some(right) => is_swapped_for_sdl(&axes(&own)?, right),
+            None => None,
+        };
+        let axes = Axis::all(&ranges(&own)?, said)?;
         let reader = match event.file {
             Some(file) => file,
             None => own.try_clone()?,
         };
-        let axes = Axis::all(&ranges(&own)?);
         let pad = Grabbed { reader, own, axes };
         // Before anything is written: a program that has the pad for itself
         // would take that for the player's doing.
@@ -546,13 +554,9 @@ impl Grabbed {
 
     /// Whether the player has let go of everything but the sticks.
     fn is_let_go(&self) -> io::Result<bool> {
-        let mut pose = self.pose()?;
-        for (axis, value) in self.axes.iter().zip(&mut pose.axes) {
-            if axis.is_stick {
-                *value = axis.rest;
-            }
-        }
-        Ok(self.is_at_rest(&pose))
+        let pose = self.pose()?;
+        let mut axes = self.axes.iter().zip(&pose.axes);
+        Ok(pose.buttons.is_empty() && axes.all(|(axis, value)| axis.is_let_go(*value)))
     }
 
     /// What the pad would report on the way from rest to this, or back.
@@ -620,6 +624,9 @@ struct Axis {
     /// Where it is when nobody touches it, and how far from that it can be then.
     rest: i32,
     near: i32,
+    /// How far it can be when a player has let go of it. A worn trigger does not
+    /// come all the way back.
+    let_go: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -630,8 +637,19 @@ struct Range {
 }
 
 impl Range {
-    fn near(self) -> i32 {
-        self.high.saturating_sub(self.low) / 16
+    fn part(self, of: i32) -> i32 {
+        self.high.saturating_sub(self.low) / of
+    }
+
+    /// In its lowest quarter, as a trigger that nobody touches.
+    fn is_low(self) -> bool {
+        i64::from(self.value) - i64::from(self.low) <= self.part(4).into()
+    }
+
+    /// In the middle quarter, as a stick that nobody touches.
+    fn is_centred(self) -> bool {
+        let twice = 2 * i64::from(self.value) - i64::from(self.low) - i64::from(self.high);
+        twice.abs() <= self.part(4).into()
     }
 }
 
@@ -649,18 +667,10 @@ const ABS_HAT3Y: u16 = 0x17;
 
 impl Axis {
     /// Those that count. What else a driver reports, such as a volume, is left
-    /// alone.
-    ///
-    /// X and Y are the left stick. The right one is RX and RY, with the triggers
-    /// on Z and RZ, or, from a driver that only knows what the pad says of
-    /// itself, the other way round. Triggers that nobody touches are at their
-    /// lowest, where no stick is.
-    fn all(ranges: &BTreeMap<u16, Range>) -> Vec<Axis> {
-        let is_low = |code: u16| {
-            let range = ranges.get(&code);
-            range.is_none_or(|r| r.low >= 0 && r.value - r.low <= r.near())
-        };
-        let swapped = is_low(ABS_RX) && is_low(ABS_RY);
+    /// alone. `said` is what SDL says of [`is_swapped`].
+    fn all(ranges: &BTreeMap<u16, Range>, said: Option<bool>) -> Result<Vec<Axis>> {
+        let swapped = is_swapped(ranges, said)
+            .context("its sticks cannot be told from its triggers while they are used")?;
         let axis = |(code, range): (&u16, &Range)| {
             let is_stick = match *code {
                 ABS_X | ABS_Y => true,
@@ -668,22 +678,77 @@ impl Axis {
                 ABS_RX | ABS_RY => !swapped,
                 _ => false,
             };
-            let is_centred = is_stick || (*code >= ABS_HAT0X && range.low < 0);
+            let is_hat = *code >= ABS_HAT0X && range.low < 0;
             let half = (i64::from(range.high) - i64::from(range.low) + 1) / 2;
+            let half = if is_stick || is_hat { half as i32 } else { 0 };
             Axis {
                 code: *code,
                 is_stick,
-                rest: range
-                    .low
-                    .wrapping_add(if is_centred { half as i32 } else { 0 }),
-                near: range.near(),
+                rest: range.low.wrapping_add(half),
+                near: range.part(16),
+                let_go: range.part(if is_hat { 16 } else { 4 }),
             }
         };
-        ranges.iter().map(axis).collect()
+        Ok(ranges.iter().map(axis).collect())
+    }
+
+    fn is_let_go(&self, value: i32) -> bool {
+        self.is_stick || self.is_within(value, self.let_go)
     }
 
     fn is_at_rest(&self, value: i32) -> bool {
-        i64::from(value).abs_diff(self.rest.into()) <= self.near.unsigned_abs().into()
+        self.is_within(value, self.near)
+    }
+
+    fn is_within(&self, value: i32, near: i32) -> bool {
+        i64::from(value).abs_diff(self.rest.into()) <= near.unsigned_abs().into()
+    }
+}
+
+/// X and Y are the left stick. The right one is RX and RY, with the triggers on Z
+/// and RZ, or, from a driver that only knows what the pad says of itself, the
+/// other way round. This says whether it is the other way round.
+///
+/// SDL knows many pads, but guesses with the others. Where they are does not say
+/// it either while the player holds something. `None` where the two do not agree:
+/// a wrong answer would leave the game with a stick that is pushed.
+fn is_swapped(ranges: &BTreeMap<u16, Range>, said: Option<bool>) -> Option<bool> {
+    const PAIRS: [[u16; 2]; 2] = [[ABS_Z, ABS_RZ], [ABS_RX, ABS_RY]];
+    let [first, second] = PAIRS.map(|pair| {
+        let there = pair.iter().filter_map(|code| ranges.get(code).copied());
+        there.collect::<Vec<Range>>()
+    });
+    if second.is_empty() {
+        return Some(true);
+    }
+    // No trigger goes below 0.
+    if first.is_empty() || second.iter().any(|range| range.low < 0) {
+        return Some(false);
+    }
+    let are_low = |pair: &[Range]| pair.iter().all(|range| range.is_low());
+    let seen = match (are_low(&first), are_low(&second)) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    };
+    // Two triggers are not both in the middle.
+    let said = said.filter(|swapped| {
+        let triggers = if *swapped { &second } else { &first };
+        !triggers.iter().all(|range| range.is_centred())
+    });
+    match (said, seen) {
+        (Some(said), Some(seen)) if said != seen => None,
+        _ => said.or(seen),
+    }
+}
+
+/// The same from SDL's numbers for the right stick, which count the axes that a
+/// device has. `None` if it is on other ones.
+fn is_swapped_for_sdl(axes: &[u16], right: [usize; 2]) -> Option<bool> {
+    match right.map(|number| axes.get(number).copied()) {
+        [Some(ABS_Z), Some(ABS_RZ)] => Some(true),
+        [Some(ABS_RX), Some(ABS_RY)] => Some(false),
+        _ => None,
     }
 }
 
@@ -764,11 +829,16 @@ fn range(device: &File, axis: u16) -> io::Result<Range> {
     Ok(Range { value, low, high })
 }
 
-fn ranges(device: &File) -> io::Result<BTreeMap<u16, Range>> {
+/// Every axis it has.
+fn axes(device: &File) -> io::Result<Vec<u16>> {
     let there: [u8; 8] = query(device, EVIOCGBIT + u32::from(EV_ABS))?;
+    Ok(numbers(&there).collect())
+}
+
+fn ranges(device: &File) -> io::Result<BTreeMap<u16, Range>> {
     let counts =
         |code: &u16| matches!(*code, ABS_X..=ABS_RZ | ABS_GAS | ABS_BRAKE | ABS_HAT0X..=ABS_HAT3Y);
-    let codes = numbers(&there).filter(counts);
+    let codes = axes(device)?.into_iter().filter(counts);
     codes.map(|code| Ok((code, range(device, code)?))).collect()
 }
 
@@ -802,7 +872,7 @@ mod tests {
             let (value, low, high) = (*value, *low, *high);
             (*code, Range { value, low, high })
         };
-        let axes = Axis::all(&of.iter().map(range).collect());
+        let axes = Axis::all(&of.iter().map(range).collect(), None).unwrap();
         let sticks = axes.iter().filter(|axis| axis.is_stick);
         (
             sticks.map(|axis| axis.code).collect(),
@@ -859,6 +929,64 @@ mod tests {
         // Whatever a driver says.
         let (_, rest) = axes(&[(ABS_X, 0, i32::MIN, i32::MAX), (ABS_Y, 0, 0, 0)]);
         assert_eq!(rest, [0, 0]);
+    }
+
+    #[test]
+    fn a_held_trigger_is_not_taken_for_a_stick() {
+        // Z and RZ, then RX and RY.
+        let swapped = |at: [i32; 4], said| {
+            let codes = [ABS_Z, ABS_RZ, ABS_RX, ABS_RY];
+            let range = |value| Range {
+                value,
+                low: 0,
+                high: 255,
+            };
+            is_swapped(&codes.into_iter().zip(at.map(range)).collect(), said)
+        };
+        // A pad with its triggers on RX and RY. SDL knows it, does not say, or
+        // is wrong. Then the bar does without the pad until it is let go.
+        for (at, unsaid, wrong) in [
+            ([128, 128, 0, 0], Some(true), Some(true)),
+            // They do not come all the way back.
+            ([128, 128, 35, 35], Some(true), Some(true)),
+            ([128, 128, 255, 0], None, None),
+            ([128, 128, 255, 255], None, None),
+            ([255, 128, 0, 0], Some(true), None),
+        ] {
+            assert_eq!(swapped(at, Some(true)), Some(true), "{at:?}");
+            assert_eq!(swapped(at, None), unsaid, "{at:?}");
+            assert_eq!(swapped(at, Some(false)), wrong, "{at:?}");
+            // And one that has them on Z and RZ.
+            let at = [at[2], at[3], at[0], at[1]];
+            let other = |answer: Option<bool>| answer.map(|swapped| !swapped);
+            assert_eq!(swapped(at, Some(false)), Some(false), "{at:?}");
+            assert_eq!(swapped(at, None), other(unsaid), "{at:?}");
+            assert_eq!(swapped(at, Some(true)), other(wrong), "{at:?}");
+        }
+        assert_eq!(swapped([0, 0, 0, 0], None), None);
+
+        // As SDL counts them: with whatever else the pad has.
+        let axes = [ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_GAS];
+        assert_eq!(is_swapped_for_sdl(&axes, [2, 5]), Some(true));
+        assert_eq!(is_swapped_for_sdl(&axes, [3, 4]), Some(false));
+        assert_eq!(is_swapped_for_sdl(&axes, [2, 3]), None);
+        assert_eq!(is_swapped_for_sdl(&axes, [7, 8]), None);
+    }
+
+    #[test]
+    fn a_worn_trigger_counts_as_let_go() {
+        let axis = |code, low, high| {
+            let value = 0;
+            let ranges = BTreeMap::from([(code, Range { value, low, high })]);
+            Axis::all(&ranges, None).unwrap().remove(0)
+        };
+        let trigger = axis(ABS_GAS, 0, 255);
+        assert!(trigger.is_at_rest(15) && !trigger.is_at_rest(20));
+        assert!(trigger.is_let_go(20) && trigger.is_let_go(63));
+        assert!(!trigger.is_let_go(64) && !trigger.is_let_go(255));
+        let across = axis(ABS_HAT0X, -1, 1);
+        assert!(across.is_let_go(0) && !across.is_let_go(1) && !across.is_let_go(-1));
+        assert!(axis(ABS_X, -32768, 32767).is_let_go(32767));
     }
 
     #[test]

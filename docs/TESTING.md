@@ -191,11 +191,14 @@ gamepads' event devices stands for every other program. The checks:
 - `everywhere`: a stick, triggers and buttons that are held while the bar opens,
   each widget, and the press that closes the bar.
 - `closing`: with the button that opened it and with a stick that never rests,
-  many times in a row, and with a button that never comes up.
+  many times in a row, with a trigger that does not come all the way back, and
+  with a button that never comes up.
 - `pinned`: the game has the pad while only a pinned widget shows.
 - `lost`: a bar whose main loop hangs, one that is killed, and a locked screen.
 - `others`: a second pad that comes and goes, one that another program has for
   itself, and Steam Input's copy of a pad.
+- `layouts`: a pad with its triggers where others have the right stick, held
+  while the bar opens.
 - `raw_hid`: a pad that the game reads through hidraw, which the bar must not use.
 
 At the end it prints how long each of these took. It needs a build of

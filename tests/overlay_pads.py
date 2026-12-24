@@ -48,6 +48,21 @@ AT_REST = dict(a=0, b=0, x=0, y=0, lb=0, rb=0, view=0, menu=0, guide=0, left=0, 
 now = time.monotonic
 
 
+class SwappedPad(Pad):
+    """As the kernel's driver for all HID pads has some, such as Hori's for the
+    PlayStation 4: the right stick on Z and RZ, and the triggers on RX and RY."""
+
+    MOVES = dict(lx=0, ly=1, rx=2, ry=5, lt=3, rt=4, across=16, along=17)
+    STICKS, TRIGGERS = (0, 1, 2, 5), (3, 4)
+
+    def axis(self, code, high):
+        return (0, -1, 1, 0, 0) if code >= 16 else (128 if code in self.STICKS else 0, 0, 255, 0, 0)
+
+    def value(self, name, held):
+        code = self.MOVES[name]
+        return int(held if code >= 16 else 128 + held * 127 if code in self.STICKS else held * 255)
+
+
 class HidPad(Pad):
     """A pad that has a hidraw device too. Its reports are those of an Xbox pad
     over Bluetooth."""
@@ -571,6 +586,21 @@ def closing(run):
     run.arrives('after many times the pad still works', pad)
     if run.args.suppresses:
         return
+    # A trigger that does not come all the way back.
+    pad.set(lt=.08)
+    run.open(pad)
+    wiggle = Wiggle(pad)
+    rest(SETTLE)
+    pad.set(guide=1)
+    run.bar.wait('closed')
+    up = now()
+    pad.set(guide=0)
+    run.bar.wait('focus')
+    took = run.back('from the last button with a worn trigger', up)
+    run.check('a worn trigger does not keep the pad', took < 1 * base.SLOW, f'{took:.2f} s')
+    wiggle.stop()
+    run.let_go(pad)
+    rest(SETTLE)
     # A button that never comes up.
     run.open(pad)
     pad.set(x=1, lx=1)
@@ -768,6 +798,40 @@ def others(run):
     run.recognize()
 
 
+def layouts(run):
+    """A pad with its triggers where others have the right stick. What is held
+    when the bar opens does not make the one the other."""
+    if run.args.suppresses:
+        return print('    left out: there the bar leaves the pads alone')
+    first = run.pads[0]
+    for name, held, let_go in ('with a trigger held', dict(lt=1), dict(lt=0)), ('with worn triggers', dict(lt=.14, rt=.14), {}), (
+            'with a trigger and the right stick held', dict(lt=1, rx=1), dict(lt=0, rx=0)):
+        pad = SwappedPad(0x0F0D, 0x0066, 'HORI CO.,LTD. HORIPAD FPS PLUS 4', version=0x111)
+        try:
+            reader = Reader(run.seen, pad)
+            # Without udev SDL looks for new ones every three seconds.
+            rest(3.5)
+            pad.set(**held)
+            rest(SETTLE)
+            at = lambda codes: {code: reader.held.get(code, 0 if code in pad.TRIGGERS else 128) for code in codes}
+            run.open(first)
+            rest(SETTLE)
+            run.check(f'{name}: the sticks are in the middle in the game', set(at(pad.STICKS).values()) == {128}, at(pad.STICKS))
+            run.check(f'{name}: and the triggers at rest', set(at(pad.TRIGGERS).values()) == {0}, at(pad.TRIGGERS))
+            pad.set(**let_go)
+            run.tap(first, b=1)
+            start = now()
+            run.bar.wait('focus')
+            came = soon(lambda: pad.set(ly=.5) or pad.set(ly=0) or run.seen.since(start), 8)
+            run.check(f'{name}: the game has the pad again', came and now() - start < 1.5 * base.SLOW, f'{now() - start:.2f} s')
+            rest(SETTLE)
+            run.check(f'{name}: and no stick stays pushed', set(at(pad.STICKS).values()) == {128}, at(pad.STICKS))
+        finally:
+            pad.unplug()
+        rest(1)
+    run.recognize()
+
+
 def raw_hid(run):
     """Pads with a hidraw device. A grab does not hold back what the game reads
     there, so the bar must not use such a pad, and says so."""
@@ -828,7 +892,7 @@ def raw_hid(run):
             reader.wait()
 
 
-CHECKS = [everywhere, closing, pinned, lost, others, raw_hid]
+CHECKS = [everywhere, closing, pinned, lost, others, layouts, raw_hid]
 
 
 def main():

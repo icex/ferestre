@@ -25,7 +25,22 @@ type Number = unsafe extern "C" fn(Handle) -> u16;
 type Text = unsafe extern "C" fn(Handle) -> *const c_char;
 type Button = unsafe extern "C" fn(Handle, c_int) -> u8;
 type Axis = unsafe extern "C" fn(Handle, c_int) -> i16;
+type Bind = unsafe extern "C" fn(Handle, c_int) -> Bound;
 type Hint = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
+
+/// SDL_GameControllerButtonBind: what of the joystick a part of the controller
+/// is.
+#[repr(C)]
+struct Bound {
+    /// [`BOUND_TO_AXIS`], or something else.
+    kind: c_int,
+    number: c_int,
+    _more: c_int,
+}
+
+const BOUND_TO_AXIS: c_int = 2;
+/// The two directions of the right stick, as SDL numbers a controller's axes.
+const RIGHT_STICK_AXES: [c_int; 2] = [2, 3];
 
 const GAMECONTROLLER: u32 = 0x0000_2000;
 /// The vendor and product of the pad that Steam Input makes.
@@ -104,6 +119,7 @@ pub struct Pads {
     vendor: Option<Number>,
     product: Option<Number>,
     path: Option<Text>,
+    bind: Option<Bind>,
 }
 
 impl Pads {
@@ -141,6 +157,7 @@ impl Pads {
                     vendor: symbol(library, c"SDL_GameControllerGetVendor"),
                     product: symbol(library, c"SDL_GameControllerGetProduct"),
                     path: symbol(library, c"SDL_GameControllerPath"),
+                    bind: symbol(library, c"SDL_GameControllerGetBindForAxis"),
                 };
                 // SDL has no window of its own by which to tell whether this
                 // program is in front; whoever reads the pads decides that.
@@ -221,11 +238,23 @@ impl Pads {
                         id,
                         handle,
                         copy,
-                        device: hold::Pad::new(path),
+                        device: hold::Pad::new(path, self.right_stick(handle)),
                     });
                 }
             }
         }
+    }
+
+    /// Which of the joystick's axes are the controller's right stick.
+    fn right_stick(&self, handle: Handle) -> Option<[usize; 2]> {
+        let bind = self.bind?;
+        // Safety: as in `refresh`.
+        let [x, y] = RIGHT_STICK_AXES.map(|axis| unsafe { bind(handle, axis) });
+        let number = |to: Bound| match to.kind {
+            BOUND_TO_AXIS => usize::try_from(to.number).ok(),
+            _ => None,
+        };
+        Some([number(x)?, number(y)?])
     }
 
     fn samples(&self) -> Vec<Sample> {

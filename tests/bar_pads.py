@@ -48,6 +48,16 @@ time.sleep(600)
 
 
 class Pad:
+    MOVES = MOVES
+
+    def axis(self, code, high):
+        """Where it is when nobody touches it, how far it goes, and as the driver
+        of an Xbox 360 pad has them, its fuzz and flat."""
+        return 0, 0 if high == 255 else -high, high, *((16, 128) if high == 32767 else (0, 0))
+
+    def value(self, name, held):
+        return int(held * AXES[MOVES[name]])
+
     def __init__(self, vendor, product, name, more=(), version=0x110):
         self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
         fcntl.ioctl(self.fd, 0x40045564, EV_KEY)
@@ -55,11 +65,8 @@ class Pad:
         for code in (*BUTTONS.values(), *more):
             fcntl.ioctl(self.fd, 0x40045565, code)
         for code, high in AXES.items():
-            low = 0 if high == 255 else -high
-            # As the driver of an Xbox 360 pad has it.
-            fuzz, flat = (16, 128) if high == 32767 else (0, 0)
             fcntl.ioctl(self.fd, 0x40045567, code)
-            fcntl.ioctl(self.fd, 0x401C5504, struct.pack("<H2x6i", code, 0, low, high, fuzz, flat, 0))
+            fcntl.ioctl(self.fd, 0x401C5504, struct.pack("<H2x6i", code, *self.axis(code, high), 0))
         fcntl.ioctl(self.fd, 0x405C5503,
                     struct.pack("<4H80sI", 3, vendor, product, version, name.encode(), 0))
         fcntl.ioctl(self.fd, 0x5501)
@@ -81,7 +88,7 @@ class Pad:
             if name in BUTTONS:
                 event = EV_KEY, BUTTONS[name], value
             else:
-                event = EV_ABS, MOVES[name], int(value * AXES[MOVES[name]])
+                event = EV_ABS, self.MOVES[name], self.value(name, value)
             data += struct.pack("<qqHHi", 0, 0, *event)
         os.write(self.fd, data + struct.pack("<qqHHi", 0, 0, EV_SYN, 0, 0))
 
