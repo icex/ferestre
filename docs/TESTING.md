@@ -253,13 +253,13 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   with the stand-ins of `tests/test_bar_launch.py` for the game, Proton and
   Wine.
 
-The checks also lock the screen: `locking` with `tests/overlay/fake_logind.py` on
-a private system bus and with the X11 screen saver, `lockers` with i3lock and
-`tests/overlay/locker.py`, which nobody announces, over the open bar and over
-what is pinned. They go to another desktop or program with the bar or the chat
-open, change the Player during a call, show one controller twice as Steam Input
-does, and use the bar for more than half a minute with a controller alone, also
-with its stick stuck.
+The checks also lock the screen: `locking`, and `unlocking` during a call, with
+`tests/overlay/fake_logind.py` on a private system bus, the first also with the
+X11 screen saver, and `lockers` with i3lock and `tests/overlay/locker.py`, which
+nobody announces, over the open bar and over what is pinned. They go to another
+desktop or program with the bar or the chat open, change the Player during a
+call, show one controller twice as Steam Input does, and use the bar for more
+than half a minute with a controller alone, also with its stick stuck.
 `idle` measures processor time and wake-ups of the closed bar for half a
 minute each: with nothing pinned, with the counter, after opening the bar many
 times, and of the login's bar in a game, which waits for the controller's

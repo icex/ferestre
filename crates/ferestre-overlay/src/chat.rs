@@ -70,7 +70,11 @@ pub enum ToChat {
     },
     #[serde(rename = "hangup")]
     HangUp,
-    Lock,
+    /// The screen is being locked, or is free again. The chat keeps a call
+    /// muted in between.
+    Lock {
+        on: bool,
+    },
     GameGone,
     Quit,
 }
@@ -255,6 +259,10 @@ mod tests {
             r#"{"cmd":"hello","version":1,"player":null,"display":"x11","output":{"name":"DP-1","x":0,"y":5}}"#
         );
         assert_eq!(line(ToChat::HangUp), r#"{"cmd":"hangup"}"#);
+        assert_eq!(
+            line(ToChat::Lock { on: false }),
+            r#"{"cmd":"lock","on":false}"#
+        );
         assert_eq!(line(ToChat::GameGone), r#"{"cmd":"game-gone"}"#);
         assert_eq!(
             line(ToChat::Nav { key: "up" }),

@@ -143,6 +143,8 @@ struct ChatSide {
     ready: bool,
     /// It was told that its Player's last game is gone.
     game_gone: bool,
+    /// It was told that the screen is being locked, and not yet of the end.
+    locked: bool,
     /// Counts the programs started: events of an earlier one do not count.
     number: u32,
     place: Option<[i32; 4]>,
@@ -391,7 +393,8 @@ impl Bar {
     fn make_room_for_lock(self: &Rc<Self>) {
         let game = self.game.borrow().clone();
         let game = game.or_else(|| self.pin_game.borrow().clone());
-        self.tell_chat(ToChat::Lock);
+        self.chat.borrow_mut().locked = true;
+        self.tell_chat(ToChat::Lock { on: true });
         self.finish_close("locked");
         // Nothing of the game over a lock screen.
         self.drop_pins();
@@ -814,6 +817,11 @@ impl Bar {
         }
         self.ui.keep_focus();
         self.report_opened();
+        // The bar has the keyboard, which it would not get behind a locker.
+        // Nothing else says for sure that the screen is free.
+        if std::mem::take(&mut self.chat.borrow_mut().locked) {
+            self.tell_chat(ToChat::Lock { on: false });
+        }
         self.start_chat_if_shown();
         self.follow_page();
         if self.pads.borrow().is_some() {

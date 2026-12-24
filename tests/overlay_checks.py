@@ -1085,8 +1085,8 @@ def lockers(rig):
     child.wait()
 
 
-def locking(rig):
-    """Nothing of the bar over a lock screen, and the counter back after it."""
+def fake_logind(rig):
+    """What the returned function is given, logind says."""
     logind = subprocess.Popen([sys.executable, str(HERE / 'fake_logind.py')], env=rig.session.env, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     rig.session.children.append(logind)
@@ -1096,6 +1096,54 @@ def locking(rig):
         logind.stdin.write(line + '\n')
         logind.stdin.flush()
         rest(.5)
+    return logind, say
+
+
+LOCK, FREE = {'cmd': 'lock', 'on': True}, {'cmd': 'lock', 'on': False}
+
+
+def unlocking(rig):
+    """The chat keeps a call muted until it hears that the screen is free, and
+    the bar can have the call without the chat on screen."""
+    logind, say = fake_logind(rig)
+    heard = lambda *cmds: [line for line in told(rig) if line['cmd'] in cmds]
+    layout(rig)
+    (rig.chat / 'heard').write_text('')
+    rig.start()
+    rig.open()
+    rig.tab('Chat')
+    until('the chat window', lambda: heard('show'), 5)
+    rig.say(event='call', site='discord', state='active', muted=False)
+    rig.close()
+    # The call has buttons of its own now, and Chat's has moved.
+    rig.open()
+    rig.tab('Chat')
+    until('the chat to be closed', lambda: 'Chat' not in rig.now_open(), 5)
+    rig.close()
+    rig.check('without a lock the chat hears of none', not heard('lock'), heard('lock'))
+    (rig.chat / 'heard').write_text('')
+    for start, end in (('Lock', 'Unlock'), ('PrepareForSleep true', 'PrepareForSleep false')):
+        say(start)
+        rig.check(f'the chat hears of {start}', heard('lock') == [LOCK], heard('lock'))
+        say(end)
+        # After a sleep a locker may be there that says nothing. An open bar
+        # has the keyboard, which it would not get behind one.
+        rig.check(f'and is not told on {end} alone that it is over', heard('lock') == [LOCK], heard('lock'))
+        rig.open()
+        rest(.2)
+        rig.check(f'but once the bar is open after {end}', heard('lock', 'show') == [LOCK, FREE], heard('lock', 'show'))
+        rig.close()
+        rig.open()
+        rig.close()
+        rig.check('and only once', heard('lock') == [LOCK, FREE], heard('lock'))
+        (rig.chat / 'heard').write_text('')
+    logind.stdin.close()
+    logind.wait(5)
+
+
+def locking(rig):
+    """Nothing of the bar over a lock screen, and the counter back after it."""
+    logind, say = fake_logind(rig)
 
     def refused(what):
         rig.overlay.said().clear()
@@ -1190,6 +1238,9 @@ def locking(rig):
         rig.to_front('game')
         rig.open()
         rig.check('it opens again after that', True)
+        rest(.2)
+        heard = [line for line in told(rig) if line['cmd'] == 'lock']
+        rig.check('the chat heard of this locker, and that it is over', heard == [LOCK, FREE], heard)
         rig.close()
     logind.stdin.close()
     logind.wait(5)
@@ -1878,8 +1929,8 @@ def two_players(rig):
 
 # The last ones end the picture that stands for the game.
 CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, notice, lists, chat, again,
-          leaving, players, in_use, locking, lockers, service, workers, sound, launched, minimizing, desktops,
-          two_players)
+          leaving, players, in_use, locking, unlocking, lockers, service, workers, sound, launched, minimizing,
+          desktops, two_players)
 
 
 def run(rig):
