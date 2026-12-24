@@ -27,6 +27,7 @@ class Sites:
         self.pages = {}          # (host, path) -> html
         self.said = []           # [what, value] from the pages' own scripts
         self.asked = []          # (host, path, headers) of every request
+        self.down = False        # it hangs up without an answer
         self.sound = bytearray()
         self.taps = {}           # host -> everything its page recorded, from the first sample
         self.lock = threading.Lock()
@@ -53,6 +54,9 @@ class Sites:
                 url = urlsplit(self.path)
                 with outer.lock:
                     outer.asked.append((host, self.path, dict(self.headers)))
+                if outer.down:
+                    self.close_connection = True
+                    return None
                 if url.path == '/redirect':
                     return self.answer(302, Location=parse_qs(url.query)['to'][0])
                 if url.path == '/attached':

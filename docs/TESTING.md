@@ -285,8 +285,9 @@ tests/run-chat-tests.sh call-arch rules   # only these; --list names them
 - `units`: the crate's unit tests, formatting and lints. The crate is a
   workspace of its own, so `cargo test --workspace` does not include it.
 - `rules*`: addresses, redirects, frames, windows, downloads, permissions,
-  storage. `rules-devices` is a build with WebKit's made-up camera and screen.
-  Without those WebKit refuses them before the chat is asked.
+  storage, and a site that is down. `rules-devices` is a build with WebKit's
+  made-up camera and screen. Without those WebKit refuses them before the chat
+  is asked.
 - `call-arch`: a WebRTC call to itself, with a fake microphone in a private
   PipeWire. It listens at the far end: every mute is checked with a pitch that
   was never spoken before. It locks the screen in every way the chat listens to,

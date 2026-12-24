@@ -26,6 +26,18 @@ const GUARD: &str = "(() => {
                 { value: no, writable: false, configurable: false });
 })();";
 
+/// How a page that did not open looks. Everything is in the middle, and the
+/// link looks like the buttons above it.
+const FAILED: &str = "<!doctype html><meta charset=utf-8><style>
+html { height: 100%; background: #262628; color: #f3f3f4; font: 16px sans-serif; }
+body { min-height: 100%; margin: 0; padding: 0 24px; box-sizing: border-box; text-align: center;
+    display: flex; flex-direction: column; justify-content: center; align-items: center; }
+h1 { margin: 0; font-size: 1.2em; }
+p { margin: 12px 0 20px; color: #b9b9be; overflow-wrap: anywhere; }
+a { padding: 8px 16px; border-radius: 4px; background: #3c3c3e; color: inherit; text-decoration: none; }
+a:hover, a:focus { background: #49494b; }
+</style>";
+
 pub enum PageEvent {
     Capture(MediaCaptureState),
     /// The page at this address wants the microphone.
@@ -240,6 +252,22 @@ impl Page {
                 view.load_uri("about:blank");
                 page.refused(&address);
             }
+        });
+        // WebKit's own page for this is black text, here on dark grey.
+        let name = self.site.name;
+        view.connect_load_failed(move |view, _, address, error| {
+            // Not an error: another page came first, or the rules above.
+            if error.matches(NetworkError::Cancelled)
+                || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
+            {
+                return false;
+            }
+            let [link, why] = [address, error.message()].map(glib::markup_escape_text);
+            let page = format!(
+                "{FAILED}<h1>{name} did not open</h1><p>{why}</p><a href=\"{link}\">Try again</a>"
+            );
+            view.load_alternate_html(&page, address, None);
+            true
         });
         // No windows, dialogs or menus of the page's making over the game, and
         // no files in or out.

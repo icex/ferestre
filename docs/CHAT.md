@@ -59,6 +59,7 @@ What the player gets when something is missing:
 | The right to use it, as in most containers and where AppArmor or the kernel forbids user namespaces | The same, with "This system does not let Bubblewrap make a sandbox. The chat does not open websites without one." |
 | WebKitGTK 4.1, or `ferestre-chat-view` | No chat. `unavailable` names it. |
 | The GTK 3 `gtk-layer-shell`, on a desktop where the bar uses that | No chat. `unavailable` names it. |
+| The site, or the network | The page says why it did not open, with a button to try again. |
 
 ## The lines between the bar and the chat
 

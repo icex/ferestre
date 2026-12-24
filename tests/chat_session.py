@@ -315,6 +315,12 @@ class World:
         subprocess.run(['import', '-window', 'root', str(self.args.out / f'{name}.png')], env=self.env,
                        timeout=20, stderr=self.log)
 
+    def picture(self):
+        """The chat's window as rows of red, green and blue."""
+        shot = ['import', '-window', 'root', '-crop', f'{WIDTH}x{HEIGHT}+100+40', '-depth', '8', 'rgb:-']
+        data = subprocess.run(shot, env=self.env, capture_output=True, timeout=20, check=True).stdout
+        return np.frombuffer(data, np.uint8).reshape(HEIGHT, WIDTH, 3).astype(int)
+
     def question(self):
         """Waits until the chat asks about the microphone, between its tabs and
         the page. An answer that comes before that is for nothing."""
@@ -527,6 +533,31 @@ def rules(world):
 
     given = Path(f'{world.browser}.env').read_text().strip()
     check('the browser gets nothing that is meant for the pages', given == 'server= mark= rank=', given)
+
+    # A site that is down.
+    sites.down = True
+    chat.click(110, 25)
+
+    def button():
+        """The middle of the one on the page, below the chat's own."""
+        rows, columns = np.nonzero((world.picture()[80:] == (0x3c, 0x3c, 0x3e)).all(axis=2))
+        return len(rows) > 500 and (float(columns.mean()), 80 + float(rows.mean()))
+
+    try:
+        place = until('the button', button)
+        world.shot('down')
+        page = world.picture()[80:]
+        white, grey = (np.count_nonzero((abs(page - colour) < 24).all(axis=2))
+                       for colour in ((0xf3, 0xf3, 0xf4), (0xb9, 0xb9, 0xbe)))
+        check('a page that does not open says so in light letters', white > 100 and grey > 100, (white, grey))
+        sites.down = False
+        world.page("<script>say('again',location.href)</script>")
+        chat.click(*place)
+        check('and can be tried again there', world.said('again') == 'https://discord.com/app', sites.heard('again'))
+    except TimeoutError as error:
+        world.shot('down')
+        check('a page that does not open says so, with a button to try again', False, error)
+    sites.down = False
 
     # Downloads.
     for name, act in {'a download link': "a.href='/app';a.download='a.html'", 'an attachment': "a.href='/attached'",
