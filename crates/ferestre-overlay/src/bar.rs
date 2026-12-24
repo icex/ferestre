@@ -228,6 +228,8 @@ pub struct Bar {
     /// When the chat's window went away with the keyboard in it: see
     /// [`Bar::let_game_catch_up`].
     chat_gone: Cell<Option<Instant>>,
+    /// After that a layer-shell window let go of the keyboard for a moment.
+    asks_anew: Cell<bool>,
     pins: RefCell<Vec<Passive>>,
     /// The game they are over, or that the bar was last open over.
     pin_game: RefCell<Option<GameWindow>>,
@@ -320,6 +322,7 @@ impl Bar {
             chat: RefCell::default(),
             cut: RefCell::new(None),
             chat_gone: Cell::new(None),
+            asks_anew: Cell::new(false),
             pins: RefCell::default(),
             pin_game: RefCell::new(None),
             pin_round: Cell::new(0),
@@ -1294,16 +1297,19 @@ impl Bar {
         self.ui.set_in_chat(false);
     }
 
-    /// The chat's window went away with the keyboard in it, and the window
-    /// manager then offers that to the game. Wine first waits for the pointer,
-    /// which the bar has, and the game stands still until it gets it.
+    /// The chat's window went away with the keyboard in it, and the desktop then
+    /// offers that to the game. On X11 Wine first waits for the pointer, which
+    /// the bar has, and the game stands still until it gets it.
     fn let_game_catch_up(&self) {
         let had = {
             let chat = self.chat.borrow();
             chat.focused || chat.blurred
         };
-        if let (Shell::X11(grabber), true, Phase::Open) = (&self.shell, had, self.phase.get()) {
-            self.chat_gone.set(Some(Instant::now()));
+        if !had || self.phase.get() != Phase::Open {
+            return;
+        }
+        self.chat_gone.set(Some(Instant::now()));
+        if let Shell::X11(grabber) = &self.shell {
             grabber.free_pointer(&self.window);
             self.grabbed.set(Grabs {
                 pointer: false,
@@ -1312,30 +1318,47 @@ impl Bar {
         }
     }
 
-    /// Wine takes the focus too once it had the pointer, and the desktop has
-    /// the game in front then. The player did not go there.
+    /// Wine then takes the focus, and the desktop has the game in front. The
+    /// player did not go there.
     fn take_back_from_game(&self) {
-        let (Shell::X11(grabber), Some(since)) = (&self.shell, self.chat_gone.get()) else {
+        let Some(since) = self.chat_gone.get() else {
             return;
         };
+        if let (Shell::Layer(layer), true) = (&self.shell, self.asks_anew.take()) {
+            self.unfocused.set(0);
+            return layer.hold_keyboard(&self.window, !self.chat.borrow().focused);
+        }
         if since.elapsed() > CATCHES_UP_WITHIN {
             return self.chat_gone.set(None);
         }
         let game = self.game.borrow().as_ref().map(|game| game.id);
-        let elsewhere = self.lookup.active_client().filter(|id| Some(*id) != game);
-        if elsewhere.is_some() {
+        let in_front = self.lookup.active_client();
+        if in_front.is_some() && in_front != game {
             return;
         }
-        if self.lost_focus() {
-            self.take_input(grabber);
-            self.unfocused.set(0);
-        } else if self.ticks.get().is_multiple_of(2) {
-            // GNOME can miss one of these changes, and then gives the keys to
-            // a window of its own.
-            let active = self.lookup.active().ok().flatten();
-            if active != game && active != grabber.id(&self.window) {
-                grabber.renew_focus(&self.window);
+        let lost = self.lost_focus();
+        match &self.shell {
+            Shell::Layer(layer) if lost && in_front.is_some() => {
+                // KWin gives the keyboard to a window that begins to want it.
+                layer.hold_keyboard(&self.window, false);
+                self.asks_anew.set(true);
+                self.unfocused.set(0);
             }
+            Shell::Layer(_) => {}
+            Shell::X11(grabber) if lost => {
+                self.take_input(grabber);
+                self.unfocused.set(0);
+            }
+            Shell::X11(grabber) if self.lookup.nested && self.ticks.get().is_multiple_of(2) => {
+                // GNOME can miss one of these changes, and then gives the keys
+                // to a window of its own. In an X11 session the keys follow the
+                // focus, and a window manager would give that to the game again.
+                let active = self.lookup.active().ok().flatten();
+                if active != game && active != grabber.id(&self.window) {
+                    grabber.renew_focus(&self.window);
+                }
+            }
+            Shell::X11(_) => {}
         }
     }
 
