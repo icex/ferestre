@@ -1,4 +1,4 @@
-//! Asks Sway whether the game is still on screen.
+//! Asks Sway whether the game is still on screen, and how old it is.
 //!
 //! Sway leaves the keyboard with the panel when the player goes to another
 //! workspace, and shows the panel over that one. Neither Wayland nor X11 tells
@@ -14,6 +14,7 @@ use serde_json::Value;
 
 const MAGIC: &[u8] = b"i3-ipc";
 const GET_TREE: u32 = 4;
+const GET_VERSION: u32 = 7;
 /// Far above any real tree.
 const MAX_REPLY: u32 = 64 << 20;
 
@@ -34,6 +35,17 @@ impl Sway {
         let tree = ask(&mut *self.0.borrow_mut(), GET_TREE).ok()?;
         visible(&tree, window)
     }
+
+    /// Whether it draws a new surface under the older ones of the same layer,
+    /// and gives those the clicks. Sway did before 1.10.
+    pub fn puts_new_ones_under(&self) -> bool {
+        ask(&mut *self.0.borrow_mut(), GET_VERSION).is_ok_and(|version| is_old(&version))
+    }
+}
+
+/// What was made from Sway can count from 0 again, and is not meant.
+fn is_old(version: &Value) -> bool {
+    version["major"] == 1 && version["minor"].as_u64().is_some_and(|minor| minor < 10)
 }
 
 /// The header is the magic, then the length and the type in native byte order.
@@ -100,5 +112,20 @@ mod tests {
         assert_eq!(sway.shows(9), None);
         assert_eq!(visible(&tree, 7), Some(false));
         assert_eq!(visible(&tree, 8), None);
+    }
+
+    #[test]
+    fn knows_an_old_sway() {
+        for (major, minor, old) in [(1, 7, true), (1, 9, true), (1, 10, false), (1, 11, false)] {
+            let version = json!({"variant": "sway", "major": major, "minor": minor, "patch": 1});
+            assert_eq!(is_old(&version), old, "{version}");
+        }
+        for version in [
+            json!({"major": 0, "minor": 5}),
+            json!({"major": 2, "minor": 0}),
+            json!({"success": false}),
+        ] {
+            assert!(!is_old(&version), "{version}");
+        }
     }
 }

@@ -65,6 +65,8 @@ While the screen is locked nothing of the bar is shown, and it does not open.
 - What it needs from your system, and what happens without it, is in
   [DEPENDENCIES.md](DEPENDENCIES.md#the-in-game-bar-optional).
 - Games started with Steam's overlay kept do not get the bar.
+- On Sway before 1.10, which Ubuntu 24.04 has, there is no chat. That Sway would
+  show it under the bar.
 - With a runtime that cannot hold the controller back from the game
   (`input.bar-suppress`), the controller opens the bar and you use it with the
   mouse and keyboard. The same happens for one launch when Wine from an earlier

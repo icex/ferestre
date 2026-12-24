@@ -946,6 +946,10 @@ impl Bar {
         {
             return;
         }
+        if self.sway.as_ref().is_some_and(Sway::puts_new_ones_under) {
+            let reason = "It needs Sway 1.10 or newer. This one would show it under the bar.";
+            return self.chat_is_unavailable(reason.into());
+        }
         let display = match &self.shell {
             Shell::Layer(_) => "layer",
             Shell::X11(_) => "x11",
@@ -980,14 +984,18 @@ impl Bar {
                 });
             }
             Err(error) => {
-                let text = if error.kind() == std::io::ErrorKind::NotFound {
+                self.chat_is_unavailable(if error.kind() == std::io::ErrorKind::NotFound {
                     "Ferestre's chat program is not installed.".to_string()
                 } else {
                     format!("It did not start: {error}.")
-                };
-                self.set_chat_phase(ChatPhase::Unavailable(text));
+                });
             }
         }
+    }
+
+    fn chat_is_unavailable(&self, reason: String) {
+        emit(json!({"event": "chat-unavailable", "reason": reason}));
+        self.set_chat_phase(ChatPhase::Unavailable(reason));
     }
 
     fn chat_says(self: &Rc<Self>, event: FromChat) {
@@ -1003,7 +1011,7 @@ impl Bar {
             FromChat::Unavailable { reason } => {
                 self.leave_chat();
                 self.ui.drop_keyboard();
-                self.set_chat_phase(ChatPhase::Unavailable(reason));
+                self.chat_is_unavailable(reason);
             }
             // Its window is hidden.
             FromChat::Focused | FromChat::CloseRequest | FromChat::WantKeyboard { .. }

@@ -349,8 +349,9 @@ tests/run-preview-tests.sh ~/ferestre-preview install kwin   # only these; --lis
   `/proc` tells which files each of them has loaded, and that nothing is left
   running or mounted.
 - `sway`: the same on Ubuntu 24.04, with only what
-  [DEPENDENCIES.md](DEPENDENCIES.md) asks for. Its Sway 1.9 puts the chat under
-  the bar, so no page is opened there.
+  [DEPENDENCIES.md](DEPENDENCIES.md) asks for. Its Sway 1.9 is too old for the
+  chat in the bar, which has to say so. The chat is then started without the bar,
+  over the game, and opens its page there.
 - `frames`: the same program with Direct3D 9, whose frames the bar's Vulkan layer
   counts.
 

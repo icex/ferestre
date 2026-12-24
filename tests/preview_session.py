@@ -5,7 +5,7 @@ Installs the preview with the commands of its INSTALL.md, chooses the test
 runtime for a local game as the window does, and starts it with
 `ferestre.AppImage run`: the small Windows program of the overlay tests. Then it
 opens the in-game bar over it with `ferestre.AppImage bar toggle`, opens the chat
-and a page in it (which stays empty, there is no network), and ends the game.
+and a page in it (which only says so, there is no network), and ends the game.
 Which files the game, the bar and the chat run and have loaded is read from
 /proc. Every one must come from the runtime that was chosen, from the system, or
 from the AppImage the bar has mounted for itself, and in the end nothing may be
@@ -16,10 +16,6 @@ left running or mounted.
 --frames starts the program with Direct3D 9 instead and checks the frame
 counter. For a container of tests/run-preview-tests.sh; pictures and logs go to
 /out.
-
-If the bar does not hear the command, that is a failure, and the rest is checked
-with a bar started by hand as a launch starts it, `ferestre.AppImage bar overlay`,
-and told on its standard input.
 """
 import argparse
 import json
@@ -90,8 +86,7 @@ class Trial:
         (config / 'settings.toml').write_text('[in-game-bar]\nenabled = true\n')
         (config / 'runtime-selections.toml').write_text(
             f'[titles]\n"{PRODUCT}" = "{self.preview.runtimes / TEST_RUNTIME}"\n')
-        self.bar_log = self.own_log = home / '.local/state/ferestre/overlay.log'
-        self.by_hand = None
+        self.bar_log = home / '.local/state/ferestre/overlay.log'
 
     def lines(self, kind):
         """What the game wrote down of this kind, in order."""
@@ -175,23 +170,11 @@ class Trial:
             len(found) == 1 and found[0].startswith('/usr/lib')
         check(f'{library} is loaded from there', good, found)
 
-    def tell_the_bar(self, line):
-        if self.by_hand is None:
-            return subprocess.run([self.image, 'bar', 'toggle'], env=self.session.env, capture_output=True, text=True, timeout=60)
-        self.by_hand.stdin.write(line + '\n')
-        self.by_hand.stdin.flush()
-
-    def start_by_hand(self):
-        self.end_game()
-        if not self.bar_is_gone(30):
-            raise RuntimeError('the bar does not end after its last game')
-        self.bar_log = OUT / 'bar-by-hand.log'
-        with self.bar_log.open('w') as log:
-            self.by_hand = subprocess.Popen([self.image, 'bar', 'overlay'], env=self.session.env, text=True,
-                                            stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
-        until('the bar started by hand', lambda: self.said('ready'), 60)
-        self.start_game()
-        self.the_bar()
+    def toggle(self):
+        told = subprocess.run([self.image, 'bar', 'toggle'], env=self.session.env, capture_output=True, text=True,
+                              timeout=60)
+        if told.returncode != 0:
+            raise RuntimeError(f'`ferestre.AppImage bar toggle` is not heard: {told.stderr.strip()}')
 
     def open_the_bar(self):
         x, y, width, height = self.session.outputs[0][:4]
@@ -200,9 +183,7 @@ class Trial:
         check("the controller is the game's before the bar opens", self.paused() == 0)
         # Drawing the first time takes a busy machine longer than the bar gives itself.
         for attempt in range(1, 6):
-            told = self.tell_the_bar('open')
-            if told is not None and told.returncode != 0:
-                return check('`ferestre.AppImage bar toggle` is heard', False, told.stderr.strip())
+            self.toggle()
             until('the bar to open', lambda: self.said('opened') or len(self.said('closed')) >= attempt, 60)
             if self.said('opened'):
                 break
@@ -212,28 +193,49 @@ class Trial:
         time.sleep(1)
         check('the controller is kept from the game while it is open', self.paused() == 1)
         self.session.shot(OUT / 'bar.png')
-        return True
 
     def the_chat(self):
         x, y, width, height = self.said('opened')[-1]['buttons']['Chat']
         self.click(x + width / 2, y + height / 2)
+        if self.sway_is_old():
+            why = until('the bar to say why there is no chat', lambda: self.said('chat-unavailable'), 30)[-1]['reason']
+            self.session.shot(OUT / 'chat-not-here.png')
+            return check('this Sway would put the chat under the bar, so none is started and the bar says why',
+                         'Sway 1.10' in why and not processes('ferestre-chat'), why)
+        left, top, width = self.session.outputs[0][:3]
+        self.its_page((int(left + width / 2 - 200), int(top + 160)), self.bar_log)
+
+    def the_chat_alone(self):
+        """Over the game as the bar would start it, but without the bar."""
+        [(bar, _)] = processes('ferestre-overlay')
+        rows = Path(f'/proc/{bar}/environ').read_bytes().decode().split('\0')
+        env = dict(row.split('=', 1) for row in rows if '=' in row)
+        env.pop('LD_PRELOAD', None)  # The bar takes that out for its children.
+        log = OUT / 'chat-alone.log'
+        with log.open('w') as file:
+            chat = subprocess.Popen([self.mount / 'usr/bin/ferestre-chat'], env=env, stdin=subprocess.PIPE, stdout=file,
+                                    stderr=file, text=True, start_new_session=True)
+        for line in ({'cmd': 'hello', 'version': 1, 'player': None, 'display': 'layer'},
+                     {'cmd': 'place', 'x': 100, 'y': 40, 'width': 440, 'height': 600}, {'cmd': 'show'}):
+            chat.stdin.write(json.dumps(line) + '\n')
+        chat.stdin.flush()
+        self.its_page((140, 65), log)
+        chat.stdin.close()
+        check('the chat ends with its standard input', chat.wait(30) == 0, chat.returncode)
+
+    def its_page(self, tab, log):
         [(pid, exe), *_] = until("the chat's window program", lambda: processes('ferestre-chat-view'), 60)
         check("the chat runs from the bar's mount", Path(exe).parents[2] == self.mount, exe)
         until('its library', lambda: loaded(pid, 'libgtk-layer-shell'), 30)
         self.uses(pid, 'libgtk-layer-shell')
-        left, top, width = self.session.outputs[0][:3]
-        tab = (int(left + width / 2 - 200), int(top + 160))
         shown, end = False, time.monotonic() + 60
         while not shown and time.monotonic() < end:
             # The tabs, once the empty page is gone that it tries WebKit's sandbox with.
             time.sleep(2)
             shown = max(self.session.shot(OUT / 'chat.png').getpixel((tab[0] - 25, tab[1] - 10))) > 50
             shown = shown and not processes('WebKitWebProcess')
-        bad = [line for line in self.bar_log.read_text().splitlines() if 'unavailable' in line or 'chat-error' in line]
+        bad = [line for line in log.read_text().splitlines() if 'unavailable' in line or 'chat-error' in line]
         check('it does not say that it cannot work here', not bad and processes('ferestre-chat-view'), bad)
-        if self.args.session == 'sway' and self.sway_is_old():
-            # It draws the newest layer surface first, and gives the clicks to the bar.
-            return print('note this Sway puts the chat under the bar, so a page cannot be opened')
         check('its tabs are there', shown)
         end = time.monotonic() + 60
         while not processes('WebKitWebProcess') and time.monotonic() < end:
@@ -243,6 +245,8 @@ class Trial:
         check("a page runs, in WebKit's sandbox", processes('WebKitWebProcess') and processes('bwrap'))
 
     def sway_is_old(self):
+        if self.args.session != 'sway':
+            return False
         version = subprocess.check_output(['sway', '--version'], text=True).split()[2]
         return tuple(map(int, version.split('-')[0].split('.')[:2])) < (1, 10)
 
@@ -258,8 +262,6 @@ class Trial:
 
     def the_end(self):
         self.end_game()
-        if self.by_hand is not None:
-            self.tell_the_bar('quit')
         gone = self.bar_is_gone(60)
         time.sleep(2)
         left = [exe for name in ('ferestre', 'ferestre-overlay', 'ferestre-chat', 'ferestre-chat-view', 'WebKitWebProcess')
@@ -274,14 +276,14 @@ class Trial:
         if self.args.frames:
             self.the_counter()
         else:
-            if not self.open_the_bar():
-                self.start_by_hand()
-                self.open_the_bar()
+            self.open_the_bar()
             self.the_chat()
-            self.tell_the_bar('close')
+            self.toggle()
             until('the bar to close', lambda: self.said('opened') and self.said('closed')
                   and self.said('closed')[-1]['reason'] != 'no-input', 20)
             check("it closes again, and the controller is the game's", self.paused() == 0, self.said('closed')[-1])
+            if self.sway_is_old():
+                self.the_chat_alone()
         self.the_end()
 
 
@@ -310,8 +312,8 @@ def main():
                 print('no picture:', problem)
         finally:
             trial.session.finish()
-            if trial.own_log.exists():
-                shutil.copy(trial.own_log, OUT)
+            if trial.bar_log.exists():
+                shutil.copy(trial.bar_log, OUT)
     finish()
 
 

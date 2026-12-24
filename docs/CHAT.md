@@ -59,6 +59,7 @@ What the player gets when something is missing:
 | The right to use it, as in most containers and where AppArmor or the kernel forbids user namespaces | The same, with "This system does not let Bubblewrap make a sandbox. The chat does not open websites without one." |
 | WebKitGTK 4.1, or `ferestre-chat-view` | No chat. `unavailable` names it. |
 | The GTK 3 `gtk-layer-shell`, on a desktop where the bar uses that | No chat. `unavailable` names it. |
+| Sway 1.10 or newer, on Sway | No chat. The bar does not start it, and says so: see [below](#what-the-desktop-needs-from-the-bar). |
 | The site, or the network | The page says why it did not open, with a button to try again. |
 
 ## The lines between the bar and the chat
@@ -102,6 +103,9 @@ count as one.
   chat's window stays until the bar has the keyboard, for a second at most, and
   after a `hide` alone for 150 ms.
 - **Sway** needs the bar on `overlay`, because `top` is under a fullscreen game.
+  Before 1.10 it draws the newest surface of a layer under the others, and gives
+  those the clicks. The chat would be there but out of sight, so the bar does not
+  start it.
 - **Every desktop** needs a moment to give the bar the keyboard back, and a busy
   one more than that. The bar should wait for a second before it takes itself for
   "switched away from".

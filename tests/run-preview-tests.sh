@@ -16,8 +16,8 @@
 #   kwin            the installed AppImage starts a small Windows program with
 #                   the test runtime on Arch's KWin; the bar opens over it, and
 #                   its chat a page. What they have loaded is read from /proc
-#   sway            the same on Ubuntu 24.04, whose Sway puts the chat under the
-#                   bar, so that no page is opened there
+#   sway            the same on Ubuntu 24.04, whose Sway is too old for the chat:
+#                   the bar has to say so, and the chat is tried without the bar
 #   frames          the frame counter with a Direct3D 9 program
 #
 # Needs a local Docker, and about 4 GB while a desktop runs. WORK (default
