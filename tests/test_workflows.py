@@ -231,12 +231,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('cargo test --locked --manifest-path crates/ferestre-chat/Cargo.toml', bar)
         self.assertIn('native/bar-layer/build.sh build/bar-layer', bar)
         self.assertIn('packaging/layer-shell/build.sh build/layer-shell', bar)
-        # 32-bit games too, and never the chat with pretend devices.
+        # 32-bit games too, and never the chat with what only its tests have.
         layer = next(s for s in jobs['bar']['steps'] if 'bar-layer' in s.get('run', ''))
         self.assertEqual(layer['env']['BAR_LAYER_32'], '1')
         for path in [*WORKFLOWS, REPO / 'packaging/preview/build-preview.sh',
                      REPO / 'packaging/aur/ferestre-git/PKGBUILD']:
-            self.assertNotRegex(path.read_text(), r'--all-features|--features[ =]\S*pretend',
+            self.assertNotRegex(path.read_text(), r'--all-features|--features[ =]\S*(pretend|second-site)',
                                 path.name)
 
         stage = next(s['run'] for s in jobs['build']['steps']

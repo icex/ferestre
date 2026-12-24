@@ -196,6 +196,13 @@ class InGameBarTests(Builds):
         self.view.write_bytes(b'\0webkit_settings_set_enable_mock_capture_devices\0')
         self.refuse('built for tests, with pretend devices')
 
+    def test_a_chat_with_the_made_up_site_is_never_packed(self):
+        source = (REPO / 'crates/ferestre-chat/src/sites.rs').read_text()
+        self.assertRegex(source, r'feature = "second-site"\)\)\]\s*Site \{\s*id: "other",\s*name: "Other",\s*'
+                                 r'start: "https://other\.example/')
+        self.view.write_bytes(b'\0https://other.example/play\0')
+        self.refuse('built for tests, with a made-up site')
+
 
 if __name__ == '__main__':
     unittest.main()

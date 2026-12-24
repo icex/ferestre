@@ -387,6 +387,10 @@ else
             die "$CHAT_VIEW was built for tests, with pretend devices" \
                 "build it again without --features pretend-devices"
         fi
+        if grep -qa https://other.example/ "$CHAT_VIEW"; then
+            die "$CHAT_VIEW was built for tests, with a made-up site" \
+                "build it again without --features second-site"
+        fi
         say "chat: $CHAT_BIN"
         install -m 0755 "$CHAT_BIN"  "$APPDIR/usr/bin/ferestre-chat"
         install -m 0755 "$CHAT_VIEW" "$APPDIR/usr/bin/ferestre-chat-view"

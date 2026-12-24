@@ -19,6 +19,9 @@ view = ["dep:futures-channel", "dep:futures-util", "dep:gtk", "dep:gdkx11", "dep
 # For tests only: a camera, microphone and screen that WebKit makes up, so that
 # there is something to refuse. Never in a package.
 pretend-devices = ["view"]
+# For tests only: a made-up site beside Discord, for what one site must not be
+# able to do to another. Never in a package.
+second-site = ["view"]
 
 [lib]
 name = "ferestre_chat"

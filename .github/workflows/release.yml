@@ -228,7 +228,7 @@ jobs:
       - name: Test the chat
         run: cargo test --locked --manifest-path crates/ferestre-chat/Cargo.toml
 
-      # Never with a feature: pretend-devices is for tests only.
+      # Never with a feature: they are for tests only.
       - name: Build the chat
         run: cargo build --locked --release --manifest-path crates/ferestre-chat/Cargo.toml
 

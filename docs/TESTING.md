@@ -68,7 +68,7 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_game_session.py` | display path, HDR and performance-profile selection |
 | `test_no_nvidia_urls.py` | no address of an NVIDIA file anywhere in the repository (also its own `guards` workflow) |
 | `test_build_dlssnr.py` | `scripts/build-dlssnr.sh`: the pinned DLSSNR-AMD commit, the packaged layout, and no NVIDIA model in it |
-| `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices is refused |
+| `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins, signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices or the made-up site is refused |
 | `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in Wine's drivers for controllers and for X11, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
@@ -335,7 +335,10 @@ button. `shots` judges nothing; look at the pictures in
 
 **`tests/run-chat-tests.sh`** runs `ferestre-chat` ([CHAT.md](CHAT.md)) in
 containers without a way to the internet. `tests/chat/sites.py` answers for the
-real sites' names, with a certificate made for the run. It needs Docker.
+real site's name, with a certificate made for the run. It needs Docker. Most runs
+use a build with a made-up second site (`--features second-site`), as one site
+must not get at another; `kwin`, `sway`, `gnome`, `x11` and the `-mixed` ones
+have the chat as it is shipped.
 
 ```sh
 tests/run-chat-tests.sh                   # everything
@@ -385,7 +388,7 @@ wait long for what must come, so load makes them slow and not wrong. The
 exception is the bar itself, which closes if the desktop takes too long to give
 it the keyboard: `and leaves the bar open` can fail for that reason alone.
 
-It does not contact Xbox or Discord, and does not show that they work.
+It does not contact Discord, and does not show that it works.
 
 ### A preview, before anybody installs it
 
@@ -574,6 +577,34 @@ unit tests: `cargo test -p ferestre-core bar::`. The latter run
 `crates/ferestre-core/tests/fixtures/fake-social-client.sh` in place of the
 Xodus client, with every answer and failure it can give; no account and no
 network is involved.
+
+For the client's `social` commands (`bar/social/people.rs`) that script hands
+over to **`fake-social-v2.py`** beside it, which needs Python 3 and has two
+accounts with invented people, requests, chats, parties and invites. To use both
+in a test of a view, make a folder for the run and in it
+
+- a link `client` to `fake-social-client.sh`: that is the client's program,
+- `capabilities` with `"friends-v1","social-v2"`,
+- `profiles` with
+  `{"id":"abababababababababababababababab","label":"Anna"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","label":"Ben"}`.
+
+A change is kept, so who is accepted is a friend in the next answer. `social.json`
+in that folder, which can be written at any time, makes answers slow or wrong, for
+all or for one account, and `world.json` is what there is: `{"friends": {"wait":
+2.5}, "accept": {"code": "timeout"}}`. `asked` has a line for each call, with what
+came in on stdin. The head of the script says it all. By hand:
+
+```sh
+echo '{"xuid":"2500000000000002"}' | ./client --profile abababababababababababababababab social person
+```
+
+The tests of `bar/xbox_page.rs` use scripts for browsers. One test is left out
+unless it is asked for, because it opens the real browser of the machine. Run it in
+a container with Chromium, an X server and no network:
+
+```sh
+cargo test -p ferestre-core --lib -- --ignored --nocapture a_real_browser
+```
 
 **`tests/run-bar-audio-tests.sh`** checks the volume control on a private
 PipeWire, WirePlumber and pipewire-pulse in a container without a network. A
