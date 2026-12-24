@@ -6,7 +6,7 @@ Three release trains, all driven by tags and nothing else:
 |---|---|---|
 | `v<version>`, e.g. `v0.1.14` | `.github/workflows/release.yml` | the launcher: `ferestre-<version>-x86_64.tar.zst`, `ferestre-<version>-x86_64.AppImage`, `SHA256SUMS` |
 | `runtime-<version>`, e.g. `runtime-11.0.20260907` | `.github/workflows/runtime.yml` | the patched Proton: `ferestre-runtime-<version>.tar.xz`, `SHA256SUMS` |
-| `dlssnr-<version>`, e.g. `dlssnr-0.0.9` | `.github/workflows/dlssnr.yml` | the DLSSNR-AMD Linux package: `ferestre-dlssnr-<version>-x86_64.tar.gz`, `ferestre-dlssnr-<version>-i686.tar.gz`, `SOURCES.txt`, `SHA256SUMS`; never marked latest |
+| `dlssnr-<version>`, e.g. `dlssnr-0.0.9.1` | `.github/workflows/dlssnr.yml` | the DLSSNR-AMD Linux package: `ferestre-dlssnr-<version>-x86_64.tar.gz`, `ferestre-dlssnr-<version>-i686.tar.gz`, `SOURCES.txt`, `SHA256SUMS`; never marked latest |
 
 Every published file has a minisign signature beside it, `<file>.minisig`. The
 launcher checks a runtime's signature against the public key built into it
@@ -192,29 +192,43 @@ workflow by hand with *Run workflow*. The result is unsigned.
 ### Bumping DLSSNR-AMD
 
 The neural rendering package is built from an exact upstream commit, never a
-branch, and published under its own tag so the launcher can pin it:
+branch, and published under its own tag so the launcher can pin it. The
+OptiScaler and ReShade in it are pinned beside that commit and can be bumped
+alone:
 
-1. Edit `packages.dlssnr-amd` in `sources.lock.json` (repository, full
-   commit hash, version); `python3 tests/test_source_pins.py` checks the
-   shape. Optionally build it locally first with
+1. Edit `packages.dlssnr-amd` in `sources.lock.json`:
+
+   - `repository`, `commit` (the full hash) and `version`: DLSSNR-AMD itself.
+   - `hosts`: OptiScaler and ReShade. For each the download (`version`, `url`,
+     `sha256`) and the source it was built from (`repository`, `commit`, and
+     its licence file there with its SHA-256).
+   - `package_version`: Ferestre's own number for the result, which the tag
+     and the file names carry. It is `version`, or `version` and one more
+     number. Raise it for every release, also when only a host changed: a
+     game's copy is installed again only when this number differs.
+
+   `python3 tests/test_source_pins.py` checks the shape and lists the texts
+   (`NOTICE`, the docs, the workflow) that still name the old versions.
+   Optionally build it locally first with
    `scripts/build-dlssnr.sh <empty dir>` (Docker or Podman, network, tens of
    minutes). A change to `sources.lock.json` on `main` also starts the
    runtime workflow, but when the runtime pins did not move it only checks
    and repackages the dist main already built (a few minutes).
 2. Merge to `main`, then tag `dlssnr-<version>` with exactly the pinned
-   version; the build refuses a tag that disagrees with the lock:
+   `package_version`; the build refuses a tag that disagrees with the lock:
 
    ```sh
-   git tag -a dlssnr-0.0.9 -m 'DLSSNR-AMD 0.0.9 (9503f6b) for Ferestre' && git push origin dlssnr-0.0.9
+   git tag -a dlssnr-0.0.9.1 -m 'what changed' && git push origin dlssnr-0.0.9.1
    ```
 
 3. Approve `publish`. The release is created with `--latest=false`, so the
    README's "latest release" link stays on the launcher.
 4. Download `SHA256SUMS`, check it lists both tarballs and `SOURCES.txt`,
-   verify the `.minisig` files, and put each tarball's URL and SHA-256 into
-   the pinned constants in `crates/ferestre-core/src/neural/package.rs`. The
-   launcher trusts that pinned hash, not a rebuild: the compiled Windows files
-   are not byte-identical between builds.
+   verify the `.minisig` files, and put the version and each tarball's URL and
+   SHA-256 into the pinned constants in
+   `crates/ferestre-core/src/neural/package.rs`. The launcher trusts that
+   pinned hash, not a rebuild: the compiled Windows files are not
+   byte-identical between builds.
 
 No NVIDIA file is in the package; `scripts/build-dlssnr.sh` refuses a tarball
 holding a model or a weight file derived from one, and

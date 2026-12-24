@@ -69,6 +69,28 @@ class SourcePinsTests(unittest.TestCase):
             'a nightly from another commit':lambda d:optiscaler(d).update(commit='a'*40),
         }.items():
             with self.subTest(change=name),self.assertRaises(ValueError):load(change)
+    def test_no_text_names_another_version_than_the_lock(self):
+        pin=pins_module.load_packages()['dlssnr-amd'];optiscaler=pin['hosts']['optiscaler'];reshade=pin['hosts']['reshade']
+        # What an old release or plan was about stays as it was written.
+        tracked=subprocess.check_output(['git','-C',str(ROOT),'ls-files','NOTICE','*.md','*.yml','*.sh'],text=True).splitlines()
+        texts={name:' '.join((ROOT/name).read_text().split()) for name in tracked
+               if not name.startswith(('docs/RELEASE-','docs/superpowers/'))}
+        neural=texts.pop('docs/NEURAL-RENDERING.md')
+        for name,text in {**texts,'docs/NEURAL-RENDERING.md':neural}.items():
+            with self.subTest(text=name):
+                self.assertLessEqual(set(re.findall(r'nightly-\d{8}',text)),{optiscaler['version']})
+                self.assertLessEqual(set(re.findall(r'ReShade (\d+(?:\.\d+)+)',text)),{reshade['version']})
+        for name,text in texts.items():
+            with self.subTest(tag_in=name):
+                self.assertLessEqual(set(re.findall(r'dlssnr-(\d+(?:\.\d+)+)',text)),{pin['package_version']})
+        for said in (optiscaler['version'],optiscaler['commit'],reshade['version'],reshade['commit']):
+            self.assertIn(said,texts['NOTICE'])
+        self.assertIn('Package '+pin['package_version']+' holds DLSSNR-AMD '+pin['version']+' ',neural)
+        for said in ('OptiScaler '+optiscaler['version'],'ReShade '+reshade['version']):self.assertIn(said,neural)
+        # The release a Ferestre built from this tree downloads, which can be an older one.
+        launcher=(ROOT/'crates/ferestre-core/src/neural/package.rs').read_text()
+        downloads=re.search(r'PINNED_VERSION: &str = "([^"]+)"',launcher)[1]
+        self.assertEqual(set(re.findall(r'dlssnr-(\d+(?:\.\d+)+)',neural)),{downloads})
     def test_components_still_require_exactly_the_six_forks(self):
         self.assertEqual(set(pins_module.load()),pins_module.NAMES)
     def test_the_package_command_prints_one_field(self):

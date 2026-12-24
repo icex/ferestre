@@ -167,12 +167,15 @@ class WorkflowTests(unittest.TestCase):
         workflow = load(REPO / '.github/workflows/dlssnr.yml')
         text = '\n'.join(runs(workflow['jobs']['build']))
         self.assertIn('scripts/build-dlssnr.sh out', text)
+        self.assertIn('version=$(python3 scripts/source-pins.py package dlssnr-amd package_version)', text)
         self.assertIn('The tag must be on main',
                       [s.get('name') for s in workflow['jobs']['build']['steps']])
         self.assertNotIn('${{', text)
         publish = next(t for t in runs(workflow['jobs']['publish']) if 'gh release create' in t)
         # The README's "latest release" link must keep pointing at the AppImage.
         self.assertIn('--latest=false', publish)
+        # The notes name what is inside from the build's own list.
+        self.assertIn('out/SOURCES.txt)', publish)
 
     def test_the_dlssnr_build_sums_every_file_it_writes(self):
         text = (REPO / 'scripts/build-dlssnr.sh').read_text()
@@ -514,19 +517,22 @@ class WorkflowTests(unittest.TestCase):
                             'tests/test_no_nvidia_urls.py', 'tests/test_build_dlssnr.py'):
                 self.assertIn(pattern, triggers[event]['paths'], event)
 
-    def test_the_nvidia_url_guard_runs_on_every_change(self):
+    def test_the_guards_run_on_every_change(self):
         # rust.yml is path-filtered, and a docs- or README-only change is the
-        # likeliest place for such a URL, so the guard has an unfiltered home.
+        # likeliest place for such a URL or an old version, so the guards have
+        # an unfiltered home.
         workflow = load(REPO / '.github/workflows/guards.yml')
         triggers = workflow[True]
         for event in ('push', 'pull_request'):
             self.assertIn(event, triggers)
             self.assertFalse(triggers[event], f'{event} must not be filtered by path or branch')
-        job = workflow['jobs']['no-nvidia-urls']
-        self.assertNotIn('if', job)
-        self.assertIn('python3 tests/test_no_nvidia_urls.py', list(runs(job)))
-        for step in job['steps']:
-            self.assertNotIn('if', step, step.get('name'))
+        for name, script in (('no-nvidia-urls', 'tests/test_no_nvidia_urls.py'),
+                             ('pinned-versions', 'tests/test_source_pins.py')):
+            job = workflow['jobs'][name]
+            self.assertNotIn('if', job)
+            self.assertIn('python3 ' + script, list(runs(job)))
+            for step in job['steps']:
+                self.assertNotIn('if', step, step.get('name'))
 
     def test_namespace_tests_cannot_skip_in_ci(self):
         # stop.rs and the image-view tests skip where unprivileged user

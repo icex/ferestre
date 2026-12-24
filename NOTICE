@@ -79,14 +79,16 @@ DLSSNR-AMD package (released as dlssnr-<version>, not in this tree)
   https://github.com/TheAutomatic/DLSSNR-AMD         MIT
 
   scripts/build-dlssnr.sh builds DLSSNR-AMD's Linux package from the upstream
-  commit pinned in sources.lock.json (`packages`), unmodified, and the
-  dlssnr-* releases host it. The package bundles, each with its licence text
-  beside it:
-    OptiScaler      GPL-3.0, shipped unmodified from its nightly-20261030
+  commit pinned in sources.lock.json (`packages`), unmodified, with the
+  OptiScaler and ReShade pinned there, and the dlssnr-* releases host it. The
+  package bundles, each with its licence text beside it:
+    OptiScaler      GPL-3.0, shipped unmodified from its nightly-20261224
                     release; source:
                     https://github.com/optiscaler/OptiScaler
-                    at e7e3872d410f704479d94d318d68d163b6b58947
-    ReShade         BSD-3-Clause
+                    at d2fd6af9882fe1207a6ebf215c3fc630a380b868
+    ReShade         BSD-3-Clause, shipped unmodified from its 6.9.1 release;
+                    source: https://github.com/crosire/reshade
+                    at 564c6c1b0c5fe5861ce3adc3ce8573ef9ecd492a
     Vulkan-Loader   Apache-2.0, with its changes in vulkan/PATCHES.diff
     DLSS5-Feeder, vort_Shaders, Dear ImGui, Inter   their own licences
   Its SOURCES.txt lists the sources. No NVIDIA file is in the package or in

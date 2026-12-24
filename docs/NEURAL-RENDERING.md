@@ -33,6 +33,10 @@ checked by its SHA-256 (the `dlssnr-0.0.9` release). To use a package you
 built yourself instead, set `FERESTRE_DLSSNR_PACKAGE_DIR` to the output folder
 of a local `scripts/build-dlssnr.sh` run.
 
+A package has a number of its own, which `ferestre neural status` shows.
+Package 0.0.9.1 holds DLSSNR-AMD 0.0.9 and the two programs that load it into a
+game: OptiScaler nightly-20261224 and ReShade 6.9.1 with add-on support.
+
 ## Setting it up
 
 ```sh

@@ -1,10 +1,11 @@
 # The DLSSNR-AMD package's release train: rare, and never the "latest" release.
 #
 # Builds the Linux package of DLSSNR-AMD (x86_64 and i686) from the upstream
-# commit pinned in sources.lock.json (`packages.dlssnr-amd`), with
-# scripts/build-dlssnr.sh, in the container image upstream's own release job
-# uses. ferestre-core downloads these tarballs by a SHA-256 pinned in its
-# source, so the signature is a second check, not the only one.
+# commit, OptiScaler and ReShade pinned in sources.lock.json
+# (`packages.dlssnr-amd`), with scripts/build-dlssnr.sh, in the container image
+# upstream's own release job uses. ferestre-core downloads these tarballs by a
+# SHA-256 pinned in its source, so the signature is a second check, not the
+# only one.
 #
 # No NVIDIA file is in either tarball: the build refuses a tarball holding a
 # model, and the launcher extracts the model from the person's own
@@ -23,10 +24,11 @@
 #
 # Cutting a package release, after the pin in sources.lock.json is on main:
 #
-#   git tag -a dlssnr-0.0.9 -m 'DLSSNR-AMD 0.0.9 (9503f6b) for Ferestre' && git push origin dlssnr-0.0.9
+#   git tag -a dlssnr-0.0.9.1 -m 'what changed' && git push origin dlssnr-0.0.9.1
 #
-# The tag's version must be the pinned `version`. The release is created with
-# --latest=false so the README's "latest release" link stays on the launcher.
+# The tag's version must be the pinned `package_version`. The release is created
+# with --latest=false so the README's "latest release" link stays on the
+# launcher.
 name: DLSSNR-AMD package
 
 on:
@@ -73,14 +75,14 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          version=$(python3 scripts/source-pins.py package dlssnr-amd version)
+          version=$(python3 scripts/source-pins.py package dlssnr-amd package_version)
           commit=$(python3 scripts/source-pins.py package dlssnr-amd commit)
           # A tag names the version it publishes; it must be the pinned one,
           # or the signatures would carry a version the tarballs do not.
           if [ "$GITHUB_REF_TYPE" = tag ]; then
               tag_version=${GITHUB_REF_NAME#dlssnr-}
               if [ "$tag_version" != "$version" ]; then
-                  echo "::error::the tag $GITHUB_REF_NAME says $tag_version, but sources.lock.json pins DLSSNR-AMD $version"
+                  echo "::error::the tag $GITHUB_REF_NAME says $tag_version, but sources.lock.json has package_version $version"
                   exit 1
               fi
           fi
@@ -95,7 +97,7 @@ jobs:
         env:
           VERSION: ${{ steps.build.outputs.version }}
         run: |
-          msg="DLSSNR-AMD $VERSION was built by a manual run and is UNSIGNED and unpublished. Only a dlssnr-* tag signs and publishes."
+          msg="The DLSSNR-AMD package $VERSION was built by a manual run and is UNSIGNED and unpublished. Only a dlssnr-* tag signs and publishes."
           echo "::notice::$msg"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
@@ -164,18 +166,20 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" out/* \
             --latest=false \
-            --title "DLSSNR-AMD $VERSION for Ferestre" \
+            --title "DLSSNR-AMD package $VERSION for Ferestre" \
             --notes "
-          The Linux package of DLSSNR-AMD $VERSION that Ferestre's experimental
-          neural rendering installs (\`ferestre neural\`). Ferestre downloads
-          these tarballs itself and checks them against a SHA-256 built into
-          the launcher; each file also has a minisign signature beside it
+          The Linux package of DLSSNR-AMD that Ferestre's experimental neural
+          rendering installs (\`ferestre neural\`). Ferestre downloads these
+          tarballs itself and checks them against a SHA-256 built into the
+          launcher; each file also has a minisign signature beside it
           (\`.minisig\`).
 
           Built from the upstream commit
           \`$COMMIT\` of https://github.com/TheAutomatic/DLSSNR-AMD, pinned in
           \`sources.lock.json\` at this tag, by \`scripts/build-dlssnr.sh\`.
-          \`SOURCES.txt\` lists the sources.
+          What is inside, and where its source is (also in \`SOURCES.txt\`):
+
+          $(sed -n '/https:/s/^/- /p' out/SOURCES.txt)
 
           **No NVIDIA file is included.** The model is extracted at install
           time from your own \`nvngx_dlssnr.dll\`.
@@ -185,8 +189,8 @@ jobs:
           | Component | Licence |
           |---|---|
           | DLSSNR-AMD | MIT |
-          | OptiScaler (nightly-20261030, unmodified) | GPL-3.0; source: https://github.com/optiscaler/OptiScaler at \`e7e3872d410f704479d94d318d68d163b6b58947\` |
-          | ReShade 6.8.0 | BSD-3-Clause |
+          | OptiScaler | GPL-3.0; its source is in the list above |
+          | ReShade | BSD-3-Clause |
           | Vulkan-Loader v1.4.357 | Apache-2.0; the changes are in \`vulkan/PATCHES.diff\` |
 
           Each licence text is inside the tarball beside the component.
