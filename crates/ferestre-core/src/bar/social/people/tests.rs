@@ -1,0 +1,868 @@
+use super::super::{pictures::Miss, saved, Timing};
+use super::*;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+/// The two accounts of `tests/fixtures/fake-social-v2.py`.
+const ANNA: &str = "abababababababababababababababab";
+const BEN: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+const AMBER: &str = "2500000000000001";
+const MAPLE: &str = "2500000000000002";
+const COMET: &str = "2500000000000003";
+const CAT: &str = "2500000000000004";
+const KITE: &str = "2500000000000020";
+const BOAT: &str = "2500000000000021";
+const GLASS: &str = "2500000000000030";
+const LANTERN: &str = "2500000000000041";
+
+fn id(number: &str) -> PersonId {
+    PersonId::try_from(number.to_string()).unwrap()
+}
+
+/// A folder with the fake client in it.
+struct Client(tempfile::TempDir);
+
+impl Client {
+    fn new() -> Client {
+        let client = Client(tempfile::tempdir().unwrap());
+        let program = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fake-social-client.sh"
+        );
+        std::os::unix::fs::symlink(program, client.path("client")).unwrap();
+        client.set("capabilities", r#""friends-v1","social-v2""#);
+        let profile = |id, name| json!({"id": id, "label": name}).to_string();
+        let profiles = [profile(ANNA, "Anna"), profile(BEN, "Ben")];
+        client.set("profiles", &profiles.join(","));
+        client
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn set(&self, name: &str, text: &str) {
+        std::fs::write(self.path("new"), text).unwrap();
+        std::fs::rename(self.path("new"), self.path(name)).unwrap();
+    }
+
+    /// What goes wrong from now on.
+    fn rules(&self, rules: Value) {
+        self.set("social.json", &rules.to_string());
+    }
+
+    /// What it was asked: the account, the command and the input.
+    fn asked(&self) -> Vec<(String, String, Value)> {
+        let text = std::fs::read_to_string(self.path("asked")).unwrap_or_default();
+        text.lines()
+            .map(|line| {
+                let (_, player, command, input): (f64, _, _, _) =
+                    serde_json::from_str(line).unwrap();
+                (player, command, input)
+            })
+            .collect()
+    }
+
+    fn count(&self, player: &str, command: &str) -> usize {
+        let asked = self.asked();
+        asked
+            .iter()
+            .filter(|(p, c, _)| p == player && c == command)
+            .count()
+    }
+
+    fn config(&self) -> Config {
+        Config {
+            client: self.path("client"),
+            player: Some(ANNA.into()),
+            cache: self.path("cache"),
+            state: self.path("state"),
+            language: None,
+            ahead: false,
+        }
+    }
+
+    fn start(&self) -> Session {
+        self.start_as(self.config())
+    }
+
+    fn start_as(&self, config: Config) -> Session {
+        let (sender, updates) = mpsc::channel();
+        let tools = work::Tools {
+            timing: Timing {
+                second: Duration::from_millis(10),
+                answer: Duration::from_secs(10),
+                stop: Duration::from_secs(5),
+            },
+            fetch: |_| Err(Miss::Gone),
+            open: |state, player, name| {
+                let line = format!("{player} {}", name.unwrap_or("-"));
+                std::fs::create_dir_all(state).unwrap();
+                std::fs::write(state.join("opened"), line).unwrap();
+                Ok("Test Browser".into())
+            },
+        };
+        let send = move |update| {
+            let _ = sender.send(update);
+        };
+        let people = People::start_with(config, tools, Box::new(send)).unwrap();
+        Session { people, updates }
+    }
+
+    fn saved(&self, player: &str) -> Vec<String> {
+        let dir = saved::dir(&self.path("cache"), player);
+        let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let mut names: Vec<String> = files
+            .map(|file| file.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+struct Session {
+    people: People,
+    updates: Receiver<Update>,
+}
+
+impl Session {
+    fn wait<T>(&self, what: &str, mut pick: impl FnMut(News) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let Ok(update) = self.updates.recv_timeout(left) else {
+                panic!("never came: {what}");
+            };
+            if let Some(found) = self.people.take(update).and_then(&mut pick) {
+                return found;
+            }
+        }
+    }
+
+    fn view(&self, what: &str, done: impl Fn(&View) -> bool) -> Arc<View> {
+        self.wait(what, |news| match news {
+            News::View(view) if done(&view) => Some(view),
+            _ => None,
+        })
+    }
+
+    fn notice(&self) -> Notice {
+        self.wait("a notice", |news| match news {
+            News::Notice(notice) => Some(notice),
+            _ => None,
+        })
+    }
+
+    fn show(&self, parts: &[Part]) {
+        self.people.send(Command::Show(parts.to_vec()));
+    }
+
+    /// With the friends and the requests on the screen.
+    fn lists(&self) -> Arc<View> {
+        self.show(&[Part::Friends, Part::Requests]);
+        self.view("both lists", |view| {
+            view.friends.status == Status::Ready && view.requests.status == Status::Ready
+        })
+    }
+
+    fn press(&self, items: &[Item], label: &str) {
+        let item = items.iter().find(|item| item.label == label);
+        self.people.press(item.expect(label));
+    }
+}
+
+fn words(groups: &[Vec<Item>]) -> Vec<Vec<&'static str>> {
+    groups
+        .iter()
+        .map(|group| group.iter().map(|item| item.label).collect())
+        .collect()
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "never came: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn a_while() {
+    std::thread::sleep(Duration::from_millis(700));
+}
+
+fn files_with(dir: &Path, text: &str) -> bool {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.map(|entry| entry.path()).any(|path| {
+        if path.is_dir() {
+            files_with(&path, text)
+        } else {
+            let bytes = std::fs::read(path).unwrap();
+            String::from_utf8_lossy(&bytes).contains(text)
+        }
+    })
+}
+
+#[test]
+fn friends_are_grouped_sorted_and_searched() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    let names = |search: &str| -> Vec<(String, Vec<String>)> {
+        view.sections(search)
+            .into_iter()
+            .map(|s| {
+                let names = s.people.iter().map(|p| p.name().to_string());
+                (s.title.clone(), names.collect())
+            })
+            .collect()
+    };
+    let group = |title: &str, names: &[&str]| {
+        let names = names.iter().map(|name| name.to_string());
+        (title.to_string(), names.collect::<Vec<_>>())
+    };
+    assert_eq!(
+        names(""),
+        [
+            group("Online (3)", &["QuietMaple", "Amber Fox", "Ștefan 猫"]),
+            group("Offline (2)", &["Slow Comet", "Zinc Otter"]),
+        ]
+    );
+    assert_eq!(names(" ann ex"), [group("Friends (1)", &["QuietMaple"])]);
+    assert_eq!(names("ȘTEFAN"), [group("Friends (1)", &["Ștefan 猫"])]);
+    assert_eq!(names("nobody"), [group("Friends (0)", &[])]);
+
+    assert_eq!(view.player.as_deref(), Some("Anna"));
+    assert_eq!(view.requests_received, Some(2));
+    let person = |number| view.person(&id(number)).unwrap();
+    assert_eq!(person(CAT).line(), "Sandbox Harbour");
+    assert_eq!(person("2500000000000005").line(), "Offline");
+    assert_eq!(person(MAPLE).badge(), Badge::FavoriteOnline);
+    assert_eq!(person(KITE).suffix(), Some("#77"));
+    assert!(person(AMBER).has_open_party());
+}
+
+#[test]
+fn a_menu_has_what_can_be_done_in_order() {
+    let client = Client::new();
+    let session = client.start();
+    session.show(&[Part::Friends, Part::Requests, Part::Parties]);
+    let view = session.view("all lists", |view| {
+        view.friends.status == Status::Ready
+            && view.requests.status == Status::Ready
+            && view.in_party == Some(false)
+    });
+    assert_eq!(
+        words(&view.menu(&id(AMBER))),
+        [
+            vec!["Join party on Xbox.com"],
+            vec![
+                "View chat",
+                "Message on Xbox.com",
+                "Invite to new party on Xbox.com"
+            ],
+            vec!["Favorite", "View profile"],
+        ]
+    );
+    assert_eq!(
+        words(&view.card_menu(&id(MAPLE))),
+        [
+            vec![
+                "View chat",
+                "Message on Xbox.com",
+                "Invite to new party on Xbox.com"
+            ],
+            vec!["Unfavorite", "Open profile on Xbox.com"],
+            vec!["Remove friend", "Block"],
+        ]
+    );
+    let menu = view.menu(&id(KITE));
+    assert_eq!(
+        words(&menu)[0],
+        ["Accept friend request", "Decline friend request"]
+    );
+    assert_eq!(words(&menu).last().unwrap(), &["Block"]);
+    // Somebody nothing is known about.
+    assert_eq!(
+        words(&view.menu(&id("77"))),
+        [
+            vec![
+                "View chat",
+                "Message on Xbox.com",
+                "Invite to new party on Xbox.com"
+            ],
+            vec!["View profile"],
+        ]
+    );
+
+    // What cannot be undone asks first, and nothing else that changes does.
+    for item in view
+        .card_menu(&id(MAPLE))
+        .concat()
+        .iter()
+        .chain(&menu.concat())
+    {
+        if let Act::Change(change) = item.act {
+            let asks = matches!(change, Change::RemoveFriend | Change::Block);
+            assert_eq!(item.question.is_some(), asks, "{}", item.label);
+        }
+    }
+
+    let mut blocked = View::clone(&view);
+    let entry = &mut blocked.friends.items[0];
+    (entry.blocked, entry.friend) = (Some(true), Some(false));
+    let who = entry.id.clone();
+    assert_eq!(words(&blocked.menu(&who)), [["Unblock", "View profile"]]);
+    assert_eq!(blocked.message_button(&who), None);
+
+    let mut busy = View::clone(&view);
+    busy.busy.insert(id(KITE));
+    assert!(busy.request_buttons(&id(KITE)).is_empty());
+    assert_eq!(view.request_buttons(&id(KITE)).len(), 2);
+}
+
+#[test]
+fn one_who_is_in_the_players_party_is_not_asked_to_join() {
+    let client = Client::new();
+    let session = client.start();
+    session.people.set_player(Some(BEN.into()));
+    session.show(&[Part::Friends, Part::Parties]);
+    let view = session.view("friends and party", |view| {
+        view.friends.status == Status::Ready && view.in_party == Some(true)
+    });
+    let labels = words(&view.menu(&id(AMBER))).concat();
+    assert!(!labels.iter().any(|label| label.contains("party")));
+    let labels = words(&view.menu(&id("2500000000000040"))).concat();
+    assert!(labels.contains(&"Invite to party on Xbox.com"));
+    assert_eq!(view.party_name(&view.parties.items[0]), "Amber Fox's party");
+}
+
+#[test]
+fn only_what_is_shown_is_read_again() {
+    let client = Client::new();
+    client.rules(json!({"friends": {"refresh_after": 40}, "requests": {"refresh_after": 1}}));
+    let session = client.start();
+    a_while();
+    assert_eq!(client.asked(), [], "read before anybody looked");
+    let started = Instant::now();
+    session.lists();
+    wait_for("the third read", || client.count(ANNA, "friends") >= 3);
+    assert!(started.elapsed() >= Duration::from_millis(700), "too soon");
+    session.show(&[]);
+    a_while();
+    let before = client.asked().len();
+    a_while();
+    assert_eq!(client.asked().len(), before, "read while hidden");
+    // Not below 30 of these seconds, whatever the client says.
+    assert!(client.count(ANNA, "requests") <= 5);
+}
+
+#[test]
+fn friends_can_be_read_ahead_once() {
+    let client = Client::new();
+    let session = client.start_as(Config {
+        ahead: true,
+        ..client.config()
+    });
+    session.view("the friends", |view| view.friends.status == Status::Ready);
+    a_while();
+    assert_eq!(client.asked().len(), 1);
+}
+
+#[test]
+fn an_older_client_gets_none_of_these_commands() {
+    let client = Client::new();
+    client.set("capabilities", r#""friends-v1""#);
+    let session = client.start();
+    session.show(&[Part::Friends]);
+    let view = session.view("too old", |view| view.support == Support::TooOld);
+    assert_eq!(view.friends.failure, Some(Failure::ClientTooOld));
+    a_while();
+    assert_eq!(client.asked(), []);
+}
+
+#[test]
+fn ids_go_in_on_stdin_and_are_never_printed() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.people.send(Command::OpenCard(id(MAPLE)));
+    session.people.send(Command::OpenChat(id(MAPLE)));
+    session.show(&[Part::Chats, Part::Chat]);
+    let view = session.view("chat and card", |now| {
+        now.chat
+            .as_ref()
+            .is_some_and(|c| c.messages.status == Status::Ready)
+            && now.card.as_ref().is_some_and(|c| c.status == Status::Ready)
+            && now.chats.status == Status::Ready
+            && now.friends == view.friends
+    });
+    session.press(&view.menu(&id(COMET)).concat(), "Unfavorite");
+    session.notice();
+    let asked = client.asked();
+    for command in ["person", "conversation", "unfavorite"] {
+        let call = asked.iter().find(|(_, c, _)| c == command).unwrap();
+        assert!(call.2["xuid"].is_string());
+    }
+    let calls = std::fs::read_to_string(client.path("calls")).unwrap();
+    let printed = format!("{view:?} {:?}", view.card_menu(&id(MAPLE)));
+    for secret in ["25000000000", "c0000000-", "6f0d3c1e", "120000000000"] {
+        assert!(!calls.contains(secret), "in the arguments: {secret}");
+        assert!(!printed.contains(secret), "printed: {secret}");
+    }
+}
+
+#[test]
+fn a_request_is_accepted_once_and_the_person_is_a_friend() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    client.rules(json!({"accept": {"wait": 0.3}}));
+    let buttons = view.request_buttons(&id(KITE));
+    session.press(&buttons, "Accept friend request");
+    session.press(&buttons, "Accept friend request");
+    session.press(&buttons, "Decline friend request");
+    let busy = session.view("busy", |view| view.busy.contains(&id(KITE)));
+    assert!(busy.request_buttons(&id(KITE)).is_empty());
+    // Another person is not held up.
+    session.press(&view.request_buttons(&id(BOAT)), "Decline friend request");
+    let mut said = [session.notice(), session.notice()];
+    said.sort_by_key(|notice| notice.text.clone());
+    assert_eq!(said[0].text, "Paper Boat's friend request is declined.");
+    assert_eq!(said[1].text, "You and Red Kite are friends now.");
+    assert!(said.iter().all(|notice| notice.good));
+    let view = session.view("both lists again", |view| {
+        view.requests.items.is_empty() && view.friends.items.len() == 6 && view.busy.is_empty()
+    });
+    assert_eq!(view.requests_received, Some(0));
+    assert_eq!(view.person(&id(KITE)).unwrap().friend, Some(true));
+    wait_for("fresh lists", || client.count(ANNA, "friends") >= 2);
+    assert_eq!(client.count(ANNA, "accept"), 1);
+    assert_eq!(client.count(ANNA, "decline"), 1);
+}
+
+#[test]
+fn an_answer_from_before_a_change_does_not_undo_it() {
+    let client = Client::new();
+    client.rules(json!({"friends": {"refresh_after": 1}, "requests": {"refresh_after": 1}}));
+    let session = client.start();
+    let view = session.lists();
+    // The next read has its answer already when the change is made.
+    client.rules(json!({"requests": {"wait": 0.5, "refresh_after": 1}}));
+    let before = client.count(ANNA, "requests");
+    wait_for("a slow read", || client.count(ANNA, "requests") > before);
+    session.press(&view.request_buttons(&id(KITE)), "Decline friend request");
+    session.notice();
+    let end = Instant::now() + Duration::from_millis(1500);
+    while let Ok(update) = session
+        .updates
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        if let Some(News::View(view)) = session.people.take(update) {
+            let is_back = view.requests.items.iter().any(|p| p.id == id(KITE));
+            assert!(!is_back, "the request came back");
+        }
+    }
+}
+
+#[test]
+fn a_request_that_is_gone_is_said_and_read_again() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    client.rules(json!({"accept": {"changed": true}}));
+    session.press(&view.request_buttons(&id(KITE)), "Accept friend request");
+    let notice = session.notice();
+    assert!(!notice.good);
+    assert_eq!(
+        notice.text,
+        "Red Kite's friend request is no longer there. Nothing was changed."
+    );
+    wait_for("fresh requests", || client.count(ANNA, "requests") >= 2);
+    assert_eq!(client.count(ANNA, "accept"), 1);
+}
+
+#[test]
+fn a_change_without_an_answer_is_looked_up_and_never_repeated() {
+    for done in [true, false] {
+        let client = Client::new();
+        let session = client.start();
+        let view = session.lists();
+        client.rules(json!({
+            "remove-friend": {"code": "timeout", "done": done},
+            "person": {"code": "network"},
+        }));
+        session.press(&view.card_menu(&id(COMET)).concat(), "Remove friend");
+        assert!(session.notice().text.contains("did not confirm"));
+        // Until it is known, nothing else is offered.
+        wait_for("a look that fails", || client.count(ANNA, "person") >= 1);
+        client.rules(json!({}));
+        let notice = session.notice();
+        assert_eq!(notice.good, done);
+        let expected = if done {
+            "Slow Comet is no longer your friend."
+        } else {
+            "Slow Comet was not removed. You can try again."
+        };
+        assert_eq!(notice.text, expected);
+        assert_eq!(client.count(ANNA, "remove-friend"), 1);
+        assert!(client.count(ANNA, "person") >= 2);
+    }
+}
+
+#[test]
+fn a_change_that_was_refused_says_why_and_how_long_to_wait() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    let rule = json!({"code": "throttled", "retry_after": 500, "outcome": "not-done"});
+    client.rules(json!({"block": rule}));
+    session.press(&view.card_menu(&id(COMET)).concat(), "Block");
+    let text = session.notice().text;
+    assert!(text.starts_with("Slow Comet was not blocked."), "{text}");
+    assert!(text.ends_with("Try again in 9 minutes."), "{text}");
+    // Not even asked while the wait goes on.
+    session.press(&view.card_menu(&id(MAPLE)).concat(), "Block");
+    assert!(session.notice().text.starts_with("QuietMaple was not"));
+    assert_eq!(client.count(ANNA, "block"), 1);
+    let view = session.view("nobody busy", |view| view.busy.is_empty());
+    assert_eq!(view.friends.items.len(), 5);
+}
+
+#[test]
+fn nothing_of_one_account_shows_up_at_the_other() {
+    let client = Client::new();
+    let session = client.start();
+    let parts = [
+        Part::Friends,
+        Part::Requests,
+        Part::Chats,
+        Part::Chat,
+        Part::Parties,
+        Part::Invites,
+    ];
+    let old = session.lists();
+    session.show(&parts);
+    session.people.send(Command::OpenChat(id(CAT)));
+    session.people.send(Command::OpenCard(id(MAPLE)));
+    session.view("everything of Anna's", |view| {
+        view.chats.status == Status::Ready
+            && view.invites.status == Status::Ready
+            && view
+                .card
+                .as_ref()
+                .is_some_and(|c| c.status == Status::Ready)
+            && view.chat.as_ref().is_some_and(|c| c.has_older)
+    });
+    // Reads and a change of hers are on their way when Ben comes.
+    let slow = json!({"wait": 0.6});
+    client.rules(json!({
+        format!("accept {ANNA}"): slow, format!("person {ANNA}"): slow,
+        format!("conversation {ANNA}"): slow, format!("friends {ANNA}"): slow,
+    }));
+    session.press(&old.request_buttons(&id(KITE)), "Accept friend request");
+    session.people.send(Command::OpenCard(id(CAT)));
+    session.people.send(Command::OlderMessages);
+    wait_for("the change", || client.count(ANNA, "accept") == 1);
+    session.people.set_player(Some(BEN.into()));
+    // A press on what is still on the screen of hers.
+    session.press(&old.request_buttons(&id(BOAT)), "Accept friend request");
+
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut last = None;
+    while let Ok(update) = session
+        .updates
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        match session.people.take(update) {
+            Some(News::View(view)) => {
+                assert!(view.chat.is_none() && view.card.is_none());
+                assert!(view.busy.is_empty());
+                assert_ne!(view.player.as_deref(), Some("Anna"));
+                let text = serde_json::to_string(&*view).unwrap();
+                for hers in [
+                    "QuietMaple",
+                    "Red Kite",
+                    "Message 4",
+                    "All of us",
+                    KITE,
+                    CAT,
+                ] {
+                    assert!(!text.contains(hers), "{hers}");
+                }
+                last = Some(view);
+            }
+            Some(other) => panic!("news of Anna's: {other:?}"),
+            None => {}
+        }
+    }
+    let view = last.unwrap();
+    assert_eq!(view.player.as_deref(), Some("Ben"));
+    assert_eq!(view.friends.items.len(), 2);
+    assert_eq!(view.requests.items[0].id, id(LANTERN));
+    assert_eq!(client.count(BEN, "accept"), 0);
+    // The change was made, once, for Anna.
+    assert_eq!(client.count(ANNA, "accept"), 1);
+
+    // Back again: her lists are there at once, and in full.
+    client.rules(json!({format!("friends {ANNA}"): {"wait": 1.0}}));
+    session.people.set_player(Some(ANNA.into()));
+    let view = session.view("her saved friends", |view| !view.friends.items.is_empty());
+    assert!(view.person(&id(MAPLE)).is_some());
+    assert!(view.chats.items.is_empty() && view.friends.as_of.is_some());
+    session.view("her chats", |view| view.chats.items.len() == 4);
+}
+
+#[test]
+fn switching_back_and_forth_fast_ends_at_the_last_one() {
+    let client = Client::new();
+    let session = client.start();
+    session.show(&[Part::Friends]);
+    for _ in 0..10 {
+        session.people.set_player(Some(BEN.into()));
+        session.people.set_player(Some(ANNA.into()));
+    }
+    session.people.set_player(Some(BEN.into()));
+    let view = session.view("Ben's friends", |view| view.friends.status == Status::Ready);
+    assert!(view.person(&id("2500000000000040")).is_some());
+    assert!(view.person(&id(MAPLE)).is_none());
+    // A switch does not get around the least time between two reads.
+    assert!(client.asked().len() <= 5, "{}", client.asked().len());
+}
+
+#[test]
+fn a_wait_xbox_asked_for_outlives_a_switch() {
+    let client = Client::new();
+    client.rules(json!({
+        format!("chats {ANNA}"): {}, format!("conversations {ANNA}"):
+            {"code": "throttled", "retry_after": 1000},
+    }));
+    let session = client.start();
+    session.show(&[Part::Chats]);
+    let throttled = |view: &View| matches!(view.chats.status, Status::Throttled { .. });
+    session.view("a throttle", throttled);
+    session.people.set_player(Some(BEN.into()));
+    session.view("Ben's chats", |view| view.chats.status == Status::Ready);
+    session.people.set_player(Some(ANNA.into()));
+    let view = session.view("still throttled", throttled);
+    assert_eq!(view.chats.failure, Some(Failure::Throttled));
+    session.people.send(Command::Refresh);
+    a_while();
+    assert_eq!(client.count(ANNA, "conversations"), 1);
+}
+
+#[test]
+fn nothing_of_a_player_who_signs_out_stays() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    wait_for("the files", || client.saved(ANNA).len() == 2);
+    client.rules(json!({"friends": {"wait": 0.5}, "decline": {"wait": 0.5}}));
+    let before = client.count(ANNA, "friends");
+    wait_for("a slow read", || client.count(ANNA, "friends") > before);
+    // As the window does it: the files first, then the worker.
+    super::super::forget(&client.path("cache"), Some(ANNA));
+    session.people.signed_out(ANNA);
+    let end = Instant::now() + Duration::from_secs(1);
+    while let Ok(update) = session
+        .updates
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        if let Some(News::View(view)) = session.people.take(update) {
+            assert_eq!(view.support, Support::Trouble(Failure::NoPlayer));
+            assert!(view.friends.items.is_empty() && view.player.is_none());
+        }
+    }
+    assert_eq!(client.saved(ANNA), [""; 0]);
+    // Another's sign-out is not this one's.
+    session.people.set_player(Some(BEN.into()));
+    session.people.signed_out(ANNA);
+    session.view("Ben's friends", |view| view.friends.items.len() == 2);
+}
+
+#[test]
+fn a_sign_in_that_is_gone_clears_everything() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    wait_for("the files", || client.saved(ANNA).len() == 2);
+    client.rules(json!({"conversations": {"code": "signed-out"}}));
+    session.show(&[Part::Friends, Part::Chats]);
+    let view = session.view("signed out", |view| {
+        view.friends.failure == Some(Failure::SignedOut)
+    });
+    assert_eq!(view.friends.status, Status::SignInNeeded);
+    assert!(view.friends.items.is_empty() && view.requests.items.is_empty());
+    assert_eq!(client.saved(ANNA), [""; 0]);
+}
+
+#[test]
+fn saved_lists_come_at_once_and_chats_are_not_saved() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(MAPLE)));
+    session.show(&[Part::Friends, Part::Chats, Part::Chat, Part::Invites]);
+    session.view("the chat", |view| {
+        view.chats.status == Status::Ready
+            && view.invites.status == Status::Ready
+            && view
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.messages.items.len() == 3)
+    });
+    drop(session);
+    assert_eq!(client.saved(ANNA).len(), 2);
+    for private in ["Ready in five", "Up for a round", "stranger", "0a1b2c3d"] {
+        assert!(!files_with(&client.path("cache"), private), "{private}");
+    }
+    client.rules(json!({"friends": {"code": "network"}, "requests": {"code": "network"}}));
+    let session = client.start();
+    let first = session.view("the first view", |_| true);
+    assert_eq!(first.friends.items.len(), 5);
+    assert!(first.friends.as_of.is_some());
+    session.show(&[Part::Friends]);
+    let view = session.view("a failure", |view| view.friends.failure.is_some());
+    assert_eq!(view.friends.items.len(), 5);
+    assert!(view.friends.stale);
+    // Without a connection only what needs none of it is there.
+    assert_eq!(view.friends.failure, Some(Failure::Network));
+    assert!(!words(&view.menu(&id(MAPLE)))
+        .concat()
+        .contains(&"Unfavorite"));
+}
+
+#[test]
+fn a_chat_opens_grows_and_is_marked_read_once() {
+    let client = Client::new();
+    let session = client.start();
+    session.people.send(Command::OpenChat(id(CAT)));
+    session.show(&[Part::Chats, Part::Chat]);
+    let shown = |view: &View| view.chat.as_ref().map_or(0, |c| c.messages.items.len());
+    session.view("the newest", |view| shown(view) == 20);
+    session.people.send(Command::OlderMessages);
+    session.view("more", |view| shown(view) == 40);
+    session.people.send(Command::OlderMessages);
+    let view = session.view("all", |view| shown(view) == 45);
+    let chat = view.chat.as_ref().unwrap();
+    assert!(!chat.has_older && !chat.unread);
+    let said: Vec<String> = chat.messages.items.iter().map(Message::words).collect();
+    let expected: Vec<String> = (0..45).map(|n| format!("Message {n}")).collect();
+    assert_eq!(said, expected);
+    // Reading the newest page again keeps the older ones.
+    let before = client.count(ANNA, "conversation");
+    wait_for("another read", || {
+        client.count(ANNA, "conversation") >= before + 2
+    });
+    session.people.send(Command::CloseChat);
+    let view = session.view("closed", |view| view.chat.is_none());
+    assert_eq!(view.unread_chats(), 2);
+
+    session.people.send(Command::OpenChat(id(MAPLE)));
+    let view = session.view("an unread one", |view| {
+        view.chat.as_ref().is_some_and(|chat| chat.unread)
+    });
+    let last = view.chat.as_ref().unwrap().messages.items.last().unwrap();
+    assert_eq!(last.words(), "Picture");
+    session.people.send(Command::MarkRead);
+    session.people.send(Command::MarkRead);
+    let view = session.view("read", |view| {
+        view.chat.as_ref().is_some_and(|chat| !chat.unread) && view.unread_chats() == 1
+    });
+    assert_eq!(view.chat_name(&view.chats.items[0]), "QuietMaple");
+    assert_eq!(client.count(ANNA, "mark-read"), 1);
+
+    // Nobody has written yet: not an error.
+    session.people.send(Command::OpenChat(id(AMBER)));
+    session.view("an empty one", |view| {
+        let chat = view.chat.as_ref().filter(|chat| chat.person == id(AMBER));
+        chat.is_some_and(|c| c.messages.status == Status::Ready && c.messages.items.is_empty())
+    });
+}
+
+#[test]
+fn a_name_that_a_chat_needs_is_looked_up_once() {
+    let client = Client::new();
+    let session = client.start();
+    session.show(&[Part::Friends, Part::Chats]);
+    let view = session.view("a stranger's name", |view| {
+        view.chats.items.len() == 4 && view.name(&id(GLASS)) == "River Glass"
+    });
+    let stranger = &view.chats.items[3];
+    assert!(stranger.from_stranger);
+    assert_eq!(view.chat_name(stranger), "River Glass");
+    assert_eq!(stranger.preview(), "Hello from a stranger");
+    assert_eq!(view.chat_name(&view.chats.items[2]), "Group chat");
+    a_while();
+    let strangers = client.asked();
+    let of_glass = |(_, c, i): &&(String, String, Value)| c == "person" && i["xuid"] == GLASS;
+    assert_eq!(strangers.iter().filter(of_glass).count(), 1);
+}
+
+#[test]
+fn a_card_has_what_the_person_shows() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenCard(id(MAPLE)));
+    let ready = |view: &View| {
+        let card = view.card.as_ref();
+        card.is_some_and(|card| card.status == Status::Ready)
+    };
+    let view = session.view("the card", ready);
+    let card = view.card.as_ref().unwrap();
+    assert_eq!(
+        card.about.bio.as_deref(),
+        Some("Evenings only\nand weekends")
+    );
+    assert_eq!(card.about.friends, Some(31));
+    let game = card.recent_games[0].achievements.as_ref().unwrap();
+    assert_eq!((game.unlocked, game.percent), (Some(12), Some(25)));
+    session.people.send(Command::OpenCard(id(KITE)));
+    let view = session.view("another", |view| {
+        ready(view) && view.card.as_ref().unwrap().person == id(KITE)
+    });
+    let card = view.card.as_ref().unwrap();
+    assert_eq!(card.games_failure, Some(Failure::Forbidden));
+    assert!(card.recent_games.is_empty());
+}
+
+#[test]
+fn an_answer_that_makes_no_sense_is_a_failure() {
+    let client = Client::new();
+    client.rules(json!({"friends": {"raw": "{}"}, "requests": {"raw": "<html>"}}));
+    let session = client.start();
+    session.show(&[Part::Friends, Part::Requests]);
+    let view = session.view("both failures", |view| {
+        view.friends.failure.is_some() && view.requests.failure.is_some()
+    });
+    assert_eq!(view.friends.failure, Some(Failure::BadResponse));
+}
+
+#[test]
+fn xboxs_page_opens_for_the_player_and_explains_itself_first() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    let item = view.message_button(&id(CAT)).unwrap();
+    let question = item.question.as_ref().unwrap();
+    assert!(question.text.contains("sign-in of its own"));
+    assert!(question.text.contains("as Anna"));
+    session.people.press(&item);
+    let notice = session.notice();
+    assert_eq!(notice.text, "Xbox's page opens in Test Browser.");
+    let opened = std::fs::read_to_string(client.path("state/opened")).unwrap();
+    assert_eq!(opened, format!("{ANNA} Ștefan 猫7"));
+    // Known from now on, for this Player.
+    session.people.send(Command::OpenCard(id(CAT)));
+    let view = session.view("known", |view| view.page_known && view.card.is_some());
+    assert_eq!(view.message_button(&id(CAT)).unwrap().question, None);
+    session.people.press(&view.page_button());
+    session.notice();
+    let opened = std::fs::read_to_string(client.path("state/opened")).unwrap();
+    assert_eq!(opened, format!("{ANNA} -"));
+    session.people.set_player(Some(BEN.into()));
+    let view = session.view("Ben", |view| view.player.as_deref() == Some("Ben"));
+    assert!(view.page_button().question.is_some());
+}

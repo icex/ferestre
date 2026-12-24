@@ -10,6 +10,7 @@ server, account, network or real game is involved.
 Meant for the container of tests/run-overlay-widgets.sh.
 
     overlay_widgets.py shots --session sway --size 1920x1080 --scene busy --out DIR ...
+    overlay_widgets.py friends --session kwin --out DIR ...
     overlay_widgets.py checks --session x11 --out DIR ...
     overlay_widgets.py idle --session x11 --out DIR ...
 
@@ -35,7 +36,7 @@ from overlay_session import rest, until
 
 HERE = Path(__file__).resolve().parent / 'overlay'
 KEYS = {'left': 105, 'right': 106, 'up': 103, 'down': 108, 'ctrl': 29, 'm': 50, 'pagedown': 109, 'pageup': 104,
-        'super': 125, 'shift': 42, 'g': 34}
+        'super': 125, 'shift': 42, 'g': 34, 'f': 33, 'f10': 68, 'backspace': 14}
 base.KEYS.update(KEYS)
 PADS = 'input.bar-suppress'
 BUTTONS = {'a': 0, 'b': 1, 'x': 2, 'y': 3, 'view': 4, 'guide': 5, 'menu': 6, 'lb': 9, 'rb': 10,
@@ -658,7 +659,7 @@ def idle(rig):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('what', choices=['shots', 'checks', 'idle'])
+    parser.add_argument('what', choices=['shots', 'friends', 'checks', 'idle'])
     parser.add_argument('--session', choices=['sway', 'x11', 'kwin', 'gnome'], default='sway')
     parser.add_argument('--size', default='1920x1080', help='the output, in its own pixels')
     parser.add_argument('--scale', type=float, default=1)
@@ -684,7 +685,7 @@ def main():
     # The sessions take their size per unit of scale.
     base.WIDTH, base.HEIGHT = (side / args.scale for side in pixels)
     args.scales = [int(args.scale) if args.scale == int(args.scale) else args.scale]
-    args.prefix = f'{args.size}{"" if args.scale == 1 else f"@{args.scale}"}-{args.scene}-' if args.what == 'shots' else ''
+    args.prefix = f'{args.size}{"" if args.scale == 1 else f"@{args.scale}"}-{args.scene}-' if args.what in ('shots', 'friends') else ''
     args.out.mkdir(parents=True, exist_ok=True)
     runtime = Path(os.environ['FERESTRE_OVERLAY_SESSION'])
     with (args.out / f'{args.prefix}session.log').open('w') as log:
@@ -695,6 +696,9 @@ def main():
             if args.what == 'checks':
                 import overlay_checks
                 overlay_checks.run(rig)
+            elif args.what == 'friends':
+                import overlay_friends
+                overlay_friends.shots(rig)
             else:
                 results = {'shots': shots, 'idle': idle}[args.what](rig)
         except Exception:

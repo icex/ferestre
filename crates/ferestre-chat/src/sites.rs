@@ -1,4 +1,4 @@
-//! The two sites, and the only addresses that may open in the chat window.
+//! The sites, and the only addresses that may open in the chat window.
 //!
 //! The lists are exact host names, HTTPS on its usual port. They come from
 //! public documentation and have not been tried with a real account; each
@@ -18,22 +18,16 @@ pub struct Site {
     pub microphone: &'static [&'static str],
 }
 
-pub const SITES: [Site; 2] = [
+pub const SITES: &[Site] = &[
+    // Made up, for the tests of what two sites may do to each other.
+    #[cfg(any(test, feature = "second-site"))]
     Site {
-        id: "xbox",
-        name: "Xbox",
-        start: "https://www.xbox.com/play",
-        pages: &[
-            "www.xbox.com",
-            "login.live.com",
-            "login.microsoftonline.com",
-            "account.live.com",
-            "signup.live.com",
-            "account.xbox.com",
-            "sisu.xboxlive.com",
-        ],
+        id: "other",
+        name: "Other",
+        start: "https://other.example/play",
+        pages: &["other.example"],
         frames: &[],
-        microphone: &["www.xbox.com"],
+        microphone: &["other.example"],
     },
     Site {
         id: "discord",
@@ -163,7 +157,7 @@ mod tests {
 
     #[test]
     fn every_site_can_open_its_own_start_page() {
-        for site in &SITES {
+        for site in SITES {
             assert!(site.may_show(site.start), "{}", site.id);
             assert!(site.microphone_origin(site.start).is_some(), "{}", site.id);
             for host in site.microphone {
@@ -240,9 +234,9 @@ mod tests {
 
     #[test]
     fn one_site_does_not_open_the_other() {
-        let xbox = Site::by_id("xbox").unwrap();
-        assert!(!xbox.may_show(discord().start));
-        assert!(!discord().may_show(xbox.start));
+        let other = Site::by_id("other").unwrap();
+        assert!(!other.may_show(discord().start));
+        assert!(!discord().may_show(other.start));
     }
 
     #[test]

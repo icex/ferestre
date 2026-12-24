@@ -11,6 +11,7 @@
 #   tests/run-overlay-widgets.sh checks      only the checks
 #   tests/run-overlay-widgets.sh idle        only the idle cost
 #   tests/run-overlay-widgets.sh shots       the pictures, in WORK/out/shots
+#   tests/run-overlay-widgets.sh friends     those of Friends, in WORK/out/friends
 #
 # Needs a local Docker, and the image and build of tests/run-overlay-sessions.sh:
 # run that first, or SKIP_BUILD=1 with a build in WORK (default
@@ -65,6 +66,9 @@ case $WHAT in all | idle)
     widgets idle-sway idle --session sway || failed=1
     ;;
 esac
+if [ "$WHAT" = friends ]; then
+    widgets friends friends --size 1920x1080 || failed=1
+fi
 if [ "$WHAT" = shots ]; then
     for scene in busy light; do
         for size in 1280x720 1920x1080 3440x1440; do

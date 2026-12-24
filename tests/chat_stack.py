@@ -116,7 +116,7 @@ class Stack(overlay_session.Test):
     def run(self):
         self.start()
         sites = Sites(self.args.certificates / 'site.pem', self.args.certificates / 'site.key')
-        sites.pages['www.xbox.com', '/play'] = PAGE
+        sites.pages['discord.com', '/app'] = PAGE
         home = self.runtime / 'home'
         home.mkdir()
         self.overlay = Bar(self.session, self.args, self.bar_dir, self.runtime / 'layout.json', HOME=str(home),
@@ -129,7 +129,7 @@ class Stack(overlay_session.Test):
         time.sleep(.5)
         self.click(*self.middle(opened['buttons']['Chat']))
         time.sleep(5)
-        # The Xbox tab, at the left under the widget's title. The bar's tabs
+        # Discord's tab, at the left under the widget's title. The bar's tabs
         # and the widget are in the middle of the output.
         left, top, width = self.session.outputs[self.args.monitor][:3]
         left += width / 2 - 640
@@ -152,7 +152,7 @@ class Stack(overlay_session.Test):
             return
         self.check('the bar is still open', not self.overlay.closed(), self.overlay.seen)
         self.check('the chat has a folder for this Player',
-                   (self.runtime / 'state' / 'ferestre' / 'chat' / PLAYER / 'xbox').is_dir())
+                   (self.runtime / 'state' / 'ferestre' / 'chat' / PLAYER / 'discord').is_dir())
         mark = self.game.mark()
         at = ((place[0] + place[2]) / 2, (place[1] + place[3]) / 2)
         self.session.move(at[0] - 5, at[1])

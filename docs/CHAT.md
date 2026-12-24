@@ -1,11 +1,18 @@
 # Chat in the in-game bar
 
-`ferestre-chat` shows Xbox and Discord in the bar's Chat widget. It is a
+`ferestre-chat` shows Discord in the bar's Chat widget. It is a
 process of its own with a window of its own, on GTK 3 and WebKitGTK 4.1, the
 versions the Xodus client uses. The bar starts it, says where its window goes,
 and goes on without it if it ends.
 
-Nothing here has been tried with a real account or against the real sites.
+Nothing here has been tried with a real account or against the real site.
+
+It can hold more than one site, and keeps them apart. Xbox was the other one until
+its page moved to the player's own browser
+([IN-GAME-BAR.md](IN-GAME-BAR.md#xboxs-page)): party chat needs what WebKitGTK
+does not have. The tests build it with a made-up second site
+(`--features second-site`), which is never in a package. What the chat had stored
+for Xbox is deleted by `bar/xbox_page.rs` in `ferestre-core`.
 
 ## Programs
 
@@ -54,7 +61,7 @@ What the player gets when something is missing:
 
 | Missing | |
 |---|---|
-| WebRTC in WebKitGTK | Both sites open, for messages only. Where the player picks one it says "Messages only: this system's WebKitGTK is built without calls (WebRTC)." There are no calls, as a page has no `RTCPeerConnection` there. It can still ask for the microphone, for a voice message say: then Mute, the lock and Hang up hold as in a call. |
+| WebRTC in WebKitGTK | The site opens, for messages only. Where the player picks it, it says "Messages only: this system's WebKitGTK is built without calls (WebRTC)." There are no calls, as a page has no `RTCPeerConnection` there. It can still ask for the microphone, for a voice message say: then Mute, the lock and Hang up hold as in a call. |
 | Bubblewrap (`bwrap`) | No chat at all, messages neither. `unavailable`: "Bubblewrap is not installed. The chat needs it to keep websites in a sandbox." The rest of the bar goes on. |
 | The right to use it, as in most containers and where AppArmor or the kernel forbids user namespaces | The same, with "This system does not let Bubblewrap make a sandbox. The chat does not open websites without one." |
 | WebKitGTK 4.1, or `ferestre-chat-view` | No chat. `unavailable` names it. |
@@ -246,18 +253,13 @@ in may need others. An address that is missing shows as `refused-address`.
 
 | Site | Address | Use | Source |
 |---|---|---|---|
-| Xbox | `www.xbox.com` | start (`/play`), microphone | Xbox network guide (`*.xbox.com`) |
-| Xbox | `login.live.com` | sign-in | Microsoft Learn, Windows endpoints |
-| Xbox | `login.microsoftonline.com`, `account.live.com`, `signup.live.com`, `account.xbox.com`, `sisu.xboxlive.com` | sign-in, new account, consent | assumed from the sign-in's usual path |
 | Discord | `discord.com` | start (`/app`), sign-in, microphone | public domain lists |
 | Discord | `hcaptcha.com`, `newassets.hcaptcha.com` | captcha, in frames only | a published copy of the site's content policy (2022) |
 
 Pages fetch pictures, data and sound from other servers under their own rules;
 the chat does not limit that. A firewall would have to let through
-`*.xboxlive.com` for Xbox, and `discordapp.com`, `cdn.discordapp.com`,
-`media.discordapp.net`, `discordapp.net`, `*.discord.gg` and `*.discord.media`
-for Discord. No official list for party chat in a browser was found, and it is
-not known whether `/play` offers it in WebKitGTK.
+`discordapp.com`, `cdn.discordapp.com`, `media.discordapp.net`,
+`discordapp.net`, `*.discord.gg` and `*.discord.media`.
 
 ## Not done
 

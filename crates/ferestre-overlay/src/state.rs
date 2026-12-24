@@ -6,9 +6,11 @@
 //! input, `request` events on standard output).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use ferestre_core::bar::social::people::{Command, Item, Notice, View};
 use ferestre_core::bar::{Launch, StopResult};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -164,6 +166,15 @@ pub struct Update {
     pub player_name: Option<String>,
     pub audio: Option<AudioState>,
     pub friends: Option<FriendsState>,
+    /// The friends and all about them, from a client that has more than a list.
+    #[serde(deserialize_with = "view")]
+    pub people: Option<Arc<View>>,
+    /// Their Player is not this one any more, or signed out.
+    #[serde(skip)]
+    pub people_gone: bool,
+    /// What came of something the player asked for in Friends.
+    #[serde(skip)]
+    pub said: Option<Notice>,
     pub achievements: Option<AchievementsState>,
     pub unlocked: Option<Achievement>,
     /// The launch it was unlocked in. Without one it is that of the game in
@@ -177,6 +188,15 @@ pub struct Update {
     pub battery: Option<(u8, bool)>,
     /// How long ago the game started, for a test.
     pub played_s: Option<u64>,
+}
+
+fn view<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Arc<View>>, D::Error> {
+    Ok(Option::<View>::deserialize(from)?.map(Arc::new))
+}
+
+/// For a test's eyes. Whom it is about does not print.
+fn in_words<T: std::fmt::Debug, S: serde::Serializer>(what: &T, to: S) -> Result<S::Ok, S::Error> {
+    to.collect_str(&format_args!("{what:?}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -204,6 +224,12 @@ pub enum Request {
         url: String,
         px: u32,
     },
+    /// What Friends shows, and so has to know.
+    #[serde(serialize_with = "in_words")]
+    People(Command),
+    /// Something to do with somebody.
+    #[serde(serialize_with = "in_words")]
+    Press(Item),
     Stop,
 }
 
@@ -221,6 +247,7 @@ pub struct State {
     pub player_name: Option<String>,
     pub audio: Option<AudioState>,
     pub friends: FriendsState,
+    pub people: Option<Arc<View>>,
     pub achievements: AchievementsState,
     pub stop: Option<Stop>,
     pub battery: Option<(u8, bool)>,

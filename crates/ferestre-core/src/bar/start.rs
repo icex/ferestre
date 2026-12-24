@@ -101,7 +101,7 @@ pub fn passed_on(name: &OsStr) -> bool {
 
 /// `value` without what lies in `mount`, entry by entry for a list like PATH.
 /// `None` when nothing is left.
-fn outside(value: OsString, mount: &Path) -> Option<OsString> {
+pub(super) fn outside(value: OsString, mount: &Path) -> Option<OsString> {
     let inside = |entry: &[u8]| Path::new(OsStr::from_bytes(entry)).starts_with(mount);
     if !value.as_bytes().split(|b| *b == b':').any(inside) {
         return Some(value);

@@ -91,13 +91,15 @@ if [ -z "${SKIP_BUILD:-}" ]; then
     fi
     build ubuntu "$REPO" "$chat; tests/chat/make-certificates.sh /work/certs
         x86_64-w64-mingw32-gcc -O1 -o /work/game.exe tests/overlay/game.c -ld3d9 -lgdi32 -luser32"
+    build ubuntu "$REPO" "CARGO_TARGET_DIR=/work/ubuntu/two-sites $chat --features second-site"
+    build arch "$REPO" "CARGO_TARGET_DIR=/work/arch/two-sites $chat --features second-site"
     build arch "$REPO" "$chat"
-    build ubuntu "$REPO" "CARGO_TARGET_DIR=/work/ubuntu/devices $chat --features pretend-devices"
+    build ubuntu "$REPO" "CARGO_TARGET_DIR=/work/ubuntu/devices $chat --features pretend-devices,second-site"
     build ubuntu "$BAR_REPO" 'CARGO_TARGET_DIR=/work/ubuntu/bar cargo build --locked -j 4 -p ferestre-overlay'
 fi
 
 hosts=()
-for host in www.xbox.com discord.com login.live.com newassets.hcaptcha.com evil.example; do
+for host in other.example discord.com login.live.com newassets.hcaptcha.com evil.example; do
     hosts+=(--add-host "$host:127.0.0.1")
 done
 # libnice does not make a call over the loopback address alone. This network
@@ -116,7 +118,11 @@ one() {
     local target=$image ca=/etc/ssl/certs/ca-certificates.crt
     [ "$image" = base ] && target=ubuntu
     [ "$image" = arch ] && ca=/etc/ca-certificates/trust-source/anchors/test.pem
-    target=$target/target
+    # The bar gets the chat as it is shipped, with Discord alone.
+    case $script in
+    chat_session.py* | chat_focus.py*) target=$target/two-sites ;;
+    *) target=$target/target ;;
+    esac
     [[ $script = *--pretend-devices ]] && target=ubuntu/devices
     command="python3 /src/tests/$script --chat /work/$target/debug/ferestre-chat"
     [[ $script = *sandbox* || $script = *bubblewrap ]] && command="xvfb-run -a $command"

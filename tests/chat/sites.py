@@ -10,7 +10,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-HOSTS = ('www.xbox.com', 'discord.com', 'login.live.com', 'newassets.hcaptcha.com', 'evil.example')
+HOSTS = ('other.example', 'discord.com', 'login.live.com', 'newassets.hcaptcha.com', 'evil.example')
 
 HEAD = '''<!doctype html><meta charset=utf-8><title>test</title>
 <style>body{background:#0a6;color:#fff;font:16px sans-serif;margin:0}

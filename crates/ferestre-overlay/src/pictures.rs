@@ -19,13 +19,17 @@ use crate::state::{Picture, Request};
 use crate::widgets::{Act, Acts};
 
 /// Where a picture goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
     /// A friend's, in a circle.
     Face,
     /// An achievement's. Xbox draws them for a wide screen, some with no more
     /// than a small badge in the middle.
     Tile,
+    /// Somebody's on their card.
+    Portrait,
+    /// A game somebody played.
+    Game,
 }
 
 impl Place {
@@ -35,13 +39,15 @@ impl Place {
         match self {
             Place::Face => (36, 36),
             Place::Tile => (104, 58),
+            Place::Portrait => (80, 80),
+            Place::Game => (44, 44),
         }
     }
 
     /// The size the worker gets it in ahead of time.
     fn px(self) -> u32 {
         match self {
-            Place::Face => FACE_PX,
+            Place::Face | Place::Portrait | Place::Game => FACE_PX,
             Place::Tile => ICON_PX,
         }
     }
@@ -50,6 +56,8 @@ impl Place {
         match self {
             Place::Face => "photo",
             Place::Tile => "art",
+            Place::Portrait => "portrait",
+            Place::Game => "cover",
         }
     }
 }
@@ -62,16 +70,17 @@ type Waiting = Vec<glib::WeakRef<gtk::Picture>>;
 
 enum Known {
     /// These wait for it.
-    Asked(Place, Waiting),
+    Asked(Waiting),
     Here(gdk::Texture),
     /// There is none, or it could not be had. One that comes after all is
     /// still shown on these.
-    Missing(Place, Waiting),
+    Missing(Waiting),
 }
 
 pub struct Pictures {
     acts: Acts,
-    known: RefCell<HashMap<String, Known>>,
+    /// Each in the size of its place.
+    known: RefCell<HashMap<(String, Place), Known>>,
     /// The screen's pixels for each of GTK's.
     pub scale: Cell<i32>,
 }
@@ -95,16 +104,17 @@ impl Pictures {
             .visible(false)
             .build();
         let mut known = self.known.borrow_mut();
-        match known.get_mut(url) {
+        let key = (url.to_string(), place);
+        match known.get_mut(&key) {
             Some(Known::Here(texture)) => show(&picture, texture),
-            Some(Known::Asked(_, waiting) | Known::Missing(_, waiting)) => {
+            Some(Known::Asked(waiting) | Known::Missing(waiting)) => {
                 // Each new list has new rows.
                 waiting.retain(|old| old.upgrade().is_some());
                 waiting.push(picture.downgrade());
             }
             None => {
                 let waiting = vec![picture.downgrade()];
-                known.insert(url.into(), Known::Asked(place, waiting));
+                known.insert(key, Known::Asked(waiting));
                 drop(known);
                 (self.acts)(Act::Request(Request::Picture {
                     url: url.into(),
@@ -118,29 +128,30 @@ impl Pictures {
     /// The worker's answer. Another can follow one that said there is none.
     pub fn hear(self: &Rc<Self>, answer: Picture) {
         let Picture { url, path } = answer;
-        let place = match self.known.borrow().get(&url) {
-            Some(Known::Asked(place, _) | Known::Missing(place, _)) => *place,
-            _ => return,
+        let waits = |(key, known): (&(String, Place), &Known)| {
+            (key.0 == url && !matches!(known, Known::Here(_))).then(|| key.clone())
         };
-        let Some(path) = path else {
-            return self.keep(url, None);
-        };
-        let scale = self.scale.get();
-        let own = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let read = gio::spawn_blocking(move || read(&path, place, scale)).await;
-            if let Some(own) = own.upgrade() {
-                own.keep(url, read.ok().flatten());
-            }
-        });
+        let places: Vec<_> = self.known.borrow().iter().filter_map(waits).collect();
+        for key in places {
+            let Some(path) = path.clone() else {
+                self.keep(key, None);
+                continue;
+            };
+            let (scale, place) = (self.scale.get(), key.1);
+            let own = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                let read = gio::spawn_blocking(move || read(&path, place, scale)).await;
+                if let Some(own) = own.upgrade() {
+                    own.keep(key, read.ok().flatten());
+                }
+            });
+        }
     }
 
-    fn keep(&self, url: String, texture: Option<gdk::Texture>) {
+    fn keep(&self, key: (String, Place), texture: Option<gdk::Texture>) {
         let mut known = self.known.borrow_mut();
-        let (place, waiting) = match known.get_mut(&url) {
-            Some(Known::Asked(place, waiting) | Known::Missing(place, waiting)) => {
-                (*place, std::mem::take(waiting))
-            }
+        let waiting = match known.get_mut(&key) {
+            Some(Known::Asked(waiting) | Known::Missing(waiting)) => std::mem::take(waiting),
             _ => return,
         };
         let now = match texture {
@@ -150,9 +161,9 @@ impl Pictures {
                 }
                 Known::Here(texture)
             }
-            None => Known::Missing(place, waiting),
+            None => Known::Missing(waiting),
         };
-        known.insert(url, now);
+        known.insert(key, now);
     }
 
     /// Those that could not be had may be there the next time.

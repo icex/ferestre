@@ -598,6 +598,19 @@ def resized(rig):
     rig.check('and GTK finds nothing wrong with it', not warned, warned[:3])
 
 
+def to_unlocked(rig, tree):
+    """To the first achievement that is unlocked, which may have to be scrolled to."""
+    for _ in range(8):
+        if tree.where()[0] == 'Achievements':
+            break
+        rig.pad.press('rb')
+    for _ in range(12):
+        if 'First Light' in (tree.where()[1] or ''):
+            break
+        rig.pad.press('down')
+    rest(.3)
+
+
 def lists(rig):
     """Friends and achievements: their pictures, and what goes wrong."""
     tree = Tree()
@@ -614,8 +627,6 @@ def lists(rig):
     faces, icons = widget(rig, 'Friends'), widget(rig, 'Achievements')
     rig.check('friends have their pictures', soon(lambda: coloured(rig.shot('lists'), HERON, faces) > 500))
     image = rig.shot('lists')
-    found = spread(image, GROUND, icons)
-    rig.check('and an achievement a wide one, at the left of its row', is_wide(found) and found[0] - icons[0] < 25, found)
     rig.check('one that cannot be had leaves a plain tile', not spread(image, DIMMED, icons)
               and not coloured(image, MILES, icons), spread(image, DIMMED, icons))
     draw(MILES, late)
@@ -628,6 +639,9 @@ def lists(rig):
     lightest = max(sum(pixel) for pixel in image.crop((*lock, lock[0] + 20, lock[1] + 20)).getdata())
     rig.check('a locked one is a little dimmed and has a lock', 17 <= right - left <= 21 and lightest > 600
               and not coloured(image, MILES, icons), (left, top, right, bottom, lightest))
+    to_unlocked(rig, tree)
+    found = spread(rig.shot('lists'), GROUND, icons)
+    rig.check('and an achievement a wide one, at the left of its row', is_wide(found) and found[0] - icons[0] < 25, found)
     rig.art[MILES] = late
     rig.close()
     rig.open()
@@ -1748,6 +1762,7 @@ def workers(rig):
               and titles('list') == ['5', '6'], client.calls('list'))
     width, height = rig.session.size
     icons = width * 3 // 4, 0, width, height
+    to_unlocked(rig, tree)
     rig.check('with theirs', soon(lambda: is_wide(spread(rig.shot('workers-both'), GROUND, icons))))
     toggle(rig, env)
     closed = bar.wait('closed')
@@ -2459,9 +2474,10 @@ CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, 
 
 
 def run(rig):
+    import overlay_friends
     wanted = os.environ.get('CHECKS', '').split()
     rig.frames.fps = 90
-    for check in CHECKS:
+    for check in CHECKS + overlay_friends.CHECKS:
         if wanted and check.__name__ not in wanted:
             continue
         rig.pad.connect('xbox')

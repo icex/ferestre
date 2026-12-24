@@ -43,6 +43,7 @@ mod news;
 mod pads;
 mod passive;
 mod pause;
+mod people;
 mod pictures;
 mod service;
 mod state;
@@ -292,7 +293,9 @@ fn run() -> Result<()> {
                 }
                 Control::EndChat(why) => {
                     if let (Some(workers), ChatEnd::SignedOut { player }) = (&workers, &why) {
-                        workers.signed_out(player.as_deref());
+                        if let Some(update) = workers.signed_out(player.as_deref()) {
+                            bar.update(update);
+                        }
                     }
                     bar.end_chat_for(&why);
                 }

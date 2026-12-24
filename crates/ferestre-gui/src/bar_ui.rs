@@ -6,7 +6,7 @@
 use super::*;
 use ferestre_core::bar::desktop::Desktop;
 use ferestre_core::bar::trigger::{Button, ChatEnd, Shortcut, ShortcutState};
-use ferestre_core::bar::{chat, social};
+use ferestre_core::bar::{chat, social, xbox_page};
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
 
@@ -373,12 +373,15 @@ pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>
         let player = player.or_else(|| accounts::fetch(&client).ok()?.default_profile);
         social::forget(paths.cache_dir(), player.as_deref());
         let runtime = runtime_dir(&paths);
-        chat::forget(runtime.as_deref(), &chat::program(), player.as_deref())
+        [
+            chat::forget(runtime.as_deref(), &chat::program(), player.as_deref()),
+            xbox_page::forget(paths.state_dir(), player.as_deref()),
+        ]
     })
     .await;
-    if let Ok(Err(why)) = forgotten {
+    for why in forgotten.into_iter().flatten().filter_map(Result::err) {
         ui.toasts.add_toast(toast(format!(
-            "The chat sign-ins of this account were not deleted: {why}"
+            "Some sign-ins of this account were not deleted: {why}"
         )));
     }
 }

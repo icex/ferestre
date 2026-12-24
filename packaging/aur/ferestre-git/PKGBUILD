@@ -103,7 +103,7 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # The bar's chat is a workspace of its own: GTK 3 and GTK 4 do not go into
-  # one. It is built as it is by default, never with pretend-devices.
+  # one. It is built as it is by default, never with a feature.
   local chat=crates/ferestre-chat/Cargo.toml host
   host=$(rustc -vV | sed -n 's/host: //p')
   cargo fetch --locked --target "$host"

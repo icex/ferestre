@@ -72,7 +72,7 @@ fn run() -> Result<()> {
     let streams = Arc::new(Streams::new(SITES.len()));
     let (streams_changed, changed) = mpsc::channel();
     let heard = streams_changed.clone();
-    let sites = SITES.map(|site| site.id);
+    let sites: Vec<_> = SITES.iter().map(|site| site.id).collect();
     let gate = streams.gate.install(&sites, move || {
         let _ = heard.send(());
     });

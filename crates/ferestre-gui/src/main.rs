@@ -4450,8 +4450,8 @@ fn confirm_sign_out(ui: &Ui) {
     let dialog = adw::AlertDialog::new(
         Some("Sign out?"),
         Some(
-            "This signs the Store account out of this computer, and removes the Discord \
-             and Xbox sign-ins of its chat in the in-game bar. Downloaded games and \
+            "This signs the Store account out of this computer, and removes its \
+             sign-ins to Discord in the in-game bar and to Xbox's page. Downloaded games and \
              local saves stay on disk. Sign in again or choose another signed-in \
              Store account before launching games.",
         ),

@@ -77,12 +77,12 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says
   what you just unlocked.
-- **Friends**: who is online and what they play. They are the friends of the
-  Player that the game was started with.
-- **Chat**: Discord or Xbox chat, see [below](#chat-and-calls).
+- **Friends** (Xbox games): the friends, requests and chats of the Player that
+  the game was started with, see [below](#friends-and-xbox-chats).
+- **Chat**: Discord, see [below](#chat-and-calls).
 
-The two lists and their pictures are fetched when an Xbox game starts, and the
-lists are read again while you look at them. For the notices your unlocks are
+The achievements, the friends and their pictures are fetched when an Xbox game
+starts, and are read again while you look at them. For the notices your unlocks are
 also checked until the game ends. If a list cannot be read, offline for
 example, the widget shows the last one and how old it is, or says why there is
 none. Both need an Xodus client that knows them. With an older one the bar
@@ -98,14 +98,40 @@ a terminal, they go when Ferestre's window next looks at your accounts.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
 
+## Friends and Xbox chats
+
+The list has who is online and what they play, then the others. Above them are
+party invites, your own party and the friend requests that wait. **Chats** is
+beside it.
+
+| | Controller | Keyboard and mouse |
+|---|---|---|
+| Open the chat with somebody | A | Enter, click |
+| What else can be done with them | Menu | Shift+F10, right click |
+| Search | Y | Ctrl+F |
+| One page back | B | Esc |
+
+- In this widget Menu and Y are for that, and not for moving and closing it. Its
+  button at the top of the bar closes it, and Ctrl+M or the mouse moves it.
+- A friend's menu has their profile, favorites, and invites to a party. Removing
+  and blocking are on the profile, and ask first.
+- **Reading** a chat works here, back to its first message. Ferestre cannot write
+  in one: **Message on Xbox.com** opens [Xbox's page](#xboxs-page) for that. So do
+  the party buttons. The bar closes when the page opens.
+- A chat counts as read once its newest message was on the screen.
+- A pinned Friends widget shows the friends alone, never a chat.
+- **New messages and invites are not announced while you play.** To know of them
+  Ferestre would have to ask Xbox all the time. They are there when you open the
+  bar.
+- With an older Xodus client the widget only lists the friends.
+
 ## Chat and calls
 
-**Chat** opens the web pages of Discord and Xbox. It is new: it was tested
-against stand-ins for the two sites, and not yet with real accounts. Whether
-Xbox's page offers party chat here is not known.
+**Chat** opens the web page of Discord. It is new: it was tested against a
+stand-in for the site, and not yet with a real account.
 
-- **Sign in** on the page. Discord and Xbox each have a sign-in of their own
-  there, apart from your browser and from the account Ferestre plays with.
+- **Sign in** on the page. It has a sign-in of its own, apart from your browser
+  and from the account Ferestre plays with.
 - **Each Player has their own.** In a game of another Player the chat is that
   Player's. Games without a Player, such as those you added yourself, share one:
   whoever plays them sees the same signed-in chat.
@@ -135,12 +161,68 @@ there the chat has messages only and says so.
 - When the game ends, a call goes on in a small window with the same two
   buttons, and in the next game as before. Hang up ends it, and so does signing
   out, turning the bar off or a crash of the chat.
-- One site is heard at a time.
 - Some older games, those in exclusive fullscreen with Direct3D 9, minimize
   themselves as soon as another window has the keyboard. The chat cannot open
   over them. A call that you are in goes on, and the bar has its two buttons.
 
-How it works, and what each site may do, is in [CHAT.md](CHAT.md).
+How it works, and what the site may do, is in [CHAT.md](CHAT.md).
+
+## Xbox's page
+
+Ferestre can read your Xbox chats but not write in them, and it cannot take part
+in a party. What needs that, such as **Message on Xbox.com**, opens Xbox's own
+page, `play.xbox.com`, in a window of your browser.
+
+- **It has a sign-in of its own**, once for each Player, apart from Ferestre's and
+  from your browser's. Sign in there as the Player you play with. Ferestre says so
+  before it opens the page for the first time. It gives the page nothing but the
+  address and never reads what the page stores.
+- It needs Chrome, Chromium, Brave, Edge, Vivaldi or Thorium from your system's
+  packages: the desktop's default browser if it is one of them, else another one
+  that is installed. Those from **Flatpak and Snap are left out**, as their
+  sandboxes do not reach the folder that keeps each Player's sign-in apart.
+- That folder is `~/.local/state/ferestre/xbox-page/`, one for each Player, which
+  only you can read. The browser keeps the sign-in there without the desktop's
+  keyring, so that it never asks for the keyring's password over a game.
+- **Signing out** of an account in Ferestre closes that Player's window of the page
+  and deletes the folder.
+- From the bar, the page comes up in front of the game on KDE Plasma, GNOME and X11.
+  Go back to the game as to any other window. Sway shows only one window while one
+  is fullscreen, so there the game leaves fullscreen and is beside the page: make
+  it fullscreen again when you are done.
+
+## For developers: friends and chats
+
+`bar/social/people.rs` in `ferestre-core` has everything about friends, requests,
+chats, cards, parties and invites, for the bar and for the main window. It draws
+nothing. Its documentation (`cargo doc -p ferestre-core`) is the reference; in
+short:
+
+- `People::start(Config, updates)` starts a worker for one Player. `updates` is
+  called on the worker's thread; pass the `Update` on to the thread that draws and
+  give it to `People::take` there, which drops what is about an earlier Player.
+- `News::View` is everything to draw, as a whole, and `View` has the texts and the
+  order: `sections(search)`, `Person::{name, suffix, line, badge}`, `chat_name`,
+  `party_name`, `Conversation::preview`, `nothing(part)`. `News::Notice` is a
+  sentence to show for a moment.
+- `View::{menu, card_menu, request_buttons, message_button, invite_button,
+  page_button}` give `Item`s. Draw their `label`s in their order. If an item has a
+  `question`, ask it first. Then `People::press(&item)`.
+- `Command::Show` names what is on the screen. Only that is read again.
+- `People::set_player` for another Player, `People::signed_out` when one signs out.
+- With `Support::TooOld` the client has no `social-v2`: the bar goes on with
+  `bar::social::Social`, as before.
+
+The bar's widget is `people.rs` in `ferestre-overlay`. It makes the page that is
+open into a list of entries, each with a key that says whom it is about, and
+changes only the entries that differ. So the focus stays with the person when the
+list moves. There is one worker for the login's bar. `service.rs` starts it with
+the first game that has a Player, and gives it another Player when the bar opens
+over a game of theirs.
+
+IDs of people, chats and messages never appear in a `Debug` text. Use a `PersonId`
+as the key of a row, never as a text. To try it without an account see
+[TESTING.md](TESTING.md#the-bars-volume-friends-and-achievements).
 
 ## Where it works
 

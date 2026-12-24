@@ -1,0 +1,585 @@
+"""Friends, requests, chats and parties in the bar, for `overlay_widgets.py`.
+
+The login's bar runs as `ferestre run` starts it, with its own workers on the
+stand-in for the Xodus client (crates/ferestre-core/tests/fixtures), which keeps
+the accounts of two invented Players in a file. A script stands for the browser
+that shows Xbox's own page. Nothing reaches a network.
+"""
+import hashlib
+import itertools
+import json
+import socket
+import subprocess
+import time
+
+from overlay_checks import PLAYERS, Client, FakeLaunch, Tree, end_game, login, opened, screen, soon, toggle
+from overlay_session import SLOW, rest
+from overlay_widgets import HERON, OWL, draw
+
+ANNA, BEN = PLAYERS
+# Away from those of the other checks.
+NUMBERS = itertools.count(701)
+
+
+def person(number, tag, **more):
+    return {'xuid': f'25000000000{number:05}', 'gamertag': tag, 'plain_gamertag': tag.replace('#', ''),
+            'friend': True, 'favorite': False, 'request_received': False, 'request_sent': False, 'blocked': False,
+            'in_party': False, **more}
+
+
+class Friends:
+    """A bar with a game, a client with `social`, and a browser."""
+
+    def __init__(self, rig, name, pinned=(), open_=('session', 'friends'), browser=True, places=None, start=True,
+                 player=ANNA, change=None):
+        self.rig, self.tree, self.name = rig, Tree(), name
+        self.client = Client(rig.runtime / f'client-{name}')
+        self.client.knows('friends-v1', 'achievements-v1', 'social-v2')
+        subprocess.run([str((self.client.dir / 'xodus-cli').resolve().with_name('fake-social-v2.py')),
+                        str(self.client.dir), '--init'], check=True)
+        self.root = rig.runtime / name
+        pictures = self.root / 'cache/ferestre/bar-pictures'
+        pictures.mkdir(parents=True, mode=0o700)
+        for url in (HERON, OWL):
+            draw(url, pictures / hashlib.sha256(url.encode()).hexdigest(), 100)
+        self.change(ANNA, lambda me: (me['people'][0].update(picture=HERON), me['people'][1].update(picture=OWL)))
+        if change:
+            self.change(player, change)
+        self.pages = self.root / 'pages'
+        if browser:
+            self.browser()
+        saved = dict(screen(rig, list(open_), 'friends', places), pinned=list(pinned))
+        self.env = login(rig, name, saved, XODUS_CLI_DIR=str(self.client.dir), XDG_DATA_HOME=str(self.root / 'data'))
+        self.games = []
+        if start:
+            self.play(next(NUMBERS), player)
+
+    def play(self, number, player=ANNA):
+        launch = FakeLaunch(self.rig, number, player=player)
+        self.games.append(launch)
+        self.rig.game = self.rig.scene(f'{self.name}-{number}', launch.dir)
+        return launch
+
+    def browser(self, status=0):
+        """Notes what it is asked for, and stays for a moment as one does."""
+        apps = self.root / 'data/applications'
+        apps.mkdir(parents=True, exist_ok=True)
+        program = self.root / 'chromium'
+        program.write_text(f'#!/bin/sh\necho "$*" >>{self.pages}\n[ {status} = 0 ] || exit {status}\nexec sleep 3\n')
+        program.chmod(0o755)
+        (apps / 'chromium.desktop').write_text(
+            f'[Desktop Entry]\nType=Application\nName=Chromium\nExec={program} %U\n'
+            'MimeType=x-scheme-handler/https;\n')
+
+    def opened_pages(self):
+        return self.pages.read_text().splitlines() if self.pages.exists() else []
+
+    def change(self, player, how):
+        path = self.client.dir / 'world.json'
+        world = json.loads(path.read_text())
+        how(world[player])
+        self.client.set('world.json', world)
+
+    def rules(self, **rules):
+        self.client.set('social.json', {name.replace('_', '-'): rule for name, rule in rules.items()})
+
+    def asked(self, command=None, player=None):
+        path = self.client.dir / 'asked'
+        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [line for line in lines if command in (None, line[2]) and player in (None, line[1])]
+
+    def open(self):
+        toggle(self.rig, self.env)
+        opened(self.rig, 'command')
+
+    def close(self):
+        toggle(self.rig, self.env)
+        self.rig.overlay.wait('focus')
+
+    def end(self):
+        for game in self.games:
+            game.end()
+        end_game(self.rig)
+        self.rig.stop()
+
+    def focus(self):
+        return self.tree.where()[1] or ''
+
+    def enter(self):
+        """With the controller, from wherever it is."""
+        for _ in range(8):
+            if self.tree.where()[0] == 'Friends':
+                return
+            self.rig.pad.press('rb')
+            rest(.1)
+
+    def go(self, words, way='down', most=40):
+        """Moves the focus until what has it says these words."""
+        for _ in range(most):
+            if words in self.focus():
+                return True
+            self.rig.pad.press(way)
+        return words in self.focus()
+
+    def turn(self, to):
+        """To the tab Friends or Chats."""
+        for _ in range(40):
+            now = self.focus()
+            if now == 'Friends' or now.startswith('Chats'):
+                break
+            self.rig.pad.press('up')
+        self.rig.pad.press('right' if to == 'Chats' else 'left', 'a')
+
+    def sees(self, words, timeout=8):
+        return soon(lambda: any(words in (name or '') for name in self.tree.names()), timeout)
+
+    def misses(self, words):
+        return soon(lambda: not any(words in (name or '') for name in self.tree.names()), 4)
+
+
+def shots(rig):
+    """A picture of each page."""
+    def busy(me):
+        me['people'].append(person(6, 'a very long gamertag that will not fit#1234', state='Online',
+                                   real_name='Somebody With A Very Long Name',
+                                   presence='The Extraordinarily Long Voyage of the Good Ship Persistence'))
+        me['people'] += [person(50 + n, f'Harbour {n}', state='Offline', presence='Last seen 2h ago: Home')
+                         for n in range(9)]
+        me['chats'][0]['messages'][0]['parts'][0]['text'] = (
+            'I have about an hour, and then I need to make dinner for everybody. Harbour or the long way round?')
+
+    rig.pad.connect('xbox')
+    page = Friends(rig, 'shots', change=busy)
+    page.open()
+    page.sees('Amber Fox')
+    page.enter()
+    rest(1)
+    rig.shot('friends-list')
+    page.go('Amber Fox, Mira')
+    rig.shot('friends-list-focus')
+    rig.pad.press('menu')
+    rest(.3)
+    rig.shot('friends-menu')
+    rig.pad.press('b')
+    page.go('QuietMaple', 'up')
+    rig.pad.press('a')
+    page.sees('Ready in five')
+    rest(.5)
+    rig.shot('friends-chat')
+    rig.pad.press('a')
+    rest(.4)
+    rig.shot('friends-page-question')
+    rig.pad.press('b')
+    rig.pad.press('b')
+    page.go('QuietMaple')
+    rig.pad.press('menu')
+    page.go('View profile')
+    rig.pad.press('a')
+    page.sees('Example Quest')
+    rest(.4)
+    rig.shot('friends-card')
+    page.go('Remove friend')
+    rig.pad.press('a')
+    rest(.3)
+    rig.shot('friends-question')
+    rig.pad.press('b', 'b')
+    page.go('Friend requests', 'up')
+    rig.pad.press('a')
+    page.sees('Paper Boat')
+    rest(.3)
+    rig.shot('friends-requests')
+    rig.pad.press('b')
+    page.turn('Chats')
+    page.sees('Group chat')
+    rest(.3)
+    rig.shot('friends-chats')
+    page.go('Ștefan')
+    rig.pad.press('a')
+    page.sees('Message 44')
+    rest(.5)
+    rig.shot('friends-chat-long')
+    rig.pad.press('b')
+    rig.pad.press('y')
+    rest(.5)
+    rig.pad.press('a')
+    rest(.3)
+    rig.shot('friends-search')
+    page.end()
+
+    page = Friends(rig, 'shots-ben', player=BEN, open_=('session', 'friends', 'achievements'))
+    page.open()
+    page.sees('Tin Whistle')
+    page.enter()
+    page.go("party", 'down', 6)
+    rig.shot('friends-party-row')
+    rig.pad.press('a')
+    rest(.4)
+    rig.shot('friends-party')
+    page.end()
+
+    page = Friends(rig, 'shots-none', change=lambda me: me.update(people=[], chats=[], invites=[]))
+    page.open()
+    page.enter()
+    page.sees('No friends yet')
+    rig.shot('friends-none')
+    page.end()
+
+    page = Friends(rig, 'shots-wrong', start=False)
+    page.rules(friends={'code': 'network'}, conversations={'code': 'throttled', 'retry_after': 90})
+    page.play(next(NUMBERS))
+    page.open()
+    page.enter()
+    rest(2)
+    rig.shot('friends-wrong')
+    page.end()
+
+    page = Friends(rig, 'shots-pinned', pinned=['friends'])
+    page.open()
+    page.sees('Amber Fox')
+    page.close()
+    rest(1)
+    rig.shot('friends-pinned')
+    page.end()
+
+
+def friends_pages(rig):
+    """With the controller alone: every page, and the way back."""
+    page = Friends(rig, 'friends-pages')
+    pad, tree = rig.pad, page.tree
+    page.open()
+    page.sees('Ștefan')
+    page.enter()
+    rig.check('the invite is first', 'Amber Fox, invited you to a party' == page.focus(), page.focus())
+    names = tree.names()
+    rig.check('the friends are under Online and Offline', {'Online (3)', 'Offline (2)'} <= names, names)
+    rig.check('with the numbers of what waits', {'Friend requests, 2', 'Chats, 2 unread'} <= names, names)
+    unnamed = tree.unnamed()
+    rig.check('everything that takes the focus there has a name', not unnamed, unnamed)
+    rig.check('the hints say what the buttons do here', {'More options', 'Search', 'Back'} <= names
+              and 'Move' not in names, names)
+
+    page.go('QuietMaple')
+    pad.press('a')
+    rig.check('A on a friend opens the chat', page.sees('Ready in five?') and page.sees('10:15'), tree.names())
+    rig.check('with what is not text in words', 'QuietMaple, Picture, 10:15' in tree.names()
+              or page.sees('Picture'), tree.names())
+    rig.check('the button for a message has the focus', page.focus() == 'Message on Xbox.com', page.focus())
+    rig.check('the chat is read once it was seen', soon(lambda: page.asked('mark-read')), page.asked())
+    pad.press('up')
+    rig.check('up goes to the newest message', 'Picture' in page.focus(), page.focus())
+    pad.press('menu')
+    rig.check('the menu of a chat is that person\'s', soon(lambda: 'View profile' in tree.names())
+              and 'View chat' not in tree.names(), tree.names())
+    page.go('View profile')
+    pad.press('a')
+    rig.check('the profile has what Xbox says of them', page.sees('31 friends')
+              and page.sees('12 of 40 achievements'), tree.names())
+    pad.press('b')
+    rig.check('B goes back to the chat', page.sees('Ready in five?'), tree.names())
+    pad.press('b')
+    rig.check('and then to the same friend in the list', soon(lambda: 'QuietMaple' in page.focus()), page.focus())
+    pad.press('b')
+    rig.check('and only then to the bar', soon(lambda: tree.where() == ('Ferestre bar', 'Friends')), tree.where())
+    page.enter()
+
+    page.turn('Chats')
+    rig.check('the chats, a group and a stranger among them', page.sees('Group chat')
+              and page.sees("From people you don't know"), tree.names())
+    page.turn('Friends')
+
+    page.go('Friend requests')
+    pad.press('a')
+    rig.check('the requests', page.sees('Paper Boat') and page.sees('Red Kite'), tree.names())
+    page.go('Paper Boat')
+    pad.press('right')
+    rig.check('the tick is right of the person', page.focus() == 'Accept friend request', page.focus())
+    pad.press('a')
+    rig.check('A accepts', soon(lambda: page.asked('accept')) and page.misses('Paper Boat, #5'), tree.names())
+    rig.check('and the focus goes to the next person, not to a button of theirs',
+              soon(lambda: 'Red Kite' in page.focus()), page.focus())
+    pad.press('right', 'right')
+    rig.check('and the cross is after it', page.focus() == 'Decline friend request', page.focus())
+    pad.press('a')
+    rig.check('it declines', soon(lambda: page.asked('decline')) and page.sees('No new requests'), tree.names())
+    pad.press('b')
+    rig.check('who was accepted is a friend', page.sees('Online (4)') and page.sees('Paper Boat'), tree.names())
+
+    page.go('Slow Comet')
+    pad.press('menu')
+    page.go('View profile')
+    pad.press('a')
+    page.sees('Remove friend')
+    page.go('Remove friend')
+    pad.press('a')
+    rig.check('removing asks first, with the focus on Cancel', soon(lambda: page.focus() == 'Cancel'), page.focus())
+    pad.press('down', 'down')
+    rig.check('the focus stays in the question', page.focus() in ('Cancel', 'Remove'), page.focus())
+    pad.press('b')
+    rest(.3)
+    rig.check('B asks nothing of Xbox', not page.asked('remove-friend') and page.focus() == 'Remove friend',
+              (page.focus(), page.asked('remove-friend')))
+    pad.press('a', 'right', 'a')
+    rig.check('Remove does it', soon(lambda: page.asked('remove-friend')), page.asked())
+    pad.press('b')
+    rig.check('and they are gone from the list', page.misses('Slow Comet, '), tree.names())
+
+    pad.press('y')
+    rig.check('Y is the search, with keys on the screen', soon(lambda: page.focus() == 'q'), tree.where())
+    pad.press('a')
+    rig.check('it finds as it is typed', page.sees('Friends (1)') and page.misses('Amber Fox'), tree.names())
+    pad.press('menu')
+    rig.check('Enter goes to what was found', soon(lambda: 'QuietMaple' in page.focus()), page.focus())
+    pad.press('b')
+    rig.check('B ends the search', page.sees('Amber Fox') and tree.where()[0] == 'Friends', tree.where())
+    pad.press('x')
+    rig.check('X pins as everywhere', soon(lambda: 'Unpin Friends' in tree.names()), tree.names())
+    page.close()
+    said = '\n'.join(rig.overlay.journal)
+    private = ('Maple', 'Amber', 'Ready', '25000000', *PLAYERS, *PLAYERS.values())
+    rig.check('nothing private is in what it says', not [word for word in private if word in said], said)
+    page.end()
+
+
+def friends_hands(rig):
+    """The keyboard and the mouse."""
+    page = Friends(rig, 'friends-hands')
+    rig.pad.connect(None)
+    tree = page.tree
+    page.open()
+    page.sees('Ștefan')
+    x, y, *_ = rig.opened['widgets'].get('Friends', (0, 0))
+    for _ in range(10):
+        rig.key('ctrl', 'tab')
+        if tree.where()[0] == 'Friends':
+            break
+    rig.key('ctrl', 'f')
+    rig.check('Ctrl+F is the search, without keys on the screen', page.focus() == 'Search friends'
+              and 'Space' not in tree.names(), page.focus())
+    for letter in 'amb':
+        rig.key(letter)
+    rig.check('what is typed is searched', page.sees('Friends (1)') and page.misses('QuietMaple'), tree.names())
+    rig.key('left')
+    rig.key('right')
+    rig.check('left stays in the text', page.focus() == 'Search friends', page.focus())
+    rig.key('enter')
+    rig.check('Enter goes to what was found', soon(lambda: 'Amber Fox' in page.focus()), page.focus())
+    rig.key('shift', 'f10')
+    rig.check('Shift+F10 is the menu', soon(lambda: page.focus() == 'Join party on Xbox.com'), page.focus())
+    rig.key('esc')
+    rig.key('esc')
+    rig.check('Esc closes the menu, then the search', page.sees('QuietMaple') and not rig.overlay.is_closed(),
+              tree.names())
+    rig.key('esc')
+    rig.check('and then the bar', rig.overlay.wait('closed')['reason'] == 'escape')
+    rig.overlay.wait('focus')
+    page.open()
+    if rig.args.logical[0] >= 1500:
+        page.sees('Ștefan')
+        x, y, width, height = rig.opened['widgets']['Friends']
+        scale = rig.opened['scale'] if rig.args.session == 'x11' else 1
+        row = x + width // 3, y + 420 * scale
+        rig.session.move(*row)
+        rest(.1)
+        rig.press_button()
+        rig.check('a click opens the chat', soon(lambda: 'Message on Xbox.com' in tree.names()
+                                                 or 'No messages yet' in tree.names()), tree.names())
+    page.close()
+    page.end()
+
+
+def friends_staying(rig):
+    """The rows move, and the focus stays with the person."""
+    page = Friends(rig, 'friends-staying', start=False)
+    page.rules(friends={'refresh_after': 15}, conversations={'refresh_after': 15})
+    page.play(next(NUMBERS))
+    page.open()
+    page.sees('Ștefan')
+    page.enter()
+    page.go('Ștefan')
+    at = page.focus()
+    page.change(ANNA, lambda me: me['people'].insert(0, person(
+        60, 'Aaron Pike', state='Online', presence='Home', gamerscore=5)))
+    rig.check('a new friend comes by himself', page.sees('Aaron Pike', 40), page.tree.names())
+    rig.check('and the focus is still on the same person', page.focus() == at, page.focus())
+    rig.pad.press('menu')
+    soon(lambda: 'View profile' in page.tree.names())
+    page.go('Favorite')
+    page.change(ANNA, lambda me: me.update(people=[p for p in me['people'] if 'tefan' not in p['gamertag']]))
+    rig.check('a menu goes with the person it is about, or says who it is', soon(
+        lambda: 'Ștefan 猫, online, Sandbox Harbour' not in page.tree.names(), 40), page.tree.names())
+    rig.check('the focus is still in the widget', page.tree.where()[0] == 'Friends', page.tree.where())
+    page.end()
+
+
+def friends_trouble(rig):
+    """Slow and failing answers."""
+    page = Friends(rig, 'friends-trouble', start=False)
+    page.rules(friends={'wait': 8}, requests={'wait': 8}, conversation={'code': 'network'},
+               favorite={'code': 'timeout'}, unfavorite={'code': 'network', 'outcome': 'not-done'})
+    page.play(next(NUMBERS))
+    page.open()
+    page.enter()
+    rig.check('a slow list says so', page.sees('Loading…', 6), page.tree.names())
+    rig.check('and comes', page.sees('QuietMaple', 25), page.tree.names())
+    page.go('Ștefan')
+    rig.pad.press('a')
+    rig.check('a chat that cannot be read says why', page.sees('Cannot reach Xbox') and page.sees('Try again'),
+              page.tree.names())
+    page.rules()
+    page.go('Try again', 'up', 5)
+    rig.pad.press('a')
+    rig.check('Try again reads it', page.sees('Message 44', 15), page.tree.names())
+    rig.pad.press('b')
+    page.rules(friends={'code': 'network'}, person={'code': 'network'}, unfavorite={'code': 'network'})
+    page.go('QuietMaple', 'up')
+    rig.pad.press('menu')
+    page.go('Unfavorite')
+    before = page.tree.names()
+    rig.pad.press('a')
+    rig.check('a change that failed says so in a sentence', soon(lambda: any(
+        len(name or '') > 25 and name not in before and name.endswith('.') for name in page.tree.names()), 20),
+              page.tree.names() - before)
+    rig.shot('friends-failed')
+    page.end()
+
+
+def friends_older(rig):
+    page = Friends(rig, 'friends-older')
+    page.open()
+    page.sees('Ștefan')
+    page.enter()
+    page.go('Ștefan')
+    rig.pad.press('a')
+    page.sees('Message 44')
+    rest(.5)
+    rig.check('a chat has its newest page first', not [n for n in page.tree.names() if 'Message 24' in (n or '')],
+              page.tree.names())
+    rig.pad.press('up')
+    rig.check('its end is on the screen', 'Message 44' in page.focus(), page.focus())
+    rig.check('up goes on into the older ones', page.go('Message 24', 'up', 60), page.focus())
+    rig.check('and to the first', page.go('Message 0', 'up', 80), page.focus())
+    # The newest page is read again and again while it is on the screen.
+    calls = [line[3]['next'] for line in page.asked('conversation') if 'next' in line[3]]
+    rig.check('each older page was asked for once', calls == ['25', '5'], calls)
+    page.end()
+
+
+def friends_many(rig):
+    for count in 0, 1, 500:
+        people = [person(100 + n, f'Harbour Watch {n:03}', state='Online' if n % 3 == 0 else 'Offline',
+                         presence='Night shift, day 12') for n in range(count)]
+        page = Friends(rig, f'friends-{count}', change=lambda me: me.update(people=people, invites=[], chats=[]))
+        page.open()
+        page.enter()
+        if count < 500:
+            words = 'Harbour Watch 000' if count else 'No friends yet'
+            rig.check(f'{count} friends', page.sees(words), page.tree.names())
+        else:
+            rig.check('500 friends, 200 of them at first', page.sees('Online (167)')
+                      and page.sees('Show more (300)'), len(page.tree.names()))
+            started = time.monotonic()
+            rig.pad.press(*['down'] * 10)
+            took = (time.monotonic() - started) / 10
+            rig.check('and the controller is not slow in them', took < .5 * SLOW, took)
+        page.end()
+
+
+def friends_players(rig):
+    """Nothing of one Player is shown to another, and nothing of one who signed
+    out."""
+    page = Friends(rig, 'friends-players', pinned=['friends'])
+    tree = page.tree
+    page.open()
+    page.sees('QuietMaple')
+    page.enter()
+    page.go('QuietMaple')
+    rig.pad.press('a')
+    page.sees('Ready in five?')
+    page.close()
+    rig.check('the pinned widget has the friends alone', page.sees('QuietMaple') and page.misses('Ready in five?')
+              and 'Message on Xbox.com' not in tree.names(), tree.names())
+    end_game(rig)
+    page.rules(friends={'wait': 3})
+    page.play(next(NUMBERS), BEN)
+    page.open()
+    first = tree.names()
+    of_anna = ('QuietMaple', 'Ready in five', 'Slow Comet', 'Cobalt Heron')
+    left = [name for name in first if any(word in (name or '') for word in of_anna)]
+    rig.check('another Player\'s game shows nothing of the first', not left, left)
+    rig.check('and then its own friends', page.sees('Tin Whistle', 15) and page.sees('Amber Fox\'s party'), tree.names())
+    rig.check('and it is on the list, not in a chat', 'Online (2)' in tree.names(), tree.names())
+    page.close()
+    page.sees('Tin Whistle')
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(5)
+        stream.connect(str(rig.runtime / 'ferestre/bar/trigger.sock'))
+        stream.sendall((json.dumps({'version': 1, 'ask': 'end-chat', 'why': 'signed-out', 'player': BEN}) + '\n').encode())
+        stream.makefile().readline()
+    rig.check('after a sign-out the pinned widget is empty', page.misses('Tin Whistle'), tree.names())
+    before = len(page.asked(player=BEN))
+    page.open()
+    rest(2)
+    rig.check('and nothing is asked for them again', len(page.asked(player=BEN)) == before
+              and not [n for n in tree.names() if 'Whistle' in (n or '')], page.asked(player=BEN)[before:])
+    rig.shot('friends-signed-out')
+    page.end()
+
+
+def friends_quiet(rig):
+    """The closed bar asks for nothing, and the friends are there at once."""
+    page = Friends(rig, 'friends-quiet')
+    rig.check('the friends are read as the game starts', soon(lambda: page.asked('friends')), page.asked())
+    rest(3)
+    rig.check('and nothing else is', {line[2] for line in page.asked()} == {'friends'}, page.asked())
+    page.open()
+    rig.check('they are there as the bar opens', 'QuietMaple, Ann Example, favorite, online, Home' in page.tree.names(),
+              page.tree.names())
+    page.sees('Friend requests, 2')
+    rest(2)
+    page.close()
+    rest(1)
+    before = len(page.asked())
+    page.rules(**{name: {'refresh_after': 15} for name in ('friends', 'conversations', 'requests')})
+    rest(20)
+    rig.check('the closed bar asks for nothing', len(page.asked()) == before, page.asked()[before:])
+    page.end()
+
+
+def friends_web(rig):
+    """Xbox's own page, in a browser that is a script."""
+    page = Friends(rig, 'friends-web', browser=False)
+    page.browser(status=3)
+    page.open()
+    page.sees('QuietMaple')
+    page.enter()
+    page.go('QuietMaple')
+    rig.pad.press('a')
+    soon(lambda: page.focus() == 'Message on Xbox.com')
+    rig.pad.press('a')
+    rig.check('the first time there is a word about its own sign-in', page.sees('Sign in there as Cobalt Heron'),
+              page.tree.names())
+    rig.pad.press('right', 'a')
+    rig.check('one that does not start says so, in the open bar', page.sees('did not start')
+              and not rig.overlay.is_closed(), page.tree.names())
+    page.browser()
+    page.pages.unlink()
+    rig.pad.press('a')
+    soon(lambda: page.focus() == 'Cancel')
+    rig.pad.press('right', 'a')
+    closed = rig.overlay.wait('closed', 15)
+    rig.check('the bar closes for the page', closed['reason'] in ('page', 'switched'), closed)
+    opened_ = page.opened_pages()
+    rig.check('it is that person\'s, in the Player\'s own storage', len(opened_) == 1
+              and opened_[0].endswith('/user/QuietMaple204')
+              and f'--user-data-dir={page.root}/state/ferestre/xbox-page/{ANNA}' in opened_[0], opened_)
+    rest(2.5)
+    page.open()
+    soon(lambda: page.focus() == 'Message on Xbox.com', 3)
+    page.enter()
+    rig.pad.press('a')
+    rig.check('the next time it opens at once', soon(lambda: len(page.opened_pages()) == 2, 15), page.opened_pages())
+    page.end()
+
+
+CHECKS = (friends_pages, friends_hands, friends_staying, friends_trouble, friends_older, friends_many, friends_players,
+          friends_quiet, friends_web)

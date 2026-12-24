@@ -40,6 +40,7 @@ pub mod pads;
 pub mod social;
 pub mod start;
 pub mod trigger;
+pub mod xbox_page;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};

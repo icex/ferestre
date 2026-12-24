@@ -101,7 +101,7 @@ class Chat:
         self.send('show')
         self.send('focus')
         self.wait('focused')
-        for _ in range(['xbox', 'discord'].index(site) + 1):
+        for _ in range(['other', 'discord'].index(site) + 1):
             self.send('nav', key='rb')
 
     def point(self, x, y):
@@ -408,8 +408,8 @@ class World:
     # Pages.
 
     def page(self, body, site='discord', path='/app'):
-        host = {'discord': 'discord.com', 'xbox': 'www.xbox.com'}.get(site, site)
-        self.sites.pages[host, '/play' if (site, path) == ('xbox', '/app') else path] = body
+        host = {'discord': 'discord.com', 'other': 'other.example'}.get(site, site)
+        self.sites.pages[host, '/play' if (site, path) == ('other', '/app') else path] = body
 
     def said(self, what, timeout=60):
         return until(f'the page to say {what}', lambda: self.sites.heard(what), timeout)[-1]
@@ -638,7 +638,7 @@ def rules(world):
     (world.home / 'secret').unlink()
     sockets = lambda root: sorted(path.name for path in Path(root + world.env['XDG_RUNTIME_DIR']).glob('ferestre-chat-*/*'))
     check('it has its own way to the sound server, and not the other site\'s',
-          sockets('') == ['discord', 'xbox'] and sockets(str(inside)) == ['discord'], [sockets(''), sockets(str(inside))])
+          sockets('') == ['discord', 'other'] and sockets(str(inside)) == ['discord'], [sockets(''), sockets(str(inside))])
 
     # Typing with the controller.
     world.page('''<body><input id=all style="opacity:1;width:100%"><script>
@@ -723,7 +723,7 @@ def rules(world):
     modes = {str(p.relative_to(state)): oct(p.stat().st_mode & 0o777) for p in [state, *state.rglob('*')]}
     check('only this user can read the storage', all(int(mode, 8) & 0o077 == 0 for mode in modes.values()),
           {name: mode for name, mode in modes.items() if int(mode, 8) & 0o077})
-    check('each site has its own', (state / ANNA / 'discord').is_dir() and (state / ANNA / 'xbox').is_dir())
+    check('each site has its own', (state / ANNA / 'discord').is_dir() and (state / ANNA / 'other').is_dir())
     forget = [str(world.args.chat), '--forget-player', ANNA]
     check('a Player in use is not deleted', subprocess.run(forget, env=world.env, stderr=world.log).returncode == 3
           and (state / ANNA).is_dir())
@@ -1177,7 +1177,7 @@ def call(world):
 
     # The answer is kept, for this Player and address only.
     def start(chat, site='discord'):
-        host = 'discord.com' if site == 'discord' else 'www.xbox.com'
+        host = 'discord.com' if site == 'discord' else 'other.example'
         before = sites.heard('ready').count(host)
         for _ in range(2):  # Once to go there, once to load it again.
             chat.click(110 if site == 'discord' else 35, 25)
@@ -1223,9 +1223,9 @@ def call(world):
     chat.send('hangup')
     chat.wait('call', state='none')
     time.sleep(2)  # The site opens again.
-    world.page(CALL, 'xbox')
+    world.page(CALL, 'other')
     count = len(sites.heard('asked'))
-    start(chat, 'xbox')
+    start(chat, 'other')
     world.question()
     check('the other site is asked about', len(sites.heard('asked')) == count and not sound.streams())
     chat.send('hide')
@@ -1625,7 +1625,7 @@ sys.exit(done.returncode)
 
 def safety(world):
     check, sites = world.check, world.sites
-    hosts = {'xbox': 'www.xbox.com', 'discord': 'discord.com'}
+    hosts = {'other': 'other.example', 'discord': 'discord.com'}
     how = world.runtime / 'pactl-says'
     how.write_text('fine')
     tools = world.runtime / 'bin'
@@ -1770,7 +1770,7 @@ def safety(world):
         for site in open_sites:
             before = world.web_processes()
             count = sites.heard('ready').count(hosts[site])
-            chat.open('discord' if site == 'discord' and len(open_sites) == 1 else 'xbox') if site == open_sites[0] \
+            chat.open('discord' if site == 'discord' and len(open_sites) == 1 else 'other') if site == open_sites[0] \
                 else chat.send('nav', key='rb')
             until('the page', lambda: sites.heard('ready').count(hosts[site]) > count, 60)
             time.sleep(.6)
@@ -1893,19 +1893,19 @@ def safety(world):
     def other_ends(clear):
         """One tab's process ends while the other one records."""
         name = 'the other tab ends' if clear else 'the other tab ends, after the sound server was unclear'
-        fresh('xbox', 'discord')
+        fresh('other', 'discord')
         records()
         shows(name, 'discord', False)
         chat.send('nav', key='lb')
         time.sleep(.5)
-        records('xbox')
+        records('other')
         time.sleep(1)
         if not clear:
             how.write_text('truncated')
             time.sleep(8)
             how.write_text('fine')
             time.sleep(4)
-        world.kill(world.pages_of['xbox'])
+        world.kill(world.pages_of['other'])
         chat.wait('error', code='page-crashed')
         time.sleep(1)
         check(f'{name}: this one still records', len(sound.streams()) == 1, sound.streams())
@@ -1923,8 +1923,8 @@ def safety(world):
         """Both sites record. Only the one whose call is shown is heard, and
         that is the one that began first."""
         name = f'{second} records during a call on {first}'
-        fresh('xbox', 'discord')
-        if first == 'xbox':
+        fresh('other', 'discord')
+        if first == 'other':
             chat.send('nav', key='lb')
             time.sleep(.5)
         records(first)
@@ -1975,17 +1975,17 @@ def safety(world):
 
     def both():
         """Lock and Hang up are for every tab that was given the microphone."""
-        fresh('xbox', 'discord')
+        fresh('other', 'discord')
         records()
         chat.send('nav', key='lb')
         time.sleep(.5)
-        records('xbox')
+        records('other')
         mutes('two tabs record', [False, True])
         chat.send('lock')
         chat.wait('call', muted=True)
         forget()
         silent('two tabs, locked')
-        silent('two tabs, locked, the other one', 'xbox', 0)
+        silent('two tabs, locked, the other one', 'other', 0)
         chat.send('hangup')
         nothing('Hang up ends both')
 
@@ -2055,9 +2055,9 @@ def safety(world):
     part('hung up', hung_up)
     part('the other tab ends', other_ends, True)
     part('the other tab ends, after the sound server was unclear', other_ends, False)
-    part('discord first', waits, 'discord', 'xbox', False)
-    part('xbox first', waits, 'xbox', 'discord', False)
-    part('the shown one crashes', waits, 'xbox', 'discord', True)
+    part('discord first', waits, 'discord', 'other', False)
+    part('other first', waits, 'other', 'discord', False)
+    part('the shown one crashes', waits, 'other', 'discord', True)
     part('two tabs', both)
     part('a slow pactl', slow)
     for wrong in ('truncated', 'malformed', 'nonsense', 'ownerless', 'without a number', 'without its mute'):

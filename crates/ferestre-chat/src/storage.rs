@@ -230,7 +230,7 @@ mod tests {
         let nobody = Storage::open(&root, None).unwrap();
         let mut seen = std::collections::HashSet::new();
         for storage in [&anna, &ben, &nobody] {
-            for site in ["xbox", "discord"] {
+            for site in ["other", "discord"] {
                 let path = storage.site(site).unwrap();
                 assert_eq!(mode(&path), 0o700);
                 assert_eq!(mode(path.parent().unwrap()), 0o700);
@@ -239,9 +239,9 @@ mod tests {
         }
         assert_eq!(mode(&root), 0o700);
         // One left open by something else is closed again.
-        let path = anna.site("xbox").unwrap();
+        let path = anna.site("other").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(mode(&anna.site("xbox").unwrap()), 0o700);
+        assert_eq!(mode(&anna.site("other").unwrap()), 0o700);
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
         let anna = Storage::open(&root, Some(ANNA)).unwrap();
         assert!(!anna.microphone_allowed("https://discord.com"));
         anna.allow_microphone("https://discord.com").unwrap();
-        anna.allow_microphone("https://www.xbox.com").unwrap();
+        anna.allow_microphone("https://other.example").unwrap();
         assert!(anna.microphone_allowed("https://discord.com"));
         assert!(!anna.microphone_allowed("https://discord.com.evil.example"));
         assert_eq!(mode(&root.join(ANNA).join(MICROPHONE)), 0o600);
@@ -271,7 +271,7 @@ mod tests {
         let anna = Storage::open(&root, Some(ANNA)).unwrap();
         let ben = Storage::open(&root, Some(BEN)).unwrap();
         fs::write(anna.site("discord").unwrap().join("cookies"), "a").unwrap();
-        std::os::unix::fs::symlink(&outside, anna.site("xbox").unwrap().join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, anna.site("other").unwrap().join("link")).unwrap();
         fs::write(ben.site("discord").unwrap().join("cookies"), "b").unwrap();
         assert_eq!(forget(&root, Some(ANNA)).unwrap(), Forgotten::InUse);
         assert!(root.join(ANNA).join("discord/cookies").exists());
