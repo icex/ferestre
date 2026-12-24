@@ -585,6 +585,123 @@ def friends_leaving(rig):
     page.end()
 
 
+def friends_by_accident(rig):
+    """What the focus is on can go or move at the moment of a press: it never
+    answers a request, and no menu starts on something that changes anything."""
+    page = Friends(rig, 'friends-by-accident')
+    pad, tree = rig.pad, page.tree
+    answers = lambda: [line for command in ('accept', 'decline', 'block') for line in page.asked(command)]
+
+    def request(tag, received):
+        def change(me):
+            for one in me['people']:
+                if one['gamertag'].startswith(tag):
+                    one.update(request_received=received)
+        page.change(ANNA, change)
+
+    page.rules(**{name: {'refresh_after': 15} for name in ('friends', 'conversations', 'requests')})
+    page.open()
+    page.sees('QuietMaple')
+    page.enter()
+    page.go('Friend requests')
+    pad.press('a')
+    page.sees('Red Kite')
+    page.go('Red Kite')
+    pad.press('menu')
+    rig.check('the menu of somebody who asks starts on what changes nothing', soon(
+        lambda: page.focus() == 'View chat') and 'Accept friend request' in tree.names(), page.focus())
+    pad.press('up')
+    rig.check('the answers are above it', page.focus() == 'Decline friend request', page.focus())
+    request('Red Kite', False)
+    rig.check('when they go, the focus is on nothing like them', soon(lambda: page.focus() == 'View chat', 60)
+              and page.misses('Red Kite, '), page.focus())
+    pad.press('b')
+    page.go('Paper Boat')
+    pad.press('a')
+    page.sees('Decline friend request')
+    page.go('Accept friend request')
+    rig.check('nobody was answered so far', not answers(), answers())
+    pad.press('a')
+    page.sees('are friends now')
+    rest(.3)
+    rig.check('on a card, too, it leaves an answer that is given for nothing like it',
+              soon(lambda: page.focus() not in ('', 'Accept friend request'))
+              and page.focus() not in ('Decline friend request', 'Favorite', 'Remove friend', 'Block'), page.focus())
+    pad.press('a')
+    rest(1)
+    rig.check('and a second press changes nothing', len(answers()) == 1, page.asked())
+    page.end()
+
+
+def friends_own_games(rig):
+    """A game that was started without a Player has the friends of the one chosen
+    in Ferestre, and follows who that is."""
+    page = Friends(rig, 'friends-own-games', pinned=['friends'], start=False)
+    tree = page.tree
+    roles = page.root / 'config/ferestre/account-roles.json'
+    roles.parent.mkdir(parents=True, exist_ok=True)
+
+    def choose(player, generation):
+        part = roles.with_name('part')
+        part.write_text(json.dumps({'store': ANNA, 'player': player, 'generation': generation}))
+        part.rename(roles)
+
+    def default(player):
+        # What the client says of itself, see fake-social-client.sh.
+        page.client.set('default', json.dumps(player))
+
+    of_anna, of_ben = ('QuietMaple', 'Slow Comet', 'Cobalt Heron'), ('Tin Whistle', 'Cold Lantern')
+    left = lambda words: [name for name in tree.names() if any(word in (name or '') for word in words)]
+    page.play(next(NUMBERS), None)
+    page.open()
+    rig.check('nobody is signed in: it says so in a sentence', page.sees('No Xbox account is signed in to Ferestre.')
+              and not page.asked(), (tree.names(), page.asked()))
+    page.close()
+    default(ANNA)
+    page.open()
+    rig.check('without a choice it is the client\'s own account', page.sees('QuietMaple', 15)
+              and page.sees('Cobalt Heron'), tree.names())
+    page.enter()
+    page.go('QuietMaple')
+    page.rig.pad.press('a')
+    rig.check('with the chats', page.sees('Ready in five?'), tree.names())
+    rig.check('achievements stay those of a real Xbox game', not page.client.calls('achievements'),
+              page.client.calls('achievements'))
+    rig.shot('friends-own-game')
+
+    choose(BEN, 1)
+    rig.check('another Player in the window is another one here', page.sees('Tin Whistle', 15), tree.names())
+    rig.check('and nothing of the first stays', not left((*of_anna, 'Ready in five')), left(of_anna))
+    asked = len(page.asked(player=ANNA))
+    rest(3)
+    rig.check('who is not asked about any more', len(page.asked(player=ANNA)) == asked, page.asked(player=ANNA)[asked:])
+
+    for told in True, False:
+        leaving = Leaving(rig, BEN)
+        if told:
+            end_chat(rig, 'signed-out', player=BEN)
+        rig.check('a sign-out empties it', page.misses('Tin Whistle') and not left(of_ben), tree.names())
+        rest(1)
+        before = len(page.asked())
+        kept = list((page.root / 'cache/ferestre/bar-lists').glob(f'{BEN}/*'))
+        rest(2.5)
+        rig.check('and nothing more is asked or kept', len(page.asked()) == before and not kept, (page.asked()[before:], kept))
+        leaving.end()
+        rig.check('and one that failed brings the friends back', page.sees('Tin Whistle', 15), tree.names())
+    page.close()
+    rig.check('the pinned widget has them, too', page.sees('Tin Whistle'), tree.names())
+    choose(ANNA, 2)
+    rig.check('and follows a change', page.sees('QuietMaple', 15) and not left(of_ben), tree.names())
+
+    # A game with a Player of its own is that one's, whoever is chosen.
+    end_game(rig)
+    page.games.pop(0).end()
+    page.play(next(NUMBERS), BEN)
+    page.open()
+    rig.check('a game with a Player keeps its own', page.sees('Tin Whistle', 15) and not left(of_anna), tree.names())
+    page.end()
+
+
 def friends_quiet(rig):
     """The closed bar asks for nothing, and the friends are there at once."""
     page = Friends(rig, 'friends-quiet')
@@ -651,5 +768,4 @@ def friends_web(rig):
 
 
 CHECKS = (friends_pages, friends_hands, friends_staying, friends_trouble, friends_older, friends_many, friends_players,
-          friends_leaving,
-          friends_quiet, friends_web)
+          friends_leaving, friends_by_accident, friends_own_games, friends_quiet, friends_web)

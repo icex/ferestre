@@ -1662,7 +1662,8 @@ class Client:
         folder.mkdir()
         (folder / 'xodus-cli').symlink_to(CLIENT)
         self.knows('friends-v1', 'achievements-v1')
-        self.set('profiles', ','.join(json.dumps({'id': who, 'label': name}, ensure_ascii=False)
+        more = {'signed_in': True, 'legacy_saves': False, 'save_namespace': 'a' * 64}
+        self.set('profiles', ','.join(json.dumps({'id': who, 'label': name, **more}, ensure_ascii=False)
                                       for who, name in PLAYERS.items()))
         self.set('watch', {'schema': 1, 'event': 'baseline'})
         self.set('friends', self.friends(FRIENDS))

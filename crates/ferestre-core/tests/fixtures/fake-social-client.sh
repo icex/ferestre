@@ -6,6 +6,7 @@
 #   capabilities   what account-profiles lists; none: a client without the
 #                  command
 #   profiles       the Players it lists; none: nobody
+#   default        which of them is its own account, as JSON; none: no one
 #   friends, list  the answer of that command; "hang" never answers
 #   list-wait      seconds that list takes to give the answer it had at first
 #   watch          the first lines of the watch; the ones added later follow
@@ -47,8 +48,8 @@ case "$1 $3 $4" in
     [ -e "$dir/capabilities" ] || exit 2
     [ "$(cat "$dir/capabilities")" != locked ] || exit 1
     profiles=$(cat "$dir/profiles" 2>/dev/null)
-    printf '{"schema":1,"capabilities":[%s],"default_profile":null,"profiles":[%s]}\n' \
-        "$(cat "$dir/capabilities")" "$profiles"
+    printf '{"schema":1,"capabilities":[%s],"default_profile":%s,"profiles":[%s]}\n' \
+        "$(cat "$dir/capabilities")" "$(cat "$dir/default" 2>/dev/null || echo null)" "$profiles"
     ;;
 "--profile social "*)
     social=fake-social-v2.py

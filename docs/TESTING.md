@@ -317,8 +317,9 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   `friends_hands` with keyboard and mouse, and the others look at a focus that has
   to stay with its person, slow and failing answers, long chats, none, one and 500
   friends, two Players and a sign-out, games and bars that start during a sign-out
-  (`friends_leaving`), a closed bar that asks for nothing, and
-  Xbox's page.
+  (`friends_leaving`), a press at the moment when what has the focus goes
+  (`friends_by_accident`), a game without a Player that follows who is chosen
+  (`friends_own_games`), a closed bar that asks for nothing, and Xbox's page.
 - `kept`: a game that starts without a network shows the lists of the last time.
 - `sound` (X11): the volume of a program under Wine
   (`tests/bar_audio/tone.c`) on a private PipeWire that plays into nothing.

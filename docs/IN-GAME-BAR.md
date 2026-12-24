@@ -77,8 +77,9 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says
   what you just unlocked.
-- **Friends** (Xbox games): the friends, requests and chats of the Player that
-  the game was started with, see [below](#friends-and-xbox-chats).
+- **Friends**: the friends, requests and chats of the Player that the game was
+  started with. A game you added yourself has none: there it is the Player that is
+  chosen in Ferestre. See [below](#friends-and-xbox-chats).
 - **Chat**: Discord, see [below](#chat-and-calls).
 
 The achievements, the friends and their pictures are fetched when an Xbox game
@@ -220,8 +221,10 @@ The bar's widget is `people.rs` in `ferestre-overlay`. It makes the page that is
 open into a list of entries, each with a key that says whom it is about, and
 changes only the entries that differ. So the focus stays with the person when the
 list moves. There is one worker for the login's bar. `service.rs` starts it with
-the first game that has a Player, and gives it another Player when the bar opens
-over a game of theirs.
+the first game, and gives it another Player when the bar opens over a game of
+theirs. For a game that was started without a Player it reads who is chosen in
+Ferestre once a second (`account-roles.json`, or else the client's own account),
+for the friends alone.
 
 IDs of people, chats and messages never appear in a `Debug` text. Use a `PersonId`
 as the key of a row, never as a text. To try it without an account see

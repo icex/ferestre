@@ -313,8 +313,7 @@ fn run() -> Result<()> {
                     bar.restart_when_idle();
                 }
                 Control::Look => {
-                    let update = workers.as_ref().and_then(|all| all.look_at_sign_out());
-                    if let Some(update) = update {
+                    for update in workers.iter().flat_map(|all| all.look_at_accounts()) {
                         bar.update(update);
                     }
                     if idle.is_over(!bar.is_without_games(), Instant::now()) {

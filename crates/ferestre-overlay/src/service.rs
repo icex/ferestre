@@ -8,7 +8,10 @@
 //! that of the game it is about, and the unlocks of every game.
 //!
 //! Friends, chats and parties belong to a Player and not to a game, so they
-//! have one worker, for the Player of the game that the bar is about.
+//! have one worker, for the Player of the game that the bar is about. A game
+//! that was started without one, as those are that the player added, has the
+//! account that is the Player in Ferestre now, for these alone: see
+//! [`Workers::look_at_accounts`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +22,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use ferestre_core::accounts;
 use ferestre_core::bar::audio::{self, Audio, AudioCommand};
 use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::overlay::{Overlay, StopError, STOP_ANSWER};
@@ -28,6 +32,7 @@ use ferestre_core::bar::social::{self, Social, SocialCommand};
 use ferestre_core::bar::trigger::{Button, Shortcut};
 use ferestre_core::bar::Launch;
 use ferestre_core::paths::Paths;
+use ferestre_core::presence;
 use ferestre_core::settings;
 use ferestre_trigger::{Dirs, Triggers};
 use futures_channel::mpsc::UnboundedSender;
@@ -37,7 +42,8 @@ use crate::bar::Bar;
 use crate::chat::Handed;
 use crate::pads::Feed;
 use crate::state::{
-    AudioState, AudioStatus, List, Listing, Picture, Request, SocialStatus, Sources, Stop, Update,
+    AudioState, AudioStatus, Friend, List, Listing, Picture, Request, SocialStatus, Sources, Stop,
+    Update,
 };
 use crate::{emit, Control};
 
@@ -64,6 +70,28 @@ impl Sources for Told {
 pub enum News {
     Game(String, What),
     People(people::Update),
+    /// The client's own account, or that it could not be asked.
+    Default(u32, Result<Option<String>, ()>),
+}
+
+/// The Player in Ferestre when nobody has chosen one: the client's own account.
+#[derive(Default)]
+struct OwnAccount {
+    /// Nothing before the first answer.
+    is: Option<Result<Option<String>, ()>>,
+    /// Counts the questions. An answer to an earlier one is out of date.
+    number: u32,
+    asking: bool,
+}
+
+/// Who is the Player in Ferestre now.
+enum Chosen {
+    Asking,
+    Unreadable,
+    Nobody,
+    /// Signs out right now.
+    Leaving,
+    Player(String),
 }
 
 pub enum What {
@@ -98,6 +126,7 @@ pub struct Workers {
     whose: RefCell<Option<String>>,
     /// The last that it said.
     view: RefCell<Option<Arc<View>>>,
+    default: RefCell<OwnAccount>,
     games: RefCell<BTreeMap<String, Game>>,
     /// The game the bar is about.
     current: RefCell<Option<String>>,
@@ -134,6 +163,7 @@ pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
             people: RefCell::default(),
             whose: RefCell::default(),
             view: RefCell::default(),
+            default: RefCell::default(),
             games: RefCell::default(),
             current: RefCell::default(),
             watched: RefCell::default(),
@@ -197,10 +227,134 @@ impl Workers {
         self.games.replace(games);
     }
 
+    /// Whom Friends is about while the bar is about this game.
+    fn player_of(&self, game: &Game) -> Option<String> {
+        if game.launch.player.is_some() {
+            return game.launch.player.clone().filter(|_| !game.signed_out);
+        }
+        match self.chosen() {
+            Chosen::Player(player) => Some(player),
+            _ => None,
+        }
+    }
+
+    fn chosen(&self) -> Chosen {
+        let player = match accounts::load(&self.dirs.config) {
+            Ok(Some(roles)) => Some(roles.player),
+            Ok(None) => match &self.default.borrow().is {
+                Some(Ok(player)) => player.clone(),
+                Some(Err(())) => return Chosen::Unreadable,
+                None => return Chosen::Asking,
+            },
+            Err(_) => return Chosen::Unreadable,
+        };
+        match player {
+            Some(player) if self.is_leaving(Some(&player)) => Chosen::Leaving,
+            Some(player) => Chosen::Player(player),
+            None => Chosen::Nobody,
+        }
+    }
+
+    /// Asks the client for its own account, if that is the one that counts.
+    fn ask_default(&self) {
+        let mut default = self.default.borrow_mut();
+        let has_roles = !matches!(accounts::load(&self.dirs.config), Ok(None));
+        // While somebody signs out the answer can be the one who leaves.
+        if has_roles || default.asking || sign_out::leaving(&self.dirs.runtime).is_some() {
+            return;
+        }
+        default.asking = true;
+        default.number += 1;
+        let (number, client, send) = (default.number, self.client.clone(), self.send.clone());
+        std::thread::spawn(move || {
+            let answer = accounts::fetch(&client).map_err(drop);
+            let is = answer.map(|all| presence::player(&all, None).map(|p| p.id.clone()));
+            let _ = send.unbounded_send(Control::News(News::Default(number, is)));
+        });
+    }
+
+    /// What was known of the client's own account no longer counts.
+    fn forget_default(&self) {
+        let mut default = self.default.borrow_mut();
+        (default.is, default.asking) = (None, false);
+        default.number += 1;
+    }
+
+    /// What the older list says over a game without a Player, for as long as
+    /// there is nothing for the one with everything in it.
+    fn friends_of_nobody(&self) -> Listing<Friend> {
+        let no = |status, message: &str| Listing {
+            status,
+            message: Some(message.into()),
+            ..Listing::default()
+        };
+        let is_old = |view: &Arc<View>| view.support == people::Support::TooOld;
+        if self.view.borrow().as_ref().is_some_and(is_old) {
+            return Listing {
+                status: SocialStatus::TooOld,
+                ..Listing::default()
+            };
+        }
+        match self.chosen() {
+            Chosen::Asking | Chosen::Player(_) => Listing::default(),
+            Chosen::Leaving => signed_out(),
+            Chosen::Nobody => no(
+                SocialStatus::SignInNeeded,
+                "No Xbox account is signed in to Ferestre.",
+            ),
+            Chosen::Unreadable => no(
+                SocialStatus::Failed,
+                "Ferestre's accounts could not be read.",
+            ),
+        }
+    }
+
+    /// Once a second. The Player that is chosen in Ferestre can change while a
+    /// game without one of its own runs, or sign out. The updates are for the
+    /// bar.
+    pub fn look_at_accounts(&self) -> Vec<Update> {
+        let mut updates: Vec<_> = self.look_at_sign_out().into_iter().collect();
+        let leaving = sign_out::leaving(&self.dirs.runtime);
+        let is_out = |leaving: &sign_out::Leaving| {
+            let whose = self.whose.borrow();
+            whose.as_deref().is_some_and(|player| leaving.is(player))
+        };
+        if let Some(leaving) = leaving.filter(is_out) {
+            updates.extend(self.signed_out(leaving.player()));
+        }
+        updates.extend(self.look_at_chosen());
+        updates
+    }
+
+    fn look_at_chosen(&self) -> Option<Update> {
+        let mut games = self.games.borrow_mut();
+        let current = self.current.borrow();
+        let game = match &*current {
+            Some(id) => games.get_mut(id),
+            None => games.values_mut().max_by_key(|game| game.launch.start_time),
+        };
+        let game = game.filter(|game| game.launch.player.is_none())?;
+        if self.default.borrow().is.is_none() {
+            self.ask_default();
+        }
+        let is_other = self.player_of(game) != *self.whose.borrow();
+        if is_other {
+            self.show_people_of(game);
+        }
+        let friends = Some(self.friends_of_nobody());
+        let has_news = is_other || game.known.friends != friends;
+        game.known.friends.clone_from(&friends);
+        (has_news && current.is_some()).then(|| Update {
+            people_gone: is_other,
+            friends,
+            ..Update::default()
+        })
+    }
+
     /// From here on Friends is this game's Player's. Their friends are read at
     /// once, so that they are there when somebody looks.
     fn show_people_of(&self, game: &Game) {
-        let player = game.launch.player.clone().filter(|_| !game.signed_out);
+        let player = self.player_of(game);
         let before = self.whose.replace(player.clone());
         let mut people = self.people.borrow_mut();
         if let Some(people) = &*people {
@@ -297,9 +451,12 @@ impl Workers {
                 social.send(SocialCommand::SignedOut);
             }
         }
+        self.forget_default();
+        if let Some(people) = &*self.people.borrow() {
+            people.signed_out(player);
+        }
         let mut whose = self.whose.borrow_mut();
-        let gone = whose.take_if(|whose| player.is_none_or(|player| *whose == player))?;
-        self.people.borrow().as_ref()?.signed_out(Some(&gone));
+        whose.take_if(|whose| player.is_none_or(|player| *whose == player))?;
         self.view.take();
         Some(Update {
             people_gone: true,
@@ -311,7 +468,7 @@ impl Workers {
     /// that began, or a bar that started, too late to be told sees it here.
     /// After it the client knows whether the account is still signed in, so the
     /// games of its Player begin again and ask. The update is for the bar.
-    pub fn look_at_sign_out(&self) -> Option<Update> {
+    fn look_at_sign_out(&self) -> Option<Update> {
         let changed = |game: &Game| {
             let player = game.launch.player.as_deref();
             player.is_some() && self.is_leaving(player) != game.signed_out
@@ -374,6 +531,15 @@ impl Workers {
         let (launch, what) = match news {
             News::Game(launch, what) => (launch, what),
             News::People(news) => return self.hear_people(news),
+            News::Default(number, is) => {
+                let mut default = self.default.borrow_mut();
+                if number != default.number {
+                    return None;
+                }
+                (default.is, default.asking) = (Some(is), false);
+                drop(default);
+                return self.look_at_chosen();
+            }
         };
         let mut games = self.games.borrow_mut();
         let game = games.get_mut(&launch);
@@ -396,9 +562,10 @@ impl Workers {
                 update.player_name.clone_from(&known.player_name);
             }
             What::Social(social::Update::Friends(state)) => {
-                let known = &mut game?.known;
-                known.friends = Some(state.into());
-                update.friends.clone_from(&known.friends);
+                // One without a Player only says so.
+                let game = game.filter(|game| game.launch.player.is_some())?;
+                game.known.friends = Some(state.into());
+                update.friends.clone_from(&game.known.friends);
             }
             What::Social(social::Update::Achievements(state)) => {
                 let known = &mut game?.known;
@@ -552,7 +719,11 @@ impl Sources for Workers {
         self.follow();
         let before = self.current.replace(Some(launch.id.clone()));
         let mut games = self.games.borrow_mut();
-        if let Some(game) = games.get(&launch.id) {
+        if let Some(game) = games.get_mut(&launch.id) {
+            if game.launch.player.is_none() {
+                self.ask_default();
+                game.known.friends = Some(self.friends_of_nobody());
+            }
             self.show_people_of(game);
         }
         if before.as_ref() != Some(&launch.id) {
@@ -579,6 +750,11 @@ impl Sources for Workers {
         let game = id.and_then(|id| games.get_mut(&id));
         match request {
             Request::Watch(list, on) => {
+                let is_lone = |game: &&mut Game| game.launch.player.is_none();
+                if list == List::Friends && on && game.as_ref().is_some_and(is_lone) {
+                    // Somebody may have signed in since the last time.
+                    self.ask_default();
+                }
                 let mut watched = self.watched.borrow_mut();
                 let changed = if on {
                     watched.insert(list)
@@ -593,6 +769,13 @@ impl Sources for Workers {
                 if let Some(game) = game {
                     self.watch_audio(game, true);
                 }
+            }
+            Request::Refresh(List::Friends)
+                if game
+                    .as_ref()
+                    .is_some_and(|game| game.launch.player.is_none()) =>
+            {
+                self.ask_default();
             }
             Request::Refresh(list) => {
                 let command = if list == List::Friends {
