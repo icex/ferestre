@@ -117,5 +117,6 @@ The bar leaves these files, which you may remove too:
 `~/.local/state/ferestre/in-game-bar-shortcut.json`,
 `~/.local/state/ferestre/overlay.log`,
 `~/.local/state/ferestre/chat` (the chat's sign-ins),
+`~/.local/state/ferestre/xbox-page` (the sign-ins of Xbox's page),
 `~/.cache/ferestre/bar-pictures` and `~/.cache/ferestre/bar-lists` (friends and
 achievements).

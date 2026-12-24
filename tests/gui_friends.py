@@ -61,7 +61,7 @@ else:sys.exit(2)
 '''
 
 # It gets none of FERESTRE_*: the page takes our own variables out.
-BROWSER = '#!/bin/sh\nprintf "%s\\n" "$@" >>"{home}/browser"\nexec sleep 60\n'
+BROWSER = '#!/bin/sh\nprintf "%s\\n" "$@" >>"{home}/browser"\nsleep 60\n'
 
 
 def write(path, text, executable=False):
@@ -112,10 +112,11 @@ class Fixture:
         lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [a for a in lines if player in (None, a[1]) and command in (None, a[2])]
 
-    def browser(self):
+    def browser(self, works=True):
         """From now on there is one that Xbox's page can open in."""
         program = self.home / "bin/chromium"
-        write(program, BROWSER.format(home=self.home), True)
+        if works:
+            write(program, BROWSER.format(home=self.home), True)
         write(self.home / "data/applications/chromium.desktop",
               f"[Desktop Entry]\nType=Application\nName=Chromium\nExec={program} %U\n"
               "MimeType=x-scheme-handler/https;\n")
@@ -316,8 +317,15 @@ def check_xbox_page(f):
     window.shows("Sign in there as Anna.")
     window.click("Open")
     window.shows("needs Chrome, Chromium, Brave, Edge or Vivaldi")
+    # One that dies at once has not opened anything, and it is the first time still.
+    write(f.home / "bin/chromium", "#!/bin/sh\nsleep .5\nexit 1\n", True)
+    f.browser(False)
+    window.click("Message on Xbox.com")
+    window.click("Open")
+    window.shows("Chromium closed again right away.")
     f.browser()
     window.click("Message on Xbox.com")
+    window.shows("Sign in there as Anna.")
     window.click("Open")
     window.wait(lambda r: f.opened(), "Xbox's page in the browser")
     opened = f.opened()

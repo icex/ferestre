@@ -60,12 +60,12 @@ class Friends:
         self.rig.game = self.rig.scene(f'{self.name}-{number}', launch.dir)
         return launch
 
-    def browser(self, status=0):
+    def browser(self, status=0, dies=False):
         """Notes what it is asked for, and stays for a moment as one does."""
         apps = self.root / 'data/applications'
         apps.mkdir(parents=True, exist_ok=True)
         program = self.root / 'chromium'
-        program.write_text(f'#!/bin/sh\necho "$*" >>{self.pages}\n[ {status} = 0 ] || exit {status}\nexec sleep 3\n')
+        program.write_text(f'#!/bin/sh\necho "$*" >>{self.pages}\n[ {status} = 0 ] || exit {status}\nsleep {.5 if dies else 3}\n')
         program.chmod(0o755)
         (apps / 'chromium.desktop').write_text(
             f'[Desktop Entry]\nType=Application\nName=Chromium\nExec={program} %U\n'
@@ -621,9 +621,18 @@ def friends_web(rig):
     rig.pad.press('right', 'a')
     rig.check('one that does not start says so, in the open bar', page.sees('did not start')
               and not rig.overlay.is_closed(), page.tree.names())
+    page.browser(dies=True)
+    rig.pad.press('a')
+    rig.check('it is the first time still', page.sees('Sign in there as Cobalt Heron')
+              and soon(lambda: page.focus() == 'Cancel'), page.tree.names())
+    rig.pad.press('right', 'a')
+    rig.check('nor does one count that dies right after', page.sees('closed again right away')
+              and not rig.overlay.is_closed(), page.tree.names())
     page.browser()
     page.pages.unlink()
     rig.pad.press('a')
+    rig.check('and the word about the sign-in comes again', page.sees('Sign in there as Cobalt Heron'),
+              page.tree.names())
     soon(lambda: page.focus() == 'Cancel')
     rig.pad.press('right', 'a')
     closed = rig.overlay.wait('closed', 15)

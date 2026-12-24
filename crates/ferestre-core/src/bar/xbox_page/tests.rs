@@ -33,6 +33,12 @@ impl Desk {
     fn program(&self, name: &str, then: &str) -> PathBuf {
         let out = self.path("called");
         let out = out.display();
+        // One without anything to do stays open, as a browser does.
+        let then = if then.is_empty() {
+            "/bin/sleep 4"
+        } else {
+            then
+        };
         let text = format!(
             "#!/bin/sh\n{{ echo \"$0\"; printf '%s\\n' \"$@\"; echo --; /usr/bin/env; }} >{out}.new\n\
              /bin/mv {out}.new {out}\n{then}\n"
@@ -261,6 +267,34 @@ fn a_browser_that_does_not_start_is_said_to() {
         !is_known(&desk.state(), PLAYER),
         "it would not explain itself"
     );
+}
+
+#[test]
+fn one_that_closes_right_away_does_not_count_as_opened() {
+    let desk = Desk::new();
+    desk.entry("chromium", "Chromium", "chromium");
+    for end in ["/bin/sleep 0.6; exit 3", "/bin/sleep 0.6; kill -SEGV $$"] {
+        desk.program("chromium", end);
+        let why = desk.open(None).unwrap_err();
+        assert_eq!(why, "Chromium closed again right away.");
+        assert!(
+            !is_known(&desk.state(), PLAYER),
+            "it would not explain itself"
+        );
+    }
+    // The second page goes to the window that is open, and this one ends well.
+    desk.program("chromium", "/bin/sleep 6");
+    desk.open(None).unwrap();
+    desk.program("chromium", "exit 0");
+    assert_eq!(desk.open(None).as_deref(), Ok("Chromium"));
+    // A sign-in that is there stays, whatever the browser does.
+    forget(&desk.state(), Some(PLAYER)).unwrap();
+    desk.program("chromium", "/bin/sleep 2");
+    desk.open(None).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    desk.program("chromium", "/bin/sleep 0.6; exit 3");
+    desk.open(None).unwrap_err();
+    assert!(is_known(&desk.state(), PLAYER));
 }
 
 #[test]

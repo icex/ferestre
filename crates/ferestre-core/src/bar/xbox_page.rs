@@ -42,6 +42,7 @@ const BROWSERS: [&str; 7] = [
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// How long a start is watched, and how long the service manager may take.
+const BEGINS: Duration = Duration::from_millis(200);
 const LOOKS: Duration = Duration::from_millis(1500);
 const MANAGER_ANSWER: Duration = Duration::from_secs(5);
 /// How long the browser may take to write what it has when its Player signs
@@ -107,15 +108,27 @@ fn open_with(
         "--password-store=basic".into(),
         format!("--app={}", address(gamertag)),
     ]);
-    if start_as_service(&browser, &command, &env) || start(&command, &env) {
-        Ok(browser.name)
-    } else {
-        if is_first {
-            // The next time is the first one still, and explains itself.
-            let _ = remove(&folder);
-        }
-        Err(format!("{} did not start.", browser.name))
+    let started = start_as_service(&browser, &command, &env) || start(&command, &env);
+    if started && stays(&folder) {
+        return Ok(browser.name);
     }
+    if is_first {
+        // The next time is the first one still, and explains itself.
+        let _ = remove(&folder);
+    }
+    let what = if started {
+        "closed again right away"
+    } else {
+        "did not start"
+    };
+    Err(format!("{} {what}.", browser.name))
+}
+
+/// Whether a browser still has this folder after a moment. One that hands the
+/// page to an open window ends at once, and well: then that window has it.
+fn stays(folder: &Path) -> bool {
+    std::thread::sleep(LOOKS);
+    !users_of(folder).is_empty()
 }
 
 /// The only addresses there are.
@@ -507,8 +520,8 @@ fn start(words: &[String], env: &Env) -> bool {
     let Ok(mut child) = command.args(&words[1..]).spawn() else {
         return false;
     };
-    // One that hands the page to an open window ends at once, and well.
-    let status = wait(&mut child, LOOKS);
+    // Only for one that cannot even begin: `stays` looks at the others.
+    let status = wait(&mut child, BEGINS);
     if status.is_none() {
         std::thread::spawn(move || child.wait());
     }
