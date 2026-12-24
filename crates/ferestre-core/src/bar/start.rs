@@ -73,7 +73,6 @@ const ENVIRONMENT: &[&str] = &[
     "XODUS_REPO_DIR",
     "XODUS_GAMES_DIR",
     "FERESTRE_LAYER_SHELL_LIBRARY",
-    // The chat's own, for GTK 3.
     "FERESTRE_GTK3_LAYER_SHELL_LIBRARY",
     "FERESTRE_PACKAGE_VERSION",
 ];

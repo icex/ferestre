@@ -842,7 +842,7 @@ class Test:
             self.session.workspace(2)
         program = self.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
                                      GDK_BACKEND='wayland')
-        until('the Wayland window', Path(f'{state}.shown').exists, 20)
+        until('the Wayland window', state.read_text, 20)
         rest(1)
         active = lambda: state.read_text().split()[-1:] == ['True']
         self.session.switch(game)
