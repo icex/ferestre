@@ -36,6 +36,12 @@ pub enum Act {
     FocusChat,
     LeaveChat,
     Chat(ToChat),
+    /// From the keyboard on the screen.
+    Type(String),
+    /// Friends shows another page, or something over it.
+    Turned,
+    /// Xbox's own page opens in a window.
+    OpenedPage,
     Later(Later),
     Mute(bool),
     HangUp,
@@ -49,7 +55,7 @@ pub enum Act {
 pub type Acts = Rc<dyn Fn(Act)>;
 
 /// Rows shown of a list. Past this it says how many more there are.
-const MAX_ROWS: usize = 200;
+pub const MAX_ROWS: usize = 200;
 
 // Pieces.
 
@@ -68,7 +74,7 @@ pub fn label(text: &str, class: &str) -> gtk::Label {
         .build()
 }
 
-fn wrapped(text: &str, class: &str) -> gtk::Label {
+pub fn wrapped(text: &str, class: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .css_classes([class])
@@ -78,11 +84,11 @@ fn wrapped(text: &str, class: &str) -> gtk::Label {
         .build()
 }
 
-fn column(spacing: i32) -> gtk::Box {
+pub fn column(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }
 
-fn row(spacing: i32) -> gtk::Box {
+pub fn row(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, spacing)
 }
 
@@ -103,7 +109,7 @@ pub fn icon_button(name_: &str, shape: &'static str, size: i32) -> (gtk::Button,
     (button, icon)
 }
 
-fn clear(place: &gtk::Box) {
+pub fn clear(place: &gtk::Box) {
     while let Some(child) = place.first_child() {
         place.remove(&child);
     }
@@ -111,7 +117,12 @@ fn clear(place: &gtk::Box) {
 
 /// A widget with nothing to show, and why. It takes the focus if it has no
 /// button, so that a player who was in the widget still is.
-fn message(shape: &'static str, title: &str, text: &str, button: Option<gtk::Button>) -> gtk::Box {
+pub fn message(
+    shape: &'static str,
+    title: &str,
+    text: &str,
+    button: Option<gtk::Button>,
+) -> gtk::Box {
     let page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -157,7 +168,7 @@ fn time_text(seconds: u64) -> String {
     }
 }
 
-fn ago(as_of: u64) -> String {
+pub fn ago(as_of: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |now| now.as_secs());

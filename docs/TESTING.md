@@ -276,6 +276,7 @@ gives `ferestre-overlay` made-up data on its standard input.
 ```sh
 tests/run-overlay-widgets.sh          # the checks, and what the closed bar costs
 tests/run-overlay-widgets.sh shots    # a picture of every widget in every state
+tests/run-overlay-widgets.sh friends  # one of every page of Friends
 CHECKS="chat pinned" tests/run-overlay-widgets.sh checks   # only some
 SLOW=3 GSK_RENDERER=cairo tests/run-overlay-widgets.sh checks   # on a busy machine
 ```
@@ -304,6 +305,13 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   bar is opened, and the pictures are on the disk already. The bar is opened by
   the Xbox button, by `ferestre bar toggle` and, on X11, by the shortcut. It has
   to end by itself after the last game.
+- `friends_…` (`tests/overlay_friends.py`): the pages of Friends, with the
+  stand-in for the client's `social` commands (`fake-social-v2.py`) and a script in
+  place of the browser. `friends_pages` uses all of it with a controller alone,
+  `friends_hands` with keyboard and mouse, and the others look at a focus that has
+  to stay with its person, slow and failing answers, long chats, none, one and 500
+  friends, two Players and a sign-out, a closed bar that asks for nothing, and
+  Xbox's page.
 - `kept`: a game that starts without a network shows the lists of the last time.
 - `sound` (X11): the volume of a program under Wine
   (`tests/bar_audio/tone.c`) on a private PipeWire that plays into nothing.

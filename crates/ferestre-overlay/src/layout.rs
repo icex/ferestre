@@ -97,19 +97,37 @@ fn width(area: Rect) -> i32 {
     }
 }
 
+/// The most that Friends uses, what Achievements gets before Friends has more
+/// than half, and the least of both.
+const FRIENDS: i32 = 640;
+const ACHIEVEMENTS: i32 = 300;
+const LEAST: i32 = 220;
+const SESSION: i32 = 190;
+
+/// What Session leaves of the right side.
+fn under_session(area: Rect) -> i32 {
+    area.height - 2 * margin(area) - SESSION - GAP
+}
+
+/// Friends without Achievements under it.
+pub fn tall_friends(area: Rect) -> i32 {
+    under_session(area).clamp(LEAST, FRIENDS)
+}
+
 /// A widget's size on a screen of this size. Session and Audio get as much
 /// more as they need for what they have to say.
 pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
     let compact = is_compact(area);
     let (margin, width) = (margin(area), width(area));
-    let session = 190;
-    // The two lists share what Session leaves of the right side.
-    let list = ((area.height - 2 * margin - session - 2 * GAP) / 2).clamp(220, 420);
+    // A chat needs more room than a list of icons.
+    let room = under_session(area) - GAP;
+    let friends = (room - ACHIEVEMENTS).max(room / 2).clamp(LEAST, FRIENDS);
     let (width, height) = match kind {
-        Kind::Session => (width, session),
+        Kind::Session => (width, SESSION),
         Kind::Audio => (width, 152),
         Kind::Performance => (width, 236),
-        Kind::Achievements | Kind::Friends => (width, list),
+        Kind::Achievements => (width, (room - friends).clamp(LEAST, 420)),
+        Kind::Friends => (width, friends),
         Kind::Chat => (440, 640),
         Kind::Settings => (width, 300),
     };
@@ -450,5 +468,15 @@ mod tests {
         let whole = area(1000, 500);
         assert_eq!(keep_inside((-5, 490), (300, 100), whole), (0, 400));
         assert_eq!(keep_inside((900, 20), (1200, 100), whole), (0, 20));
+    }
+
+    #[test]
+    fn friends_has_the_room_that_there_is() {
+        let height = |kind, area| size(kind, area).1;
+        let hd = area(1920, 1080);
+        assert_eq!(tall_friends(hd), FRIENDS);
+        // With Achievements under it both can be used.
+        assert!(height(Kind::Friends, hd) >= 440 && height(Kind::Achievements, hd) >= 300);
+        assert_eq!(height(Kind::Friends, area(2560, 1440)), FRIENDS);
     }
 }

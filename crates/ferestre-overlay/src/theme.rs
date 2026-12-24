@@ -109,6 +109,58 @@ label { color: inherit; }
 .dot { min-width: 10px; min-height: 10px; border-radius: 7px; background: #8a8a8f; border: 2px solid #262628; }
 .dot.online { background: #6ccb5f; }
 .dot.away { background: #f0b429; }
+
+.own { padding: 10px 8px 8px 16px; }
+.badge { min-width: 16px; min-height: 16px; border-radius: 10px; border: 2px solid #262628; margin: 0 -4px -4px 0; }
+.badge.online { background: #6ccb5f; color: #10240d; }
+.badge.offline { background: #8a8a8f; color: #161617; }
+.face.large { min-width: 80px; min-height: 80px; border-radius: 40px; font-size: 30px; }
+.portrait { border-radius: 40px; }
+.face.plain { background: rgba(255, 255, 255, 0.1); }
+.face.game { min-width: 44px; min-height: 44px; border-radius: 4px; }
+.cover { border-radius: 4px; }
+.field { background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 18px;
+         min-height: 34px; padding: 0 12px; margin: 0 14px 6px 14px; color: #b9b9be; }
+.field:focus-within { border-color: #ffffff; outline: 1px solid #ffffff; }
+.field entry { background: none; border: none; box-shadow: none; outline: none; padding: 0; min-height: 0; }
+.field entry > text { color: #f3f3f4; background: none; outline: none; caret-color: #ffffff; }
+.field entry > text > placeholder { color: #b9b9be; }
+.pages { padding: 0 14px; }
+.panel .pages button { min-height: 38px; border-radius: 4px 4px 0 0; border-bottom: 3px solid transparent;
+         font-weight: 600; color: #b9b9be; }
+.panel .pages button.on { color: #ffffff; border-bottom-color: @bar_accent; }
+.panel .pages button:focus { outline-offset: -3px; }
+.count { background: @bar_accent; color: #161617; border-radius: 9px; min-width: 18px; padding: 0 0 0 0; min-height: 18px;
+         font-size: 12px; font-weight: 700; }
+.page-head { padding: 8px 8px 8px 6px; min-height: 40px; }
+.panel button.sign { min-width: 34px; min-height: 34px; border-radius: 17px; }
+.panel button.face-button { border-radius: 20px; padding: 2px; }
+.entries { padding: 4px 6px 8px 6px; }
+.heading-row { padding: 12px 10px 4px 10px; }
+.note-row { padding: 6px 10px; }
+.panel button.row { padding: 8px 10px; min-height: 40px; }
+.invite { background: rgba(255, 255, 255, 0.06); border-radius: 6px; margin: 4px 4px 6px 4px; padding-bottom: 10px; }
+.invite > button.action { margin: 2px 10px 0 10px; }
+.new { color: #f3f3f4; font-weight: 600; }
+.unread { background: @bar_accent; min-width: 10px; min-height: 10px; border-radius: 5px; }
+.dim { color: #b9b9be; }
+.line.between { margin: 5px 10px; }
+.panel button.action.main { background: #107c10; color: #ffffff; }
+.panel button.action.main:hover { background: #1a8f1a; }
+.time-row { padding: 10px 14px 2px 14px; }
+.message-row { padding: 2px 8px; border-radius: 6px; }
+.panel .message-row:focus { outline: 2px solid #ffffff; outline-offset: -1px; }
+.bubble { background: #3a3a3f; border-radius: 12px 12px 12px 2px; padding: 7px 12px; }
+.bubble.mine { background: #0b6a34; border-radius: 12px 12px 2px 12px; }
+.bubble.about-it { font-style: italic; color: #d0d0d4; }
+.foot { padding: 10px 14px 12px 14px; border-top: 1px solid rgba(255, 255, 255, 0.09); }
+.about { padding: 10px; border-radius: 6px; }
+.panel .about:focus { outline: 2px solid #ffffff; outline-offset: -2px; }
+.shade { background: rgba(10, 10, 12, 0.55); }
+.menu-title { padding: 6px 12px; color: #b9b9be; font-size: 12px; }
+.question { padding: 16px; }
+.said { background: #111113; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 8px; padding: 10px 14px;
+        margin: 0 12px; }
 progressbar.thin > trough, progressbar.thin > trough > progress { min-height: 4px; border-radius: 2px; border: none; }
 progressbar.thin > trough { background: rgba(255, 255, 255, 0.16); }
 progressbar.thin > trough > progress { background: @bar_accent; }

@@ -44,6 +44,8 @@ const INPUT_LOOK: Duration = Duration::from_millis(20);
 const INPUT_LOOKS: u32 = 250;
 /// How long to keep asking for the game to be in front again.
 const RETURN_DEADLINE: Duration = Duration::from_millis(1500);
+/// How long a browser may take to show Xbox's page before the game is asked for.
+const PAGE_COMES: Duration = Duration::from_secs(5);
 /// A key release can get lost. Past this, close anyway.
 const RELEASE_DEADLINE: Duration = Duration::from_secs(3);
 /// How long the controller stays paused without a sign of life from the main
@@ -193,6 +195,8 @@ pub struct Bar {
     keep_focus: Cell<bool>,
     lookup: Lookup,
     sway: Option<Sway>,
+    /// The window of Xbox's page that was there when the bar opened, on Sway.
+    old_page: Cell<Option<u64>>,
     context: RefCell<Option<Opened>>,
     phase: Cell<Phase>,
     game: RefCell<Option<GameWindow>>,
@@ -299,6 +303,7 @@ impl Bar {
         let bar = Rc::new(Bar {
             shell,
             sway,
+            old_page: Cell::new(None),
             window,
             ui,
             links,
@@ -515,14 +520,17 @@ impl Bar {
 
     /// What the player did in the bar.
     fn act(self: &Rc<Self>, act: Act) {
-        if let Act::Request(request @ (Request::Watch(..) | Request::Picture { .. })) = act {
+        if let Act::Request(
+            request @ (Request::Watch(..) | Request::Picture { .. } | Request::People(_)),
+        ) = act
+        {
             // Not something the player did.
             return self.links.sources.request(request);
         }
         if self.closing.get().is_some() {
             return;
         }
-        if !matches!(act, Act::Menu | Act::Later(_)) {
+        if !matches!(act, Act::Menu | Act::Later(_) | Act::Turned) {
             self.ui.close_menu();
         }
         match act {
@@ -565,6 +573,13 @@ impl Bar {
                 self.tell_chat(ToChat::Focus { on: true });
             }
             Act::LeaveChat => self.leave_chat(),
+            Act::Type(text) => {
+                if !self.ui.type_text(&text) {
+                    self.tell_chat(ToChat::Text { text });
+                }
+            }
+            Act::Turned => self.ui.turned(),
+            Act::OpenedPage => self.request_close("page"),
             Act::Chat(line) => {
                 // Only a chat that has the keyboard is steered. What is typed
                 // on the bar's own keys goes there while the bar has it.
@@ -903,6 +918,7 @@ impl Bar {
 
     fn opened(self: &Rc<Self>) {
         self.phase.set(Phase::Open);
+        self.old_page.set(self.sway.as_ref().and_then(Sway::page));
         if let Shell::X11(grabber) = &self.shell {
             self.pointer.set(grabber.pointer(&self.window));
         }
@@ -2336,14 +2352,20 @@ impl Bar {
             WidgetExt::display(&self.window).sync();
             let _ = self.lookup.offer_focus(game.id);
         }
-        self.watch_return(game.id);
+        // Xbox's page is about to come up and has the focus then.
+        let wait = if reason == "page" {
+            PAGE_COMES
+        } else {
+            Duration::ZERO
+        };
+        self.watch_return(game.id, wait);
     }
 
     /// Sees to it that the game is in front again, unless the player picks
     /// something else.
-    fn watch_return(self: &Rc<Self>, game: u32) {
+    fn watch_return(self: &Rc<Self>, game: u32, wait: Duration) {
         let bar = self.clone();
-        let started = Instant::now();
+        let started = Instant::now() + wait;
         let mut asked = false;
         glib::timeout_add_local(Duration::from_millis(150), move || {
             if bar.phase.get() != Phase::Closed {
@@ -2351,10 +2373,22 @@ impl Bar {
             }
             let active = bar.lookup.active_client();
             let back = active == Some(game) && bar.lookup.is_shown(game);
-            let over = back
-                || active.is_some_and(|id| id != game)
-                || !bar.lookup.exists(game)
-                || started.elapsed() > RETURN_DEADLINE;
+            let other = active.is_some_and(|id| id != game);
+            if !other && Instant::now() < started {
+                if let Some(sway) = &bar.sway {
+                    let page = sway.page().filter(|page| Some(*page) > bar.old_page.get());
+                    if let Some(page) = page {
+                        sway.go_to(page);
+                        emit(
+                            json!({"event": "focus", "game_active": false, "asked_for_focus": false}),
+                        );
+                        return glib::ControlFlow::Break;
+                    }
+                }
+                return glib::ControlFlow::Continue;
+            }
+            let over =
+                back || other || !bar.lookup.exists(game) || started.elapsed() > RETURN_DEADLINE;
             if !over {
                 // The desktop normally goes back to the game by itself. A game
                 // that minimized itself has to be asked for, and once more

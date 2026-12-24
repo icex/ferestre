@@ -77,12 +77,12 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says
   what you just unlocked.
-- **Friends**: who is online and what they play. They are the friends of the
-  Player that the game was started with.
+- **Friends** (Xbox games): the friends, requests and chats of the Player that
+  the game was started with, see [below](#friends-and-xbox-chats).
 - **Chat**: Discord, see [below](#chat-and-calls).
 
-The two lists and their pictures are fetched when an Xbox game starts, and the
-lists are read again while you look at them. For the notices your unlocks are
+The achievements, the friends and their pictures are fetched when an Xbox game
+starts, and are read again while you look at them. For the notices your unlocks are
 also checked until the game ends. If a list cannot be read, offline for
 example, the widget shows the last one and how old it is, or says why there is
 none. Both need an Xodus client that knows them. With an older one the bar
@@ -96,6 +96,33 @@ each Player that only you can read. Signing out of an account in Ferestre
 deletes its lists and all of the pictures.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
+
+## Friends and Xbox chats
+
+The list has who is online and what they play, then the others. Above them are
+party invites, your own party and the friend requests that wait. **Chats** is
+beside it.
+
+| | Controller | Keyboard and mouse |
+|---|---|---|
+| Open the chat with somebody | A | Enter, click |
+| What else can be done with them | Menu | Shift+F10, right click |
+| Search | Y | Ctrl+F |
+| One page back | B | Esc |
+
+- In this widget Menu and Y are for that, and not for moving and closing it. Its
+  button at the top of the bar closes it, and Ctrl+M or the mouse moves it.
+- A friend's menu has their profile, favorites, and invites to a party. Removing
+  and blocking are on the profile, and ask first.
+- **Reading** a chat works here, back to its first message. Ferestre cannot write
+  in one: **Message on Xbox.com** opens [Xbox's page](#xboxs-page) for that. So do
+  the party buttons. The bar closes when the page opens.
+- A chat counts as read once its newest message was on the screen.
+- A pinned Friends widget shows the friends alone, never a chat.
+- **New messages and invites are not announced while you play.** To know of them
+  Ferestre would have to ask Xbox all the time. They are there when you open the
+  bar.
+- With an older Xodus client the widget only lists the friends.
 
 ## Chat and calls
 
@@ -158,6 +185,10 @@ page, `play.xbox.com`, in a window of your browser.
   keyring, so that it never asks for the keyring's password over a game.
 - **Signing out** of an account in Ferestre closes that Player's window of the page
   and deletes the folder.
+- From the bar, the page comes up in front of the game on KDE Plasma, GNOME and X11.
+  Go back to the game as to any other window. Sway shows only one window while one
+  is fullscreen, so there the game leaves fullscreen and is beside the page: make
+  it fullscreen again when you are done.
 
 ## For developers: friends and chats
 
@@ -180,6 +211,13 @@ short:
 - `People::set_player` for another Player, `People::signed_out` when one signs out.
 - With `Support::TooOld` the client has no `social-v2`: the bar goes on with
   `bar::social::Social`, as before.
+
+The bar's widget is `people.rs` in `ferestre-overlay`. It makes the page that is
+open into a list of entries, each with a key that says whom it is about, and
+changes only the entries that differ. So the focus stays with the person when the
+list moves. There is one worker for the login's bar. `service.rs` starts it with
+the first game that has a Player, and gives it another Player when the bar opens
+over a game of theirs.
 
 IDs of people, chats and messages never appear in a `Debug` text. Use a `PersonId`
 as the key of a row, never as a text. To try it without an account see

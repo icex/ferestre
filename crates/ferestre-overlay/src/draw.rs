@@ -85,6 +85,21 @@ fn shape(name: &str) -> &'static str {
              L 15.4 12.6 C 13.3 12 10.7 12 8.6 12.6 L 8 15.2 L 3.5 15.7 Z F"
         }
         "charging" => "M 13 4 L 7.5 13 L 11.5 13 L 10.5 20 L 16.5 10.7 L 12.5 10.7 Z F",
+        "search" => "O 10.5 10.5 5.5 M 14.6 14.6 L 19.5 19.5",
+        "star" => {
+            "M 12 3.5 L 14.5 9 L 20.5 9.7 L 16 13.7 L 17.3 19.7 L 12 16.6 L 6.7 19.7 L 8 13.7 \
+             L 3.5 9.7 L 9.5 9 Z F"
+        }
+        "headset" => {
+            "M 5 14 L 5 12 A 12 12 7 180 360 L 19 14 R 3.8 13 3.6 6 1.6 R 16.6 13 3.6 6 1.6"
+        }
+        "dots" => "D 6 12 1.8 D 12 12 1.8 D 18 12 1.8",
+        "back" => "M 14.5 6 L 8.5 12 L 14.5 18",
+        "add" => {
+            "O 10 8.5 3.3 M 4 19 C 4 15.5 6.7 14 10 14 C 11.5 14 12.9 14.3 14 15 \
+             M 18 13.5 L 18 19.5 M 15 16.5 L 21 16.5"
+        }
+        "outside" => "M 11 5.5 L 5.5 5.5 L 5.5 18.5 L 18.5 18.5 L 18.5 13 M 14 5 L 19 5 L 19 10 M 19 5 L 11.5 12.5",
         other => unreachable!("no icon is called {other}"),
     }
 }
@@ -343,6 +358,13 @@ mod tests {
             "mic-off",
             "hang-up",
             "charging",
+            "search",
+            "star",
+            "headset",
+            "dots",
+            "back",
+            "add",
+            "outside",
         ] {
             let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 28, 28).unwrap();
             {

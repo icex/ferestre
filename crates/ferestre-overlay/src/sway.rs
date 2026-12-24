@@ -13,6 +13,7 @@ use anyhow::{bail, Result};
 use serde_json::Value;
 
 const MAGIC: &[u8] = b"i3-ipc";
+const RUN_COMMAND: u32 = 0;
 const GET_TREE: u32 = 4;
 const GET_VERSION: u32 = 7;
 /// Far above any real tree.
@@ -32,14 +33,27 @@ impl Sway {
     /// Whether this X11 window is on a visible workspace, and not behind
     /// another tab. Nothing if Sway does not say.
     pub fn shows(&self, window: u32) -> Option<bool> {
-        let tree = ask(&mut *self.0.borrow_mut(), GET_TREE).ok()?;
+        let tree = ask(&mut *self.0.borrow_mut(), GET_TREE, "").ok()?;
         visible(&tree, window)
+    }
+
+    /// The newest window with Xbox's page. Sway counts its windows up.
+    pub fn page(&self) -> Option<u64> {
+        let tree = ask(&mut *self.0.borrow_mut(), GET_TREE, "").ok()?;
+        newest_page(&tree)
+    }
+
+    /// Goes to a window. One that is new stays behind a fullscreen one unless
+    /// somebody asks for it.
+    pub fn go_to(&self, id: u64) {
+        let command = format!("[con_id={id}] focus");
+        let _ = ask(&mut *self.0.borrow_mut(), RUN_COMMAND, &command);
     }
 
     /// Whether it draws a new surface under the older ones of the same layer,
     /// and gives those the clicks. Sway did before 1.10.
     pub fn puts_new_ones_under(&self) -> bool {
-        ask(&mut *self.0.borrow_mut(), GET_VERSION).is_ok_and(|version| is_old(&version))
+        ask(&mut *self.0.borrow_mut(), GET_VERSION, "").is_ok_and(|version| is_old(&version))
     }
 }
 
@@ -49,10 +63,11 @@ fn is_old(version: &Value) -> bool {
 }
 
 /// The header is the magic, then the length and the type in native byte order.
-fn ask(mut stream: impl Read + Write, kind: u32) -> Result<Value> {
+fn ask(mut stream: impl Read + Write, kind: u32, about: &str) -> Result<Value> {
     let mut request = MAGIC.to_vec();
-    request.extend(0u32.to_ne_bytes());
+    request.extend(u32::try_from(about.len())?.to_ne_bytes());
     request.extend(kind.to_ne_bytes());
+    request.extend(about.as_bytes());
     stream.write_all(&request)?;
     loop {
         let mut head = [0; 14];
@@ -74,11 +89,25 @@ fn visible(node: &Value, window: u32) -> Option<bool> {
     if node["window"].as_u64() == Some(window.into()) {
         return node["visible"].as_bool();
     }
+    children(node).find_map(|child| visible(child, window))
+}
+
+fn children(node: &Value) -> impl Iterator<Item = &Value> {
     ["nodes", "floating_nodes"]
         .iter()
         .filter_map(|kind| node[kind].as_array())
         .flatten()
-        .find_map(|child| visible(child, window))
+}
+
+/// Browsers name the window of a page after its address.
+fn newest_page(node: &Value) -> Option<u64> {
+    let names = [&node["app_id"], &node["window_properties"]["instance"]];
+    let is_page = |name: &&Value| name.as_str().is_some_and(|n| n.contains("play.xbox.com"));
+    let own = names.iter().any(is_page).then(|| node["id"].as_u64());
+    children(node)
+        .filter_map(newest_page)
+        .chain(own.flatten())
+        .max()
 }
 
 #[cfg(test)]
@@ -112,6 +141,19 @@ mod tests {
         assert_eq!(sway.shows(9), None);
         assert_eq!(visible(&tree, 7), Some(false));
         assert_eq!(visible(&tree, 8), None);
+    }
+
+    #[test]
+    fn finds_the_newest_window_with_xboxs_page() {
+        let tree = json!({"id": 1, "nodes": [
+            {"id": 12, "app_id": "chrome-play.xbox.com__user_Red-Default"},
+            {"id": 9, "app_id": "chromium", "name": "play.xbox.com"},
+            {"id": 30, "app_id": null, "window_properties": {"instance": "game"}},
+        ], "floating_nodes": [
+            {"id": 20, "app_id": null, "window_properties": {"instance": "play.xbox.com__user_Red"}},
+        ]});
+        assert_eq!(newest_page(&tree), Some(20));
+        assert_eq!(newest_page(&tree["nodes"][2]), None);
     }
 
     #[test]

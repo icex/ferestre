@@ -6,6 +6,9 @@
 //! while somebody looks at it. What they say comes to the main loop as
 //! [`Control::News`] and is kept for its game ([`Workers::hear`]). The bar gets
 //! that of the game it is about, and the unlocks of every game.
+//!
+//! Friends, chats and parties belong to a Player and not to a game, so they
+//! have one worker, for the Player of the game that the bar is about.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +22,7 @@ use anyhow::{Context, Result};
 use ferestre_core::bar::audio::{self, Audio, AudioCommand};
 use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::overlay::{Overlay, StopError, STOP_ANSWER};
+use ferestre_core::bar::social::people::{self, People, View};
 use ferestre_core::bar::social::{self, Social, SocialCommand};
 use ferestre_core::bar::trigger::{Button, Shortcut};
 use ferestre_core::bar::Launch;
@@ -56,12 +60,12 @@ impl Sources for Told {
 }
 
 /// What a worker said, from its own thread.
-pub struct News {
-    launch: String,
-    what: What,
+pub enum News {
+    Game(String, What),
+    People(people::Update),
 }
 
-enum What {
+pub enum What {
     Social(social::Update),
     /// With the number of the worker, see [`Game::audio_number`].
     Audio(u32, audio::AudioState),
@@ -75,6 +79,8 @@ struct Game {
     /// Counts the audio workers. One that was told to go may still say
     /// something.
     audio_number: u32,
+    /// Its Player signed out, and stays so for this game.
+    signed_out: bool,
     known: Update,
 }
 
@@ -85,6 +91,11 @@ pub struct Workers {
     send: UnboundedSender<Control>,
     client: PathBuf,
     cache: PathBuf,
+    people: RefCell<Option<People>>,
+    /// Whom it is about.
+    whose: RefCell<Option<String>>,
+    /// The last that it said.
+    view: RefCell<Option<Arc<View>>>,
     games: RefCell<BTreeMap<String, Game>>,
     /// The game the bar is about.
     current: RefCell<Option<String>>,
@@ -118,6 +129,9 @@ pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
             // A client that is not there says so itself.
             client: paths.xodus_cli().unwrap_or_else(|| "xodus-cli".into()),
             cache: paths.cache_dir().into(),
+            people: RefCell::default(),
+            whose: RefCell::default(),
+            view: RefCell::default(),
             games: RefCell::default(),
             current: RefCell::default(),
             watched: RefCell::default(),
@@ -172,7 +186,42 @@ impl Workers {
             triggers.set_game_running(!games.is_empty());
         }
         self.current.borrow_mut().take_if(|id| !is_there(id));
+        if self.current.borrow().is_none() {
+            // The one that the bar will most likely open over.
+            if let Some(game) = games.values().max_by_key(|game| game.launch.start_time) {
+                self.show_people_of(game);
+            }
+        }
         self.games.replace(games);
+    }
+
+    /// From here on Friends is this game's Player's. Their friends are read at
+    /// once, so that they are there when somebody looks.
+    fn show_people_of(&self, game: &Game) {
+        let player = game.launch.player.clone().filter(|_| !game.signed_out);
+        let before = self.whose.replace(player.clone());
+        let mut people = self.people.borrow_mut();
+        if let Some(people) = &*people {
+            if before != player {
+                self.view.take();
+                people.set_player(player);
+            }
+            return;
+        }
+        let config = people::Config {
+            client: self.client.clone(),
+            player,
+            cache: self.cache.clone(),
+            state: self.dirs.state.clone(),
+            language: None,
+            ahead: true,
+        };
+        let send = self.send.clone();
+        // Without it Friends is the list that comes with the game.
+        *people = People::start(config, move |update| {
+            let _ = send.unbounded_send(Control::News(News::People(update)));
+        })
+        .ok();
     }
 
     fn begin(&self, launch: &Launch) -> Game {
@@ -185,10 +234,8 @@ impl Workers {
         };
         let (id, send) = (launch.id.clone(), self.send.clone());
         let social = Social::start(config, move |update| {
-            let _ = send.unbounded_send(Control::News(News {
-                launch: id.clone(),
-                what: What::Social(update),
-            }));
+            let what = What::Social(update);
+            let _ = send.unbounded_send(Control::News(News::Game(id.clone(), what)));
         });
         let mut known = Update::default();
         if let Err(error) = &social {
@@ -209,18 +256,30 @@ impl Workers {
             social: social.ok(),
             audio: None,
             audio_number: 0,
+            signed_out: false,
             known,
         }
     }
 
-    /// The window signs this Player out. Their games keep nothing more of them.
-    pub fn signed_out(&self, player: &str) {
-        for game in self.games.borrow().values() {
-            let theirs = game.launch.player.as_deref() == Some(player);
-            if let Some(social) = game.social.as_ref().filter(|_| theirs) {
+    /// The window signs this Player out. Their games keep nothing more of them,
+    /// and the bar shows nothing more.
+    pub fn signed_out(&self, player: &str) -> Option<Update> {
+        for game in self.games.borrow_mut().values_mut() {
+            if game.launch.player.as_deref() != Some(player) {
+                continue;
+            }
+            game.signed_out = true;
+            if let Some(social) = &game.social {
                 social.send(SocialCommand::SignedOut);
             }
         }
+        self.whose.borrow_mut().take_if(|whose| *whose == player)?;
+        self.people.borrow().as_ref()?.signed_out(player);
+        self.view.take();
+        Some(Update {
+            people_gone: true,
+            ..Update::default()
+        })
     }
 
     /// The client's last read can take seconds.
@@ -233,7 +292,10 @@ impl Workers {
 
     /// Takes in what a worker said. The part of it that is for the bar now.
     pub fn hear(&self, news: News) -> Option<Update> {
-        let News { launch, what } = news;
+        let (launch, what) = match news {
+            News::Game(launch, what) => (launch, what),
+            News::People(news) => return self.hear_people(news),
+        };
         let mut games = self.games.borrow_mut();
         let game = games.get_mut(&launch);
         let mut update = Update::default();
@@ -273,6 +335,24 @@ impl Workers {
         (*self.current.borrow() == Some(launch)).then_some(update)
     }
 
+    fn hear_people(&self, news: people::Update) -> Option<Update> {
+        let news = self.people.borrow().as_ref()?.take(news)?;
+        let mut update = Update::default();
+        match news {
+            people::News::View(view) => {
+                self.view.replace(Some(view.clone()));
+                // Before the bar opened it is not about anybody.
+                self.current.borrow().as_ref()?;
+                update.people = Some(view);
+            }
+            people::News::Notice(notice) => update.said = Some(notice),
+            people::News::Picture { url, path } => {
+                update.picture = Some(Picture { url, path });
+            }
+        }
+        Some(update)
+    }
+
     /// Whether somebody looks at one of a game's lists.
     fn watch(&self, game: &mut Game, list: List, on: bool) {
         let command = match list {
@@ -298,10 +378,8 @@ impl Workers {
         let (id, number) = (game.launch.id.clone(), game.audio_number);
         let send = self.send.clone();
         let started = Audio::start(&game.launch, &folder, move |state| {
-            let _ = send.unbounded_send(Control::News(News {
-                launch: id.clone(),
-                what: What::Audio(number, state),
-            }));
+            let what = What::Audio(number, state);
+            let _ = send.unbounded_send(Control::News(News::Game(id.clone(), what)));
         });
         match started {
             Ok(audio) => game.audio = Some(audio),
@@ -386,6 +464,9 @@ impl Sources for Workers {
         self.follow();
         let before = self.current.replace(Some(launch.id.clone()));
         let mut games = self.games.borrow_mut();
+        if let Some(game) = games.get(&launch.id) {
+            self.show_people_of(game);
+        }
         if before.as_ref() != Some(&launch.id) {
             for (id, on) in [(before.as_ref(), false), (Some(&launch.id), true)] {
                 if let Some(game) = id.and_then(|id| games.get_mut(id)) {
@@ -397,7 +478,10 @@ impl Sources for Workers {
         }
         games
             .get(&launch.id)
-            .map(|game| game.known.clone())
+            .map(|game| Update {
+                people: self.view.borrow().clone(),
+                ..game.known.clone()
+            })
             .unwrap_or_default()
     }
 
@@ -445,6 +529,16 @@ impl Sources for Workers {
             Request::Picture { url, px } => {
                 drop(games);
                 self.picture(url, px);
+            }
+            Request::People(command) => {
+                if let Some(people) = &*self.people.borrow() {
+                    people.send(command);
+                }
+            }
+            Request::Press(item) => {
+                if let Some(people) = &*self.people.borrow() {
+                    people.press(&item);
+                }
             }
             Request::Stop => self.stop(),
         }
