@@ -563,13 +563,20 @@ class Test:
     def got(self, start, kind, value):
         return any(k == kind and v.startswith(value) for _, k, v in self.game.lines(start))
 
+    def let_go(self, start):
+        """Whether the game itself finds everything up again. It looks a little
+        after the message that says so."""
+        states = dict(value.split() for _, kind, value in self.game.lines(start) if kind == 'async')
+        return set(states.values()) <= {'up'}
+
     def game_reacts(self, name, key, code):
         start = self.game.mark()
         self.tap(key)
         self.click()
         try:
             until(name, lambda: self.got(start, 'key', f'{code} down') and self.got(start, 'key', f'{code} up')
-                  and self.got(start, 'button', 'left down') and self.got(start, 'button', 'left up'), 2)
+                  and self.got(start, 'button', 'left down') and self.got(start, 'button', 'left up')
+                  and self.let_go(start), 2)
             return self.check(name, True)
         except TimeoutError:
             return self.check(name, False, [r[1:] for r in self.game.lines(start)][:12])
@@ -835,7 +842,8 @@ class Test:
             self.session.workspace(2)
         program = self.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
                                      GDK_BACKEND='wayland')
-        until('the Wayland window', lambda: 'True' in state.read_text(), 20)
+        until('the Wayland window', Path(f'{state}.shown').exists, 20)
+        rest(1)
         active = lambda: state.read_text().split()[-1:] == ['True']
         self.session.switch(game)
         self.in_front(self.game, game)

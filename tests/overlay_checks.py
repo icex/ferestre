@@ -758,8 +758,9 @@ def leaving(rig):
             rig.session.workspace(2)
         other = rig.session.spawn([sys.executable, str(HERE / 'wayland_window.py'), str(state)],
                                   GDK_BACKEND='wayland')
-        # It takes the focus when it comes, which can be late.
-        until('the other window', lambda: 'True' in state.read_text(), 20)
+        # It can take the focus when it comes, and that can be late.
+        until('the other window', Path(f'{state}.shown').exists, 20)
+        rest(1)
         rig.to_front('game')
         go, active = rig.session.switch_native, lambda: state.read_text().split()[-1:] == ['True']
     to_chat(rig)
