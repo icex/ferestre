@@ -277,9 +277,10 @@ nobody announces, over the open bar and over what is pinned. `locked_calls` (X11
 locks with i3lock during a call: with the bar closed, something pinned, from the
 chat and without a game. `microphone` looks for the sign that is there while a
 call is on and the bar closed, and `kept_out` for what the bar says of a call over
-a game that has to keep the focus. They go to another desktop or program with the bar or the chat open, change the Player during a
-call, show one controller twice as Steam Input does, and use the bar for more
-than half a minute with a controller alone, also with its stick stuck. On X11
+a game that has to keep the focus. The checks also go to another desktop or
+program with the bar or the chat open, change the Player during a call, show one
+controller twice as Steam Input does, and use the bar for more than half a
+minute with a controller alone, also with its stick stuck. On X11
 `unanswered` checks that the bar is painted although the compositor never says
 that a frame is on screen, which GNOME forgets at times.
 `idle` measures processor time and wake-ups of the closed bar for half a
@@ -366,7 +367,7 @@ tests/run-preview-tests.sh ~/ferestre-preview install kwin   # only these; --lis
   AppImage starts the program of the overlay tests with the test runtime's
   Proton. The bar opens over it, then its chat, then a page in WebKit's sandbox.
   `/proc` tells which files each of them has loaded, and that nothing is left
-  running or mounted.
+  running or mounted but the helper that keeps the screen on.
 - `sway`: the same on Ubuntu 24.04, with only what
   [DEPENDENCIES.md](DEPENDENCIES.md) asks for. Its Sway 1.9 is too old for the
   chat in the bar, which has to say so. The chat is then started without the bar,

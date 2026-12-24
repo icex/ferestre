@@ -39,6 +39,7 @@ use ferestre_core::accounts;
 use ferestre_core::autofix;
 use ferestre_core::capability;
 use ferestre_core::catalog;
+use ferestre_core::detached;
 use ferestre_core::http;
 use ferestre_core::install;
 use ferestre_core::launch;
@@ -5632,10 +5633,7 @@ fn running_executables() -> Vec<PathBuf> {
 ///
 /// The service outlives this launch. Anything it inherits stays open as long
 /// as it runs -- the AppImage runtime leaves a descriptor on its own mount --
-/// so only the three standard streams go with it. The rest are marked
-/// close-on-exec rather than closed: one of them is the pipe through which
-/// `spawn` learns that exec failed, and closing it turns a missing or
-/// unrunnable executable into a child that aborts and a spawn that "worked".
+/// so only the three standard streams go with it.
 ///
 /// It gets its own process group, too. A window stopping one title signals
 /// that title's group, and so does Ctrl+C in a terminal; a service another
@@ -5654,28 +5652,7 @@ fn service_command(
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log.try_clone()?))
         .process_group(0);
-    // Safety: async-signal-safe system calls only, between fork and exec.
-    unsafe {
-        service.pre_exec(|| {
-            let cloexec = libc::CLOSE_RANGE_CLOEXEC as libc::c_uint;
-            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, cloexec) != 0 {
-                // Before Linux 5.11: one descriptor at a time, up to the limit.
-                let mut limit: libc::rlimit = std::mem::zeroed();
-                let top = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
-                    limit.rlim_cur.min(1 << 20) as libc::c_int
-                } else {
-                    1024
-                };
-                for fd in 3..top {
-                    let flags = libc::fcntl(fd, libc::F_GETFD);
-                    if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-                    }
-                }
-            }
-            Ok(())
-        });
-    }
+    detached::without_our_files(&mut service);
     Ok(service)
 }
 

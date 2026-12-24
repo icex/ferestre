@@ -9,7 +9,7 @@ and a page in it (which only says so, there is no network), and ends the game.
 Which files the game, the bar and the chat run and have loaded is read from
 /proc. Every one must come from the runtime that was chosen, from the system, or
 from the AppImage the bar has mounted for itself, and in the end nothing may be
-left running or mounted.
+left running or mounted, but for the helper that keeps the screen on.
 
     preview_session.py PREVIEW --session kwin|sway [--frames]
 
@@ -47,6 +47,13 @@ def processes(name):
         except OSError:
             pass
     return sorted(found)
+
+
+def arguments(pid):
+    try:
+        return Path(f'/proc/{pid}/cmdline').read_text().split('\0')[:-1]
+    except OSError:
+        return []
 
 
 def loaded(pid, name):
@@ -140,7 +147,8 @@ class Trial:
 
     def bar_is_gone(self, seconds):
         try:
-            return until('the bar to go', lambda: not processes('ferestre-overlay') and not mounted(), seconds)
+            return until('the bar to go',
+                         lambda: not processes('ferestre-overlay') and str(self.mount) not in mounted(), seconds)
         except TimeoutError:
             return False
 
@@ -265,9 +273,14 @@ class Trial:
         self.end_game()
         gone = self.bar_is_gone(60)
         time.sleep(2)
-        left = [exe for name in ('ferestre', 'ferestre-overlay', 'ferestre-chat', 'ferestre-chat-view', 'WebKitWebProcess')
-                for _, exe in processes(name)]
-        check('nothing of it is left running or mounted', gone and not left and not mounted(), left + mounted())
+        left = [found for name in ('ferestre', 'ferestre-overlay', 'ferestre-chat', 'ferestre-chat-view', 'WebKitWebProcess')
+                for found in processes(name)]
+        # `--install` starts it, and it stays: one process, from a mount of its own.
+        helpers = [found for found in left if arguments(found[0])[1:] == ['keep-awake-watch']]
+        own = [mount for mount in mounted() for _, exe in helpers if exe.startswith(mount + '/')]
+        check('nothing of it is left running or mounted, but for the helper that keeps the screen on',
+              gone and len(helpers) == 1 and left == helpers and mounted() == own,
+              [(exe, *arguments(pid)[1:]) for pid, exe in left] + mounted())
 
     def run(self):
         self.session.start()
