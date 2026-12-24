@@ -11,7 +11,7 @@ Nothing here has been tried with a real account or against the real sites.
 
 | Program | What it does |
 |---|---|
-| `ferestre-chat` | Links neither GTK nor WebKit. Says `unavailable` if a library is missing, starts the window, and reports a crash and cleans up after it. |
+| `ferestre-chat` | Links neither GTK nor WebKit. Says `unavailable` if a library is missing, starts the window, and reports a crash and cleans up after it. Told to end (SIGTERM), it ends a window that hangs by force after 1.5 seconds. |
 | `ferestre-chat-view` | The window. It has to be beside `ferestre-chat`. |
 
 `ferestre-chat --forget-player ID` deletes everything the chat stored for a
@@ -78,6 +78,7 @@ One JSON object per line, version 1. Unknown fields are ignored.
 | `mute` `on`, `hangup` | `"on": false` gets the `error` `locked` while the screen is locked, and the microphone stays muted. |
 | `lock` | The screen is being locked. `"on": false`: it is free again. The bar should say both, as not every desktop does. |
 | `game-gone` | The last game closed. A call goes on in a small window. |
+| `repeat` | Answered with a `call` that says what goes on now, for a bar that has started again. |
 | `quit` | Also when standard input closes. |
 
 | From the chat (`event`) | |
@@ -113,6 +114,13 @@ count as one.
   keyboard from the chat, and stays open if it ignores this.
 - **X11 and GNOME**: the bar must not raise its window while the chat shows, and
   lets go of its pointer grab over the chat and of the keyboard on `focused`.
+- **A game that minimizes itself without the focus** (exclusive Direct3D 9): the
+  chat needs the focus and the game would be gone, so the bar does not show it
+  there. Its widget says why, and keeps Mute and Hang up during a call.
+- On Wayland the bar starts itself again for such a game, as an X11 window. A
+  chat in a call goes on: the bar keeps its process and both pipes, and says
+  `repeat`. `display` cannot change, so this chat stays out of sight until the
+  call is over, and then a new one is started.
 - **GNOME** does not notice if a window takes the keyboard while it shows for the
   first time, and then gives the keys to nobody. The chat finds that out and
   takes it again. So the first half second of typing can be lost if `focus` comes
@@ -143,7 +151,9 @@ count as one.
 
 The microphone's sound reaches a page only while the player is shown that page's
 call, has not muted it, and the screen is not locked. In every other case the
-page gets silence, from a recording's first sample on.
+page gets silence, from a recording's first sample on. It also needs a sign of
+life from the window every 1.5 seconds: Mute, the lock and Hang up are handled
+there, and would do nothing while it hangs.
 
 That is done by the chat itself (`gate.rs`). The sandbox leaves a page's process
 one way to the sound server: a socket of the chat that is for this site only. It
@@ -175,12 +185,25 @@ the site or asks again: then the next call starts muted.
 **Locking the screen or going to sleep mutes, and nobody unmutes behind the
 lock:** not the bar, not a controller, and not the notification, which then has
 only Hang up. A call that starts there is muted. When the lock is over the
-microphone stays muted until somebody presses Unmute. The lock is over
+microphone stays muted until somebody presses Unmute.
+
+Many lockers that a key or a timer starts tell nobody, neither logind nor the
+desktop. So during a call the bar looks twice a second for one on an X11 session,
+where it can see that another program has the keyboard and covers the screen. A
+Wayland program cannot see that. So the chat also looks for the processes of the
+usual lockers, which run only while the screen is locked: `lockers.rs` has the
+list.
+A locker that is not in it, or that is a part of the desktop's panel, has to be
+started through logind (`loginctl lock-session`). Otherwise the call goes on
+behind it.
+
+The lock is over
 
 - when the desktop says so: `LockedHint` or `Unlock` for this session, from
   logind itself, or the `ActiveChanged` of the desktop's screen saver,
-- when the bar says so (`show`, or `lock` with `"on": false`), unless the desktop
-  itself said that the screen is locked and has not said that it is free, or
+- when the process of the locker is gone that the chat has found,
+- when the bar says so (`show`, or `lock` with `"on": false`), unless one of the
+  two above began the lock and has not ended it, or
 - when somebody clicks in the chat's own window or the small one with a real
   mouse, which nobody can behind a lock. The controller's pointer does not count.
   It is the way out if a desktop never says when its lock ends.
@@ -199,11 +222,18 @@ and opens the site again. The sound server remembers a mute for the next stream
 of that name. The chat's next call lifts it, but another program that uses
 WebKitGTK and records before that can start muted.
 
-A notification with Mute and Hang up stays during a call; without a notification
-service, or one without buttons, a small ordinary window takes its place, as it
-does once the last game has closed. Quit, a crash, a display that goes away or
-the bar's end ends the call. After a crash `ferestre-chat` kills the pages'
-processes, which could be too busy to notice.
+A notification with Mute and Hang up stays during a call. Most desktops hold it
+back during a fullscreen game, so the bar also puts a small microphone at the top
+of the screen while the player can be heard and the bar is closed. Once the last
+game has closed, a small ordinary window with the two buttons takes the
+notification's place. It never comes over a game, not even without a notification
+service, as some desktops would give it the game's focus.
+
+Quit, a crash, a display that goes away or the bar's end ends the call. After a
+crash `ferestre-chat` kills the pages' processes, which could be too busy to
+notice. If only a page's process ends, the window says that the site stopped and
+that the call is over. If the chat has not ended 3 seconds after `quit`, the bar
+sends it SIGTERM, and after 3 more SIGKILL.
 
 ## Addresses
 
@@ -231,7 +261,7 @@ not known whether `/play` offers it in WebKitGTK.
   GStreamer's direct use of ALSA, as WebKit's sandbox leaves `/dev/snd` open.
 - A sound server that is only named in PulseAudio's configuration files or is
   on another machine is not found, and there are no calls then.
-- A desktop in "do not disturb" may hide the notification. The bar still shows
-  the call.
+- The chat works only with the keyboard's focus. So it cannot open over games that
+  minimize themselves without it.
 
 Tests: `tests/run-chat-tests.sh`, see [TESTING.md](TESTING.md).

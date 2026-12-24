@@ -64,9 +64,10 @@ fn run() -> Result<()> {
         // blue swapped.
         std::env::set_var(SHARED_MEMORY, "1");
     }
-    // The name on the notification and on the small window.
+    // The name on the notification and on the small window, and what the
+    // desktop finds that window's icon by.
     glib::set_application_name("Ferestre");
-    glib::set_prgname(Some("ferestre-chat"));
+    glib::set_prgname(Some("io.github.icex.ferestre"));
     // Before GTK's threads, and before the pages' processes.
     let streams = Arc::new(Streams::new(SITES.len()));
     let (streams_changed, changed) = mpsc::channel();

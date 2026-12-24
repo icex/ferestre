@@ -13,7 +13,8 @@
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use ferestre_chat::protocol::{send, CallState, Event};
@@ -26,6 +27,9 @@ const LIBRARIES: [(&std::ffi::CStr, &str); 2] = [
     (c"libgtk-3.so.0", "GTK 3"),
     (c"libwebkit2gtk-4.1.so.0", "WebKitGTK 4.1"),
 ];
+
+/// How long the window may take to end after it was asked to.
+const END_WITHIN: Duration = Duration::from_millis(1500);
 
 fn missing() -> Vec<&'static str> {
     LIBRARIES
@@ -58,6 +62,43 @@ fn pipe() -> Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
+/// The signals that this program waits for.
+fn awaited() -> libc::sigset_t {
+    unsafe {
+        let mut signals = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        libc::sigaddset(&mut signals, libc::SIGTERM);
+        libc::sigaddset(&mut signals, libc::SIGCHLD);
+        signals
+    }
+}
+
+/// Waits for the window's end. Whoever ends this program ends the window too,
+/// also one that hangs and can't be asked.
+fn wait_for(view: &mut Child, signals: &libc::sigset_t) -> std::io::Result<ExitStatus> {
+    let mut deadline: Option<Instant> = None;
+    loop {
+        if let Some(status) = view.try_wait()? {
+            return Ok(status);
+        }
+        let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|left| left.is_zero()) {
+            view.kill()?;
+            return view.wait();
+        }
+        let left = left.unwrap_or(Duration::from_secs(3600));
+        let limit = libc::timespec {
+            tv_sec: left.as_secs() as libc::time_t,
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        // The end of a child is looked for above.
+        if unsafe { libc::sigtimedwait(signals, std::ptr::null_mut(), &limit) } == libc::SIGTERM {
+            unsafe { libc::kill(view.id() as libc::pid_t, libc::SIGTERM) };
+            deadline.get_or_insert(Instant::now() + END_WITHIN);
+        }
+    }
+}
+
 /// Runs the window to its end. Returns this program's exit code.
 fn run() -> Result<i32> {
     check_libraries()?;
@@ -68,8 +109,11 @@ fn run() -> Result<i32> {
     let fd = theirs.as_raw_fd();
     let mut command = Command::new(&view);
     command.env(ferestre_chat::NOTICE_FD_VAR, fd.to_string());
+    let signals = awaited();
     unsafe {
+        libc::sigprocmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
         command.pre_exec(move || {
+            libc::sigprocmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut());
             // Its end of the pipe, and no window without this program.
             if libc::fcntl(fd, libc::F_SETFD, 0) == -1
                 || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1
@@ -83,7 +127,7 @@ fn run() -> Result<i32> {
         .spawn()
         .with_context(|| format!("{} does not start", view.display()))?;
     drop(theirs);
-    let status = child.wait()?;
+    let status = wait_for(&mut child, &signals)?;
     if let Some(directory) = ferestre_chat::gate::directory(child.id()) {
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -93,8 +137,8 @@ fn run() -> Result<i32> {
     if status.code() == Some(ferestre_chat::EXPLAINED) {
         return Ok(1);
     }
-    // A crash, a panic, or the display went away. The call has to end, and its
-    // notification to go.
+    // A crash, a panic, or it hung, or the display went away. The call has to
+    // end, and its notification to go.
     ferestre_chat::capture::kill_children();
     let said = last_words(notices);
     if said.lines().last() == Some(sandbox::TRYING) {

@@ -28,6 +28,10 @@ const SHARED: u32 = 0xff00_0000;
 const AUTH: u32 = 8;
 /// Sound that came this recently means that a stream is still recording.
 const RECENT: Duration = Duration::from_millis(700);
+/// How often the window says that it runs, and for how long the gate stays
+/// open without that.
+pub const BEAT: Duration = Duration::from_millis(250);
+const LIFE: Duration = Duration::from_millis(1500);
 
 /// What the pages' processes get in their environment, and what was there
 /// before: a browser started from here must not get it.
@@ -91,6 +95,8 @@ pub struct Gate {
     /// The page that may hear, counted from one, and 0 for none. As it is a
     /// single number, there are never two.
     open: AtomicUsize,
+    /// When the window last said that it runs, in milliseconds.
+    alive: AtomicU64,
     began: Instant,
     /// For each page, when sound recorded for it last came by, in
     /// milliseconds, and 0 for never.
@@ -101,6 +107,7 @@ impl Gate {
     pub fn new(pages: usize) -> Self {
         Gate {
             open: AtomicUsize::new(0),
+            alive: AtomicU64::new(0),
             began: Instant::now(),
             last: (0..pages).map(|_| AtomicU64::new(0)).collect(),
         }
@@ -112,18 +119,31 @@ impl Gate {
 
     /// Lets sound through to this page only, or to none.
     pub fn open_for(&self, page: Option<usize>) {
+        self.beat();
         self.open
             .store(page.map_or(0, |page| page + 1), Ordering::SeqCst);
     }
 
+    /// From the window's main loop, every [`BEAT`]. Mute, a lock and Hang up
+    /// all need that loop, so nobody is heard while it hangs. True if it did.
+    pub fn beat(&self) -> bool {
+        let before = self.alive.swap(self.now(), Ordering::SeqCst);
+        !self.is_recent(before, LIFE)
+    }
+
     pub fn is_open(&self, page: usize) -> bool {
         self.open.load(Ordering::SeqCst) == page + 1
+            && self.is_recent(self.alive.load(Ordering::SeqCst), LIFE)
+    }
+
+    fn is_recent(&self, at: u64, within: Duration) -> bool {
+        self.now().saturating_sub(at) < within.as_millis() as u64
     }
 
     /// Whether this page is recording, silence included.
     pub fn is_recording(&self, page: usize) -> bool {
         let last = self.last[page].load(Ordering::SeqCst);
-        last != 0 && self.now().saturating_sub(last) < RECENT.as_millis() as u64
+        last != 0 && self.is_recent(last, RECENT)
     }
 
     fn now(&self) -> u64 {

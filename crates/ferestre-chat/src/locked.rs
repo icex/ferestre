@@ -14,6 +14,8 @@ pub enum Signal {
     Session(bool),
     /// The desktop says so.
     ScreenSaver(bool),
+    /// A locker's program runs, or has ended. See `lockers.rs`.
+    Locker(bool),
     Sleep(bool),
 }
 
@@ -24,6 +26,7 @@ impl Signal {
             Signal::Asked(true)
                 | Signal::Session(true)
                 | Signal::ScreenSaver(true)
+                | Signal::Locker(true)
                 | Signal::Sleep(true)
         )
     }
@@ -33,6 +36,7 @@ impl Signal {
 pub struct Locked {
     session: bool,
     screen_saver: bool,
+    locker: bool,
     sleep: bool,
     /// Since the last beginning nobody has said that the screen is free.
     perhaps: bool,
@@ -44,6 +48,7 @@ impl Locked {
             Signal::Asked(_) => {}
             Signal::Session(on) => self.session = on,
             Signal::ScreenSaver(on) => self.screen_saver = on,
+            Signal::Locker(on) => self.locker = on,
             Signal::Sleep(on) => self.sleep = on,
         }
         if signal.begins() {
@@ -61,7 +66,7 @@ impl Locked {
     }
 
     pub fn is_locked(&self) -> bool {
-        self.perhaps || self.session || self.screen_saver || self.sleep
+        self.perhaps || self.session || self.screen_saver || self.locker || self.sleep
     }
 }
 
@@ -84,6 +89,7 @@ mod tests {
             (Signal::Asked(true), Signal::Asked(false)),
             (Signal::Session(true), Signal::Session(false)),
             (Signal::ScreenSaver(true), Signal::ScreenSaver(false)),
+            (Signal::Locker(true), Signal::Locker(false)),
         ] {
             assert!(after(&[on]), "{on:?}");
             assert!(!after(&[on, off]), "{off:?}");
@@ -98,6 +104,7 @@ mod tests {
             Signal::Asked(false),
             Signal::Session(false),
             Signal::ScreenSaver(false),
+            Signal::Locker(false),
         ] {
             assert!(!after(&[sleep, wake, free]), "{free:?}");
             assert!(after(&[sleep, free]), "still asleep, whatever {free:?}");
@@ -109,7 +116,7 @@ mod tests {
     fn a_lock_the_desktop_is_sure_of_ends_only_with_its_word() {
         // The bar can be opened with a controller behind a lock that only the
         // chat heard of.
-        for sure in [Signal::Session, Signal::ScreenSaver] {
+        for sure in [Signal::Session, Signal::ScreenSaver, Signal::Locker] {
             assert!(after(&[sure(true), Signal::Asked(false)]));
             assert!(!after(&[sure(true), Signal::Asked(true), sure(false)]));
         }
@@ -125,6 +132,7 @@ mod tests {
             Signal::Asked(true),
             Signal::Session(true),
             Signal::ScreenSaver(true),
+            Signal::Locker(true),
             Signal::Sleep(true),
         ] {
             locked.hear(signal);

@@ -62,6 +62,8 @@ pub enum Command {
         on: bool,
     },
     GameGone,
+    /// Say once more whether there is a call: the bar has started again.
+    Repeat,
     Quit,
 }
 

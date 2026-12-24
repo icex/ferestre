@@ -18,6 +18,8 @@ Prints one line per check, and exits with 1 if any failed.
 """
 import argparse
 import collections
+import contextlib
+import ctypes
 import itertools
 import json
 import os
@@ -117,6 +119,8 @@ class Chat:
         self.send('quit')
         return self.child.wait(30)
 
+
+SMALL = '"Ferestre chat": ("io.github.icex.ferestre"'
 
 # A desktop's notification service, which writes down what it is told.
 NOTIFIER = '''
@@ -384,6 +388,12 @@ class World:
         found = subprocess.run(['pgrep', '-x', 'WebKitWebProces'], capture_output=True, text=True).stdout
         return set(map(int, found.split()))
 
+    def end(self, child):
+        """And what it started. Until it is waited for it is still listed."""
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        time.sleep(.7)
+
     def kill(self, processes):
         for process in processes:
             os.kill(process, signal.SIGKILL)
@@ -641,6 +651,21 @@ def rules(world):
     check('a text field asks for the keyboard', chat.wait('want-keyboard', 3)['on'] is True)
     chat.send('text', text='Bună, 世界x\b\n')
     check('typed text and Enter reach the page', world.said('typed') == 'Bună, 世界', sites.heard('typed'))
+    # The player puts it away, or leaves the chat and comes back.
+    chat.send('focus')
+    chat.wait('want-keyboard', on=False)
+    time.sleep(1.5)
+    count = len(chat.drain())
+    chat.send('focus', on=False)
+    chat.send('hide')
+    chat.send('show')
+    chat.send('focus')
+    chat.send('pointer', dx=1, dy=0)
+    time.sleep(1.5)
+    asked = [event for event in chat.drain()[count:] if event['event'] == 'want-keyboard']
+    check('going back to the page brings no keyboard', not asked, asked)
+    chat.click(300, 100)
+    check('a click in the field does', chat.wait('want-keyboard', 3)['on'] is True)
     world.page('<body style="height:3000px"><script>onscroll=()=>say("scrolled",1);say("tall",1)</script>')
     chat.click(110, 25)
     world.said('tall')
@@ -983,6 +1008,11 @@ def call(world):
     tone = silent('the page asked for the microphone again', 1, chat.click)
     world.said('again')
     check('muted: a voice that comes in is heard', sound.loud(1000) > LOUD)
+    count = len(chat.drain())
+    chat.send('repeat')
+    until('the call once more', lambda: chat.drain()[count:])
+    check('asked to, it says again what goes on', chat.drain()[count:] == [
+        {'event': 'call', 'site': 'discord', 'state': 'active', 'muted': True}], chat.drain()[count:])
     check('it still says muted', not [e for e in chat.drain() if e['event'] == 'call'][-1:] == []
           and [e for e in chat.drain() if e['event'] == 'call'][-1]['muted'] is True)
     chat.send('mute', on=False)
@@ -1022,6 +1052,12 @@ def call(world):
     by = {'the_bar': lambda: chat.send('mute', on=False), 'the_controller': lambda: chat.send('nav', key='x'),
           'the_notification': lambda: notifier.press('mute')}
     offered = lambda: notifier.up()[3]
+    (world.runtime / 'swaylock').write_text('#!/bin/sh\nsleep 600\n')
+    (world.runtime / 'swaylock').chmod(0o755)
+    lockers = []
+
+    def locker():
+        lockers.append(world.spawn([world.runtime / 'swaylock']))
     # Each with what ends it, last, and before that what does not.
     for name, lock, *ends_with in (
             ('logind', lambda: locks.session('Lock'), lambda: locks.session('Unlock', 2),
@@ -1034,7 +1070,9 @@ def call(world):
              lambda: locks.desktop(False, 'cinnamon')),
             # Nobody says whether there is a locker after it.
             ('going to sleep', lambda: locks.sleep(True), lambda: locks.sleep(False), lambda: chat.send('show')),
-            ('the bar', lambda: chat.send('lock'), lambda: chat.send('lock', on=False))):
+            ('the bar', lambda: chat.send('lock'), lambda: chat.send('lock', on=False)),
+            # Such as swaylock: only its process shows that it is there.
+            ('a locker that tells nobody', locker, lambda: chat.send('show'), lambda: world.end(lockers.pop()))):
         lock()
         try:
             chat.wait('call', muted=True)
@@ -1053,7 +1091,7 @@ def call(world):
         check(f'after {name}: heard once unmuted', sound.loud(tone) > LOUD)
 
     # Without a game, and without notifications.
-    small = lambda: re.search(r'"Ferestre chat": \("ferestre-chat".*?(\d+)x(\d+)\+-?\d+\+-?\d+ +\+(-?\d+)\+(-?\d+)', world.managed())
+    small = lambda: re.search(re.escape(SMALL) + r'.*?(\d+)x(\d+)\+-?\d+\+-?\d+ +\+(-?\d+)\+(-?\d+)', world.managed())
     check('no small window yet', not small())
 
     def settled():
@@ -1093,12 +1131,18 @@ def call(world):
     world.dbus('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'TestDismiss', f'uint32:{bell}')
     until('the notification to return', lambda: len(notifier.rows()) > count)
     check('a dismissed notification comes back', True)
+    # Some desktops would give a window that comes over the game the keyboard.
     notifier.stop()
-    until('the small window', small)
-    check('without a notification service the small window is there', True)
+    time.sleep(1.5)
+    check('without a notification service no window comes over the game', not small())
     notifier = Notifier(world, 'body')
     time.sleep(1.5)
-    check('nor does one without buttons do', small() and not notifier.up())
+    check('nor with one that shows no buttons', not small() and not notifier.up())
+    chat.send('game-gone')
+    until('the small window', small)
+    check('but once the game is gone', not notifier.up(), notifier.up() or '')
+    chat.send('show')
+    until('the small window to go', lambda: not small())
     notifier.stop()
     notifier = Notifier(world, 'actions', 'body')
     until('the notification', notifier.up)
@@ -1187,6 +1231,53 @@ def call(world):
     chat.quit()
     time.sleep(.5)
     check('quitting ends the call', not sound.streams() and notifier.up() is None and not world.left(), world.left())
+
+    # Its window hangs, and with it Mute, Hang up and what hears of a lock.
+    chat = world.chat()
+    count = len(sites.heard('ready'))
+    chat.open('discord')
+    until('the page', lambda: len(sites.heard('ready')) > count)
+    time.sleep(.5)
+    chat.click()
+    chat.wait('call', state='active')
+    check('one more call', sound.loud(440) > LOUD)
+    view = int(subprocess.check_output(['pgrep', '-P', str(chat.child.pid), '-f', 'chat-view'], text=True).split()[0])
+    hangs = hang(view)
+    time.sleep(2.5)
+    check('while its window hangs nobody hears the player', sound.hear(440) < SILENT, sound.streams())
+    hangs()
+    check('and they do once it goes on', sound.loud(440) > LOUD, sound.streams())
+    hang(view)
+    chat.child.send_signal(signal.SIGTERM)
+    began = time.monotonic()
+    while chat.child.poll() is None and time.monotonic() - began < 5:
+        # Who traces a process hears of its end before its parent does.
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(view, os.WNOHANG | WALL)
+        time.sleep(.05)
+    check('told to end, it ends the window that hangs', chat.child.poll() is not None,
+          f'after {time.monotonic() - began:.1f} s')
+    time.sleep(1)
+    check('and leaves no notification, stream or process', notifier.up() is None and not sound.streams()
+          and not world.left(), [notifier.up(), sound.streams(), world.left()])
+
+
+WALL = 0x40000000
+
+
+def hang(process):
+    """Stops a program's main thread, and nothing else of it. Returns what lets
+    it go on."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+
+    def trace(request):
+        if libc.ptrace(request, process, None, None) == -1:
+            raise OSError(ctypes.get_errno(), f'ptrace {request:#x}')
+    seize, interrupt, detach = 0x4206, 0x4207, 17
+    trace(seize)
+    trace(interrupt)
+    return lambda: trace(detach)
 
 
 def no_webrtc(world, chat, notifier):
@@ -1310,7 +1401,7 @@ def ends(world):
     over('the page stops its tracks')
     chat.send('game-gone')
     time.sleep(1)
-    check('no small window for a call that is over', '"Ferestre chat": ("ferestre-chat"' not in world.managed())
+    check('no small window for a call that is over', SMALL not in world.managed())
     chat.send('show')
     chat.send('focus')
     tell('await listen(); await call()')

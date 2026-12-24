@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -10,7 +11,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use ferestre_chat::calls::Calls;
 use ferestre_chat::capture::Streams;
+use ferestre_chat::gate::BEAT;
 use ferestre_chat::locked::Signal;
+use ferestre_chat::lockers;
 use ferestre_chat::protocol::{send, CallState, Command, Event, Key, Output};
 use ferestre_chat::sites::{Site, SITES};
 use ferestre_chat::storage::Storage;
@@ -28,6 +31,8 @@ use crate::{input, lock};
 /// A page that switches to another microphone lets go of the first one for a
 /// moment. The call goes on for this long without one.
 const CALL_GAP: Duration = Duration::from_secs(3);
+/// How often to look for a screen locker, while a page has the microphone.
+const LOCKER_LOOK: Duration = Duration::from_millis(500);
 
 const CSS: &str = "
 window.chat { background: #262628; color: #f3f3f4; }
@@ -74,6 +79,8 @@ pub struct App {
     note: gtk::Label,
     /// Why nobody hears the player in the page that is open.
     waiting: gtk::Label,
+    /// A page went away by itself, until the player opens one.
+    stopped: gtk::Label,
     prompt: gtk::Box,
     prompt_text: gtk::Label,
     allow: gtk::Button,
@@ -90,6 +97,8 @@ pub struct App {
     /// The last call event sent.
     said: RefCell<(Option<&'static str>, bool)>,
     wants_keyboard: Cell<bool>,
+    /// The player clicked in a page since they came into the chat.
+    clicked: Cell<bool>,
     notice: RefCell<Option<Rc<Notice>>>,
     sound: Sound,
     ending: Cell<bool>,
@@ -177,11 +186,15 @@ impl App {
         top.pack_end(&hangup, false, false, 0);
         top.pack_end(&mute, false, false, 0);
 
-        let waiting = gtk::Label::new(None);
-        waiting.set_line_wrap(true);
-        waiting.set_xalign(0.0);
-        waiting.style_context().add_class("note");
-        waiting.style_context().add_class("row");
+        let line = || {
+            let line = gtk::Label::new(None);
+            line.set_line_wrap(true);
+            line.set_xalign(0.0);
+            line.style_context().add_class("note");
+            line.style_context().add_class("row");
+            line
+        };
+        let (waiting, stopped) = (line(), line());
 
         let prompt = gtk::Box::new(gtk::Orientation::Vertical, 8);
         prompt.style_context().add_class("prompt");
@@ -212,6 +225,7 @@ impl App {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.add(&top);
         column.add(&waiting);
+        column.add(&stopped);
         column.add(&prompt);
         column.pack_start(&stack, true, true, 0);
         let pointer_layer = gtk::DrawingArea::new();
@@ -223,6 +237,7 @@ impl App {
         layers.show_all();
         for hidden in [
             waiting.upcast_ref::<gtk::Widget>(),
+            stopped.upcast_ref(),
             prompt.upcast_ref(),
             mute.upcast_ref(),
             hangup.upcast_ref(),
@@ -246,6 +261,7 @@ impl App {
             stack,
             note,
             waiting,
+            stopped,
             prompt,
             prompt_text,
             allow,
@@ -260,6 +276,7 @@ impl App {
             calls: RefCell::new(Calls::new(SITES.len())),
             said: RefCell::default(),
             wants_keyboard: Cell::new(false),
+            clicked: Cell::new(false),
             notice: RefCell::default(),
             sound,
             ending: Cell::new(false),
@@ -375,6 +392,29 @@ impl App {
             app.look_for_text_field();
             glib::ControlFlow::Continue
         });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(BEAT, move || {
+            let Some(app) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if app.sound.streams.gate.beat() {
+                // The sound server's mute may have to go again.
+                let _ = app.sound.changed.send(());
+            }
+            glib::ControlFlow::Continue
+        });
+        let (weak, seen) = (Rc::downgrade(self), Cell::new(false));
+        glib::timeout_add_local(LOCKER_LOOK, move || {
+            let Some(app) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let given = app.calls.borrow().any_given();
+            let there = given && lockers::is_there(Path::new("/proc"));
+            if seen.replace(there) != there {
+                app.hear_of_lock(Signal::Locker(there));
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     pub fn set_output(&self, output: Option<Output>) {
@@ -427,6 +467,10 @@ impl App {
                 self.hide();
                 self.tell_notice(|notice| notice.set_game_gone(true));
             }
+            Command::Repeat => {
+                let (site, muted) = *self.said.borrow();
+                say_call(site, muted);
+            }
             Command::Quit => self.quit(),
         }
     }
@@ -438,6 +482,9 @@ impl App {
     }
 
     fn take_focus(&self) {
+        // Coming back to a page is not yet a wish to write there.
+        self.clicked.set(false);
+        self.say_keyboard(false);
         self.frame.set_focus(true);
         // Said before the desktop has handed it over: the bar still holds the
         // keyboard, and lets go when it hears this.
@@ -457,6 +504,7 @@ impl App {
         self.frame.hide();
         self.pointer.set(None);
         self.pointer_layer.hide();
+        self.clicked.set(false);
         self.say_keyboard(false);
     }
 
@@ -523,6 +571,7 @@ impl App {
             }
         }
         self.chosen.set(Some(number));
+        self.stopped.hide();
         for (other, tab) in self.tabs.iter().enumerate() {
             let style = tab.button.style_context();
             if other == number {
@@ -547,6 +596,17 @@ impl App {
                 detail: Some(address),
             }),
             PageEvent::Crashed => {
+                let calling = self.calls.borrow().is_calling(number);
+                self.stopped.set_text(&format!(
+                    "{} stopped{}. Pick it above to open it again.",
+                    tab.site.name,
+                    if calling {
+                        ", and the call is over"
+                    } else {
+                        ""
+                    }
+                ));
+                self.stopped.show();
                 self.answer(false);
                 self.processes_ended(&[number]);
                 // The view is still telling us this, and must outlast it.
@@ -802,15 +862,7 @@ impl App {
         self.mute.set_label(if muted { "Unmute" } else { "Mute" });
         let now = (site.map(|site| site.id), muted);
         if self.said.replace(now) != now {
-            send(&Event::Call {
-                site: now.0,
-                state: if site.is_some() {
-                    CallState::Active
-                } else {
-                    CallState::None
-                },
-                muted,
-            });
+            say_call(now.0, muted);
         }
         let call = site.map(|site| Call {
             site: site.name,
@@ -928,6 +980,7 @@ impl App {
         } else if let Some((view, x, y)) = place.and_then(|place| self.page_at(place)) {
             view.grab_focus();
             input::click(&view, x, y);
+            self.clicked.set(true);
         }
     }
 
@@ -967,9 +1020,9 @@ impl App {
     }
 
     /// With a controller, the on-screen keyboard comes and goes with the text
-    /// field the player is in.
+    /// field that the player clicked on.
     fn look_for_text_field(self: &Rc<Self>) {
-        if self.pointer.get().is_none() || !self.frame.is_shown() {
+        if !self.clicked.get() || !self.frame.is_shown() {
             return;
         }
         let Some(page) = self.page() else { return };
@@ -982,7 +1035,7 @@ impl App {
     }
 
     fn found_text_field(&self, can: bool) {
-        if self.frame.is_shown() {
+        if self.clicked.get() && self.frame.is_shown() {
             self.say_keyboard(can);
         }
     }
@@ -992,6 +1045,14 @@ impl App {
             send(&Event::WantKeyboard { on });
         }
     }
+}
+
+fn say_call(site: Option<&'static str>, muted: bool) {
+    let state = match site {
+        Some(_) => CallState::Active,
+        None => CallState::None,
+    };
+    send(&Event::Call { site, state, muted });
 }
 
 /// An arrow with its tip at the place.

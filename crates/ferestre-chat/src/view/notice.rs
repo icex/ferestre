@@ -1,6 +1,7 @@
-//! What says that the microphone is on while the bar is closed: a desktop
-//! notification with Mute and Hang up, or a small ordinary window with the
-//! same two where notifications cannot do it.
+//! What has Mute and Hang up while the bar is closed: a desktop notification,
+//! and once the game is gone a small ordinary window. That window never comes
+//! while a game runs: some desktops would give it the keyboard. The bar shows
+//! then that the microphone is on.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -18,7 +19,7 @@ const PATH: &str = "/org/freedesktop/Notifications";
 /// The icon the launcher installs.
 const ICON: &str = "io.github.icex.ferestre";
 /// A notification the player closes comes back this often. After that it is
-/// taken as "not here", and the window takes over.
+/// taken as "not here".
 const RETURNS: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +92,8 @@ impl Notice {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Ferestre chat");
         window.set_icon_name(Some(ICON));
+        // The look of the chat's other window.
+        window.style_context().add_class("chat");
         window.set_resizable(false);
         window.set_keep_above(true);
         // Not into the middle of someone's typing.
@@ -221,11 +224,14 @@ impl Notice {
         };
         small.title.set_text(&call.title());
         small.mute.set_label(call.mute_label());
-        if self.game_gone.get() || self.unusable.get() {
+        if self.game_gone.get() {
             small.window.show();
             self.withdraw();
         } else {
-            self.notify(&call);
+            small.window.hide();
+            if !self.unusable.get() {
+                self.notify(&call);
+            }
         }
     }
 
@@ -347,9 +353,6 @@ impl Notice {
         self.set_id(id);
         if self.outdated.take() {
             self.update();
-        } else {
-            // Not before: one of the two is always there.
-            self.small.window.hide();
         }
     }
 
