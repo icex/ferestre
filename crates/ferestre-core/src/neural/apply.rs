@@ -692,9 +692,10 @@ fn install(
     let log = log_file(ctx, key);
     backup(exe_dir, &files, &entry.package, entry.route)?;
     let backup_dir = exe_dir.join(BACKUP_DIR);
-    // The ini is the person's settings only when it was not there before the
-    // first install (else it is saved as theirs and comes back on disable).
-    let ini_is_ours = read_backup(exe_dir)?.is_some_and(|m| m.absent.iter().any(|a| a == INI));
+    // The ini holds the settings for this mod unless it is one from before the
+    // first install (that one is saved and comes back on disable).
+    let ini_is_ours = read_backup(exe_dir)?
+        .is_some_and(|m| !m.installed.is_empty() || m.absent.iter().any(|a| a == INI));
     let ini = exe_dir.join(INI);
     let kept = backup_dir.join(KEPT_INI);
     // After an install that did not finish, theirs is what that one kept.
@@ -828,19 +829,76 @@ fn ini_text(path: &Path) -> Result<String> {
 }
 
 /// `fresh`, the OptiScaler.ini just installed, with every value in `theirs`
-/// that is not the one in `before`. A key that `fresh` does not have in the
-/// same section is dropped. One the install set, so that `fresh` differs from
-/// `package`, stays as it is.
+/// that is not the one in `before`. One the install set, so that `fresh`
+/// differs from `package`, stays as it is.
+///
+/// A key that `fresh` does not have goes in too: OptiScaler reads the old name
+/// of a setting it renamed while the new one is `auto`, saves some settings
+/// that its own ini never lists, and ignores the rest.
 fn with_their_values(fresh: &str, package: &str, theirs: &str, before: &str) -> String {
-    let [package, theirs, before] = [package, theirs, before].map(ini_values);
-    with_ini_lines(fresh, |section, name, value| {
+    let (listed, package, before) = (ini_values(fresh), ini_values(package), ini_values(before));
+    let values = ini_values(theirs);
+    let changed = |key: &(String, String)| {
+        let own = values.get(key).copied();
+        own.filter(|own| before.get(key) != Some(own))
+    };
+    let text = with_ini_lines(fresh, |section, name, value| {
         let key = ini_key(section, name);
-        let own = theirs.get(&key)?;
-        let changed = before.get(&key) != Some(own);
+        let own = changed(&key)?;
         let set_here = package.get(&key).is_none_or(|v| *v != value);
-        (changed && !set_here).then(|| format!("{name}={own}"))
+        (!set_here).then(|| format!("{name}={own}"))
     })
-    .unwrap_or_else(|| fresh.to_string())
+    .unwrap_or_else(|| fresh.to_string());
+
+    // By section: its name as they have it, and the lines to add.
+    let mut unlisted: BTreeMap<String, (&str, BTreeMap<String, String>)> = BTreeMap::new();
+    for (_, section, setting) in ini_lines(theirs) {
+        let Some((name, _)) = setting.filter(|_| !section.is_empty()) else {
+            continue;
+        };
+        let key = ini_key(section, name);
+        // `auto` is what OptiScaler does without the key.
+        let own = changed(&key).filter(|own| !own.eq_ignore_ascii_case("auto"));
+        if let Some(own) = own.filter(|_| !listed.contains_key(&key)) {
+            let lines = &mut unlisted
+                .entry(key.0)
+                .or_insert((section, BTreeMap::new()))
+                .1;
+            lines.insert(key.1, format!("{name}={own}"));
+        }
+    }
+    with_ini_additions(&text, unlisted)
+}
+
+/// `text` with `lines` right below the header of their section, and the
+/// sections it does not have at its end.
+fn with_ini_additions(
+    text: &str,
+    mut lines: BTreeMap<String, (&str, BTreeMap<String, String>)>,
+) -> String {
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::new();
+    let add = |out: &mut String, lines: BTreeMap<String, String>| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(end);
+        }
+        for line in lines.into_values() {
+            out.push_str(&line);
+            out.push_str(end);
+        }
+    };
+    for (line, section, _) in ini_lines(text) {
+        out.push_str(line);
+        // The first line in a section is its header.
+        if let Some((_, lines)) = lines.remove(&section.to_ascii_lowercase()) {
+            add(&mut out, lines);
+        }
+    }
+    for (section, lines) in lines.into_values() {
+        let header = (String::new(), format!("[{section}]"));
+        add(&mut out, [header].into_iter().chain(lines).collect());
+    }
+    out
 }
 
 /// A line of Ferestre's own in the game's log, among `install.sh`'s.
@@ -2189,6 +2247,24 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn an_ini_from_before_does_not_cost_the_changes_made_since() {
+        let w = World::new();
+        let ini = w.game.join(INI);
+        write(&ini, b"from before");
+        w.enable(Route::ReshadeFeeder);
+        assert_eq!(read(&ini), b"default\n");
+        write(&ini, b"mine");
+        // Through an update that fails, too.
+        w.pin("0.0.9.1", &[("fail-with", "1")]);
+        assert!(matches!(w.ensure(&[]), Ensured::Skipped(_)));
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        assert_eq!(read(&ini), b"mine");
+        disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+        assert_eq!(read(&ini), b"from before");
+    }
+
+    #[test]
     fn a_changed_package_with_a_wiped_manifest_never_saves_our_old_files() {
         let w = World::new();
         w.enable(Route::ReshadeFeeder);
@@ -2557,7 +2633,7 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         w.update();
         assert_eq!(w.entry().unwrap().package, "0.0.9.1");
         let merged = "; 2\r\n[Upscalers]\r\nDx12Upscaler=ffx\r\nDx11Upscaler=fsr31\r\n\
-                      [Menu]\r\nTheme=auto\r\nScale=1.5\r\nShortcutKey=0x2D\r\n\
+                      [Menu]\r\nLightTheme=true\r\nTheme=auto\r\nScale=1.5\r\nShortcutKey=0x2D\r\n\
                       FGShortcutKey=-1\r\n[Plugins]\r\nLoadAsiPlugins=true\r\n";
         assert_eq!(String::from_utf8(read(&ini)).unwrap(), merged);
 
@@ -2586,8 +2662,39 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
             merged("\u{feff}[a]\r\n X = 2 = 3 \r\n"),
             ini("2 = 3", "auto")
         );
-        // Set by the install, gone from the new version, only a comment.
-        assert_eq!(merged("[A]\ny=2\nz=2\n;x=2\n#x=2\n"), ini("new", "auto"));
+        // Set by the install, unchanged, only a comment, in no section.
+        assert_eq!(
+            merged("w=2\n[A]\ny=2\nz=auto\n;x=2\n#x=2\n"),
+            ini("new", "auto")
+        );
+    }
+
+    #[test]
+    fn values_the_newer_ini_does_not_list_are_kept() {
+        let merged = |fresh: &str, theirs: &str| {
+            with_their_values(fresh, fresh, theirs, "[A]\nold=auto\nsame=1\n")
+        };
+        // OptiScaler's old name of a setting, settings only its menu writes
+        // (one never touched, one set twice), and a section of the person's.
+        let theirs = "[a]\nOld = 2\nsame = 1\nTab = true\nCards = AUTO\nNew=1\nNew=2\n\
+                      [My upscaler]\nUpscalerIndex = 3\n";
+        assert_eq!(
+            merged("; top\n[A]\nx=auto\n[B]\n[A]\n", theirs),
+            "; top\n[A]\nNew=2\nOld=2\nTab=true\nx=auto\n[B]\n[A]\n\
+             [My upscaler]\nUpscalerIndex=3\n"
+        );
+        // The file's line endings, also after a last line that has none.
+        assert_eq!(
+            merged("[B]\r\nx=1\r\n[A]", "[A]\nold=2\n[C]\ny=3"),
+            "[B]\r\nx=1\r\n[A]\r\nold=2\r\n[C]\r\ny=3\r\n"
+        );
+        assert_eq!(merged("[B]\nx=1", "[C]\ny=3"), "[B]\nx=1\n[C]\ny=3\n");
+        // Once in, they stay as they are at the next update.
+        let once = merged("[A]\nx=auto\n", "[A]\nold=2\n");
+        assert_eq!(
+            with_their_values("[A]\nx=auto\n", "[A]\nx=auto\n", &once, "[A]\nx=auto\n"),
+            once
+        );
     }
 
     #[test]

@@ -197,8 +197,8 @@ first; removing an Xbox title removes its folder anyway.
 
 If a game update or file check removes the mod's files, or Ferestre brings a
 newer package, the next launch installs it again. Your settings stay:
-`dlssnr-amd.ini`, what you changed in `OptiScaler.ini` (unless the new version
-no longer has that setting), and a `ReShade.ini` or `ReShadePreset.ini` you
+`dlssnr-amd.ini`, what you changed in `OptiScaler.ini` (also under a name the
+new version no longer lists), and a `ReShade.ini` or `ReShadePreset.ini` you
 changed. Where that is not possible, the game gets a fresh file, and the log
 says why and where yours is. A launch with `--dry-run` only shows what it would
 add.
