@@ -25,6 +25,10 @@
     {"name": "controller-focus", "script": "tests/gui_controller_focus.py", "screen": "1280x720", "weight": 15},
     {"name": "transfers", "script": "tests/gui_transfers.py", "screen": "1280x900", "weight": 13},
     {"name": "client-deps", "script": "tests/gui_client_deps.py", "screen": "1280x900", "weight": 2},
-    {"name": "in-game-bar", "script": "tests/gui_in_game_bar.py", "screen": "1280x900", "weight": 20}
+    {"name": "in-game-bar", "script": "tests/gui_in_game_bar.py", "screen": "1280x900", "weight": 20},
+    {"name": "friends", "script": "tests/gui_friends.py", "screen": "1280x900", "weight": 85},
+    {"name": "friends-narrow", "script": "tests/gui_friends.py", "args": ["--narrow"], "screen": "640x800", "weight": 10},
+    {"name": "friends-sign-out", "script": "tests/gui_friends.py", "args": ["--sign-out"], "screen": "1280x900", "weight": 60},
+    {"name": "friends-controller", "script": "tests/gui_friends.py", "args": ["--controller"], "screen": "1280x720", "weight": 15}
   ]
 }

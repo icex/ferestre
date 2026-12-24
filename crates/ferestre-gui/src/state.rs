@@ -38,6 +38,8 @@ pub enum Section {
     Updates,
     Runtime,
     Downloads,
+    /// Friends and chats of the Player.
+    Friends,
 }
 
 impl Section {
@@ -68,7 +70,12 @@ impl Section {
         }
     }
 
-    pub const NAV: [Section; 3] = [Section::Home, Section::GamePass, Section::Library];
+    pub const NAV: [Section; 4] = [
+        Section::Home,
+        Section::GamePass,
+        Section::Library,
+        Section::Friends,
+    ];
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -80,6 +87,7 @@ impl Section {
             Section::Updates => "Updates",
             Section::Runtime => "Runtime",
             Section::Downloads => "Downloads",
+            Section::Friends => "Friends",
         }
     }
 
@@ -93,6 +101,7 @@ impl Section {
             Section::Updates => "software-update-available-symbolic",
             Section::Runtime => "applications-engineering-symbolic",
             Section::Downloads => "folder-download-symbolic",
+            Section::Friends => "system-users-symbolic",
         }
     }
 }

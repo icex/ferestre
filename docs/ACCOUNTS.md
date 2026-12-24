@@ -10,7 +10,7 @@ If sign-in cannot open, follow Ferestre's missing-library prompt or check the [W
 
 ## Choose Store and Player accounts
 
-The **Store account** supplies game purchases, Game Pass subscriptions and content licences. The **Player account** supplies the Xbox identity used for play, achievements, friends and saves.
+The **Store account** supplies game purchases, Game Pass subscriptions and content licences. The **Player account** supplies the Xbox identity used for play, achievements, friends and saves. The **Friends** page shows the Player's friends and chats, and nothing of the earlier account after a change.
 
 1. Add the accounts you want through Microsoft's sign-in window.
 2. Choose the **Store account** whose games you want to use.

@@ -591,6 +591,7 @@ pub(crate) fn render_downloads(ui: &Ui) {
 /// tooltips.
 pub(crate) fn set_compact(ui: &Ui, compact: bool) {
     ui.compact.set(compact);
+    friends_ui::show_count(ui);
     let (min, max) = if compact {
         (64.0, 64.0)
     } else {

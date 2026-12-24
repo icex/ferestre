@@ -210,6 +210,7 @@ short:
   `question`, ask it first. Then `People::press(&item)`.
 - `Command::Show` names what is on the screen. Only that is read again.
 - `People::set_player` for another Player, `People::signed_out` when one signs out.
+- The main window draws it in `friends_ui.rs` and `friends_ui/` of `ferestre-gui`.
 - With `Support::TooOld` the client has no `social-v2`: the bar goes on with
   `bar::social::Social`, as before.
 

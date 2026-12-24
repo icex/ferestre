@@ -1,0 +1,649 @@
+#!/usr/bin/env python3
+"""The Friends page through the real window and the model it shares with the bar.
+
+The client is a script. Its `social` commands are the ones of
+crates/ferestre-core/tests/fixtures/fake-social-v2.py: two invented accounts,
+Anna and Ben, who each have friends, requests and chats that change when the
+window changes them, and answers that can be slow or wrong. Xbox's page opens in
+a stand-in for a browser that only writes down how it was started. No token, no
+network, no keyring.
+
+    tests/gui_friends.py [--binary target/debug/ferestre-gui] [--narrow | --controller | --sign-out]
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+
+import gui_smoke as s
+from controller_driver import Driver, focus, start_window_manager
+from gui_controller import SDL
+
+REPO = Path(__file__).resolve().parent.parent
+SOCIAL = REPO / "crates/ferestre-core/tests/fixtures/fake-social-v2.py"
+ANNA, BEN = "ab" * 16, "cd" * 16
+
+CLIENT = r'''#!/usr/bin/env python3
+import json,os,sys,time
+from pathlib import Path
+root=Path(os.environ['FERESTRE_TEST_HOME']);args=sys.argv[1:]
+profile=os.environ.get('XODUS_ACCOUNT_PROFILE','ab'*16)
+if '--profile' in args:
+ i=args.index('--profile');profile=args[i+1];args=args[:i]+args[i+2:]
+profiles=json.loads((root/'profiles.json').read_text())
+one=next((p for p in profiles['profiles'] if p['id']==profile),None)
+command=args[0]
+if command=='migrate-accounts':print('{}')
+elif command=='account-profiles':
+ while (root/'slow-profiles').exists():time.sleep(.1)
+ print(json.dumps(profiles))
+elif command=='account':
+ if one is None or not one['signed_in']:print('not signed in',file=sys.stderr);sys.exit(1)
+ print(json.dumps({'gamertag':one['label'],'xuid':'fixture-'+profile[0]}))
+elif command=='library':print(json.dumps({'items':[]}))
+elif command=='logout':
+ (root/'logging-out').write_text(profile)
+ if (root/'slow-logout').exists():
+  while not (root/'logout-ends').exists():time.sleep(.1)
+  if (root/'logout-ends').read_text()=='fails':sys.exit(1)
+ one['signed_in']=False
+ (root/'profiles.json').write_text(json.dumps(profiles))
+elif command=='social':
+ if one is None or not one['signed_in']:
+  print(json.dumps({'schema':1,'command':'social '+args[1],'status':'error','code':'signed-out'}));sys.exit(1)
+ os.execv(os.environ['FERESTRE_TEST_SOCIAL'],['fake-social-v2.py',str(root/'social'),'--profile',profile,*args])
+else:sys.exit(2)
+'''
+
+# It gets none of FERESTRE_*: the page takes our own variables out.
+BROWSER = '#!/bin/sh\nprintf "%s\\n" "$@" >>"{home}/browser"\nexec sleep 60\n'
+
+
+def write(path, text, executable=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if executable:
+        path.chmod(0o755)
+
+
+class Fixture:
+    """A folder with everything the window reads, and the accounts in it."""
+
+    def __init__(self, home, binary):
+        self.home, self.binary = home, Path(binary).resolve()
+        self.windows = []
+        (home / "social").mkdir()
+        subprocess.run([SOCIAL, home / "social", "--init"], check=True)
+        self.profiles()
+        write(home / "client/xodus-cli", CLIENT, True)
+        write(home / "client/xodus-service", "#!/bin/sh\nexit 1\n", True)
+        write(home / "client/SERVICE_ID", "0" * 64)
+        write(home / "runtime/proton", "#!/bin/sh\nexit 0\n", True)
+        write(home / "runtime/version", "0 ferestre-friends-fixture\n")
+        write(home / "runtime/files/share/ferestre/capabilities.json", json.dumps({"schema": 1, "capabilities": []}))
+        (home / "titles").mkdir()
+        (home / "run").mkdir(mode=0o700)
+
+    def profiles(self, *signed_out, capabilities=("store-player-accounts", "social-v2"), default=ANNA):
+        everyone = [{"id": id, "label": label, "signed_in": label not in signed_out, "legacy_saves": id == ANNA,
+                     "save_namespace": id[:2] * 32} for id, label in ((ANNA, "Anna"), (BEN, "Ben"))]
+        write(self.home / "profiles.json", json.dumps({"schema": 1, "capabilities": list(capabilities),
+              "default_profile": default, "profiles": everyone if default else []}))
+
+    def world(self, change=None):
+        path = self.home / "social/world.json"
+        world = json.loads(path.read_text())
+        if change:
+            change(world)
+            path.write_text(json.dumps(world))
+        return world
+
+    def faults(self, **rules):
+        (self.home / "social/social.json").write_text(json.dumps(rules))
+
+    def asked(self, player=None, command=None):
+        """What the client was asked, as [when, player, command, input]."""
+        path = self.home / "social/asked"
+        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [a for a in lines if player in (None, a[1]) and command in (None, a[2])]
+
+    def browser(self):
+        """From now on there is one that Xbox's page can open in."""
+        program = self.home / "bin/chromium"
+        write(program, BROWSER.format(home=self.home), True)
+        write(self.home / "data/applications/chromium.desktop",
+              f"[Desktop Entry]\nType=Application\nName=Chromium\nExec={program} %U\n"
+              "MimeType=x-scheme-handler/https;\n")
+
+    def opened(self):
+        path = self.home / "browser"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def env(self, **extra):
+        home = self.home
+        env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+                   XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
+                   XDG_DATA_HOME=str(home / "data"), XDG_DATA_DIRS="/usr/share", XDG_RUNTIME_DIR=str(home / "run"),
+                   XODUS_CLI_DIR=str(home / "client"), XODUS_PROTON_DIR=str(home / "runtime"),
+                   XODUS_GAMES_DIR=str(home / "games"), XODUS_STEAM_DIR=str(home / "steam"),
+                   FERESTRE_TITLES=str(home / "titles"), FERESTRE_MARKET="US", GTK_A11Y="atspi", GDK_BACKEND="x11",
+                   FERESTRE_TEST_HOME=str(home), FERESTRE_TEST_SOCIAL=str(SOCIAL), NO_PROXY="", no_proxy="", TZ="UTC",
+                   PATH=f"{home / 'bin'}:{os.environ['PATH']}",
+                   FERESTRE_APPLICATION_ID="io.github.icex.ferestre.FriendsTest")
+        for name in ("http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY"):
+            env[name] = "http://127.0.0.1:9"
+        for name in ("APPDIR", "APPIMAGE", "XDG_CURRENT_DESKTOP", "FERESTRE_ACCOUNT_ROLES"):
+            env.pop(name, None)
+        env.update(extra)
+        return env
+
+    def start(self, **extra):
+        window = Window(self, self.env(**extra))
+        self.windows.append(window)
+        return window
+
+
+class Window:
+    def __init__(self, fixture, env):
+        self.fixture = fixture
+        with (fixture.home / "gui.log").open("ab") as log:
+            self.process = subprocess.Popen([fixture.binary], env=env, stdout=log, stderr=log)
+        self.app = s.find_app(self.process.pid, time.monotonic() + s.TIMEOUT)
+        self.frame = self.wait(lambda r: next(iter(s.find_all(r, role="frame")), None), "the window", self.app)
+
+    def wait(self, check, what, root=None):
+        return s.wait_for(root or self.frame, check, what, time.monotonic() + s.TIMEOUT)
+
+    def open(self):
+        for show in self.nodes(role="button", name="Show navigation"):
+            s.click(show)
+            self.button("Settings")
+        s.select_in_list(self.frame, "Friends")
+        return self.wait(lambda r: s.find_all(r, name="Friends page"), "the Friends page")[0]
+
+    def nodes(self, **which):
+        return [n for n in s.find_all(self.frame, **which) if n.get_state_set().contains(s.Atspi.StateType.SHOWING)]
+
+    def names(self):
+        return [n.get_name() for n in self.nodes()]
+
+    def shows(self, text):
+        return self.wait(lambda r: any(text in name for name in self.names()), f"“{text}”")
+
+    def hides(self, text):
+        return self.wait(lambda r: not any(text in name for name in self.names()), f"no more “{text}”")
+
+    def button(self, name):
+        return self.wait(lambda r: next(iter(self.nodes(role="button", name=name)), None), f"the button “{name}”")
+
+    def click(self, name):
+        s.click(self.button(name))
+
+    def rows(self):
+        """The people and headings of the list, from top to bottom."""
+        found = [n for n in self.nodes() if n.get_role_name() in ("button", "push button", "heading")]
+        return [n.get_name() for n in found]
+
+    def focused(self):
+        node = focus(self.app)
+        return node.get_name() if node else None
+
+    def on(self, name):
+        try:
+            return self.wait(lambda r: self.focused() == name, f"the focus on “{name}”")
+        except s.Failure as failure:
+            raise s.Failure(f"{failure}; it is on “{self.focused()}”")
+
+    def key(self, keysym):
+        s.Atspi.generate_keyboard_event(keysym, None, s.Atspi.KeySynthType.SYM)
+        time.sleep(0.12)
+
+    def accounts(self):
+        self.click("Change Player")
+        return self.wait(lambda r: next(iter(s.find_all(r, role="frame", name="Accounts")), None), "Accounts", self.app)
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(10)
+
+
+UP, DOWN, LEFT, RIGHT, PAGE_DOWN = 0xFF52, 0xFF54, 0xFF51, 0xFF53, 0xFF56
+MENU, ESCAPE, ENTER, END = 0xFF67, 0xFF1B, 0xFF0D, 0xFF57
+MAPLE, FOX, COMET, OTTER = "QuietMaple, Ann Example", "Amber Fox, Mira L.", "Slow Comet", "Zinc Otter"
+
+
+def person(number, tag, **more):
+    return {"xuid": f"25000000000{number:05}", "gamertag": tag, "plain_gamertag": tag, "friend": True,
+            "favorite": False, "request_received": False, "request_sent": False, "blocked": False,
+            "in_party": False, "state": "Offline", **more}
+
+
+def check_reading_and_changing(f):
+    window = f.start()
+    time.sleep(1)
+    s.check(not f.asked(), "nothing is asked before the page is opened")
+    window.open()
+    window.shows("Online (3)")
+    rows = window.rows()
+    order = ["Amber Fox invited you to a party", "Friend requests", "Online (3)", MAPLE, FOX, "Offline (2)", COMET,
+             OTTER]
+    s.check([r for r in rows if r in order] == order, f"requests and invites stand before the friends: {rows}")
+    s.check("Anna" in window.names() and "Change Player" in rows, "it says whose friends these are")
+    row = window.wait(lambda r: next((n for n in s.find_all(r, name="Friends")
+                                      if n.get_description() == "2 friend requests and 2 unread chats"), None),
+                      "the number beside Friends")
+    s.check(row is not None, "the navigation says what waits")
+
+    window.click("Friend requests")
+    window.click("Accept friend request from Red Kite")
+    window.shows("You and Red Kite are friends now.")
+    window.click("Decline friend request from Paper Boat")
+    window.shows("No new requests")
+    window.shows("Online (4)")
+    s.check([a[3]["xuid"][-2:] for a in f.asked(ANNA) if a[2] in ("accept", "decline")] == ["20", "21"],
+            "each request was answered once, for the person it stood beside")
+
+    window.click(MAPLE)
+    window.shows("QuietMaple: Ready in five?")
+    window.shows("You: Up for a round later?")
+    window.wait(lambda r: f.asked(ANNA, "mark-read"), "a chat that was seen to be marked as read")
+    s.check(not window.nodes(role="text", name_contains="essage"), "there is no field to write in")
+    window.click("View profile")
+    window.shows("12 of 40 achievements")
+    window.shows("1\u202f002 gamerscore")
+
+    # Favourites go up in the list, and the focus goes with the person.
+    window.click(OTTER)
+    window.on("Message on Xbox.com")
+    window.key(ESCAPE)
+    window.on(OTTER)
+    s.check(window.rows().index(COMET) < window.rows().index(OTTER), "Zinc Otter is last")
+    f.world(lambda w: w[ANNA]["people"].append(person(6, "Aa Newcomer")))
+    window.key(MENU)
+    window.on("View chat")
+    s.click(window.button("Favorite"))
+    window.shows("Zinc Otter is a favorite now.")
+    window.shows("Aa Newcomer")
+    window.on(OTTER)
+    s.check(window.rows().index(OTTER) < window.rows().index("Aa Newcomer"),
+            "the focus stays with a person whose row moves")
+
+    # Remove is on the card only, and asks first, with Cancel under the focus.
+    window.click(COMET)
+    window.click("View profile")
+    window.shows("gamerscore")
+    window.click("Remove friend")
+    window.shows("Remove Slow Comet from your friends list?")
+    window.on("Cancel")
+    window.key(ESCAPE)
+    window.hides("Remove Slow Comet from your friends list?")
+    s.check(not f.asked(ANNA, "remove-friend"), "Cancel removes nobody")
+    window.click("Remove friend")
+    window.click("Remove")
+    window.shows("Slow Comet is no longer your friend.")
+    window.wait(lambda r: not window.nodes(role="button", name=COMET), "the friend to leave the list")
+    window.close()
+
+
+def check_reads_only_what_is_seen(f):
+    window = f.start()
+    window.open()
+    window.click(MAPLE)
+    window.wait(lambda r: len(f.asked(ANNA, "conversation")) > 1, "an open chat to be read again")
+    s.select_in_list(window.frame, "Home")
+    time.sleep(2)
+    before = len(f.asked())
+    time.sleep(12)
+    s.check(len(f.asked()) == before, "nothing is read while another page is shown")
+    window.open()
+    window.wait(lambda r: len(f.asked()) > before, "the chat to be read again on the page")
+    window.close()
+
+
+def check_xbox_page(f):
+    window = f.start()
+    window.open()
+    window.click(MAPLE)
+    window.click("Message on Xbox.com")
+    window.shows("Open Xbox's page?")
+    window.shows("Sign in there as Anna.")
+    window.click("Open")
+    window.shows("needs Chrome, Chromium, Brave, Edge or Vivaldi")
+    f.browser()
+    window.click("Message on Xbox.com")
+    window.click("Open")
+    window.wait(lambda r: f.opened(), "Xbox's page in the browser")
+    opened = f.opened()
+    s.check(f"--user-data-dir={f.home}/state/ferestre/xbox-page/{ANNA}" in opened, "Anna's page has her own folder")
+    s.check("--app=https://play.xbox.com/user/QuietMaple204" in opened, f"it opens at the friend: {opened}")
+    window.close()
+
+
+def check_switching(f):
+    f.browser()
+    window = f.start()
+    window.open()
+    window.click(MAPLE)
+    window.shows("Ready in five?")
+    window.click("Friend requests")
+    window.click("Accept friend request from Red Kite")
+    window.shows("You and Red Kite are friends now.")
+    before = len(f.asked())
+    accounts = window.accounts()
+    choose = s.find_all(accounts, role="combo box")[1]
+    s.click(s.find_all(choose, role="toggle button")[0])
+    window.wait(lambda r: s.find_all(r, role="list item"), "the choice of Players", choose)
+    window.key(END)
+    window.key(ENTER)
+    window.wait(lambda r: any("Ben plays with" in t for t in s.texts(r)), "Ben to be chosen", accounts)
+    s.click_named(accounts, "Apply accounts")
+    window.shows("Tin Whistle")
+    names = " ".join(window.names())
+    for gone in ("QuietMaple", "Slow Comet", "Red Kite", "Ready in five?"):
+        s.check(gone not in names, f"nothing of Anna stays: {gone}")
+    s.check("Ben" in window.names(), "the page is Ben's")
+    s.check({a[1] for a in f.asked()[before:]} == {BEN}, "only Ben is asked about from then on")
+    window.click("Tin Whistle")
+    window.shows("Only for Ben")
+    window.click("Message on Xbox.com")
+    window.shows("Sign in there as Ben.")
+    window.click("Open")
+    window.wait(lambda r: any(BEN in line for line in f.opened()), "Ben's page")
+    s.check(not any(ANNA in line for line in f.opened()), "it is not Anna's")
+    # A question that is open says a name: it goes too.
+    window.click("View profile")
+    window.shows("gamerscore")
+    window.click("Remove friend")
+    window.shows("Remove Tin Whistle from your friends list?")
+    write(f.home / "config/ferestre/account-roles.json",
+          json.dumps({"store": ANNA, "player": ANNA, "generation": 99}))
+    s.click_named(window.frame, "Refresh library, subscriptions and catalogue")
+    window.shows("QuietMaple")
+    window.hides("Tin Whistle")
+
+    s.click_named(window.accounts(), "Sign out Anna")
+    window.wait(lambda r: s.find_all(r, name="Sign out Anna?"), "the question", window.app)
+    s.click_named(window.app, "Sign out")
+    window.shows("Anna is signed out")
+    window.hides("QuietMaple")
+    window.close()
+
+
+def sign_out(window, way):
+    if way == "Accounts":
+        s.click_named(window.accounts(), "Sign out Anna")
+    else:
+        s.click(window.wait(lambda r: next(iter(s.find_all(r, role="button", name_contains="Library loaded")), None),
+                            "the account menu"))
+        window.wait(lambda r: s.find_all(r, name="Accounts"), "the menu", window.app)
+        s.click_named(window.app, "Sign out")
+    window.wait(lambda r: any(n.startswith("Sign out") and n.endswith("?") for n in s.texts(r)), "the question",
+                window.app)
+    dialog = window.wait(lambda r: next((n for n, _ in s.walk(r) if n.get_role_name() in ("dialog", "alert")
+                                         and s.find_all(n, name="Cancel")), None), "the question", window.app)
+    s.click_named(dialog, "Sign out")
+
+
+def check_slow_sign_out(f, ends="well"):
+    """The client still answers for an account while it signs it out."""
+    roles = f.home / "config/ferestre/account-roles.json"
+    kept = [f.home / "cache/ferestre/bar-lists" / ANNA / "people-friends.json",
+            f.home / "cache/ferestre/bar-pictures" / ("0" * 64),
+            f.home / "state/ferestre/xbox-page" / ANNA / "Cookies"]
+    write(f.home / "slow-logout", "")
+    for way in ("Accounts", "menu"):
+        for name in ("logging-out", "logout-ends"):
+            (f.home / name).unlink(missing_ok=True)
+        f.profiles()
+        # The menu signs out the client's own account as well.
+        roles.unlink(missing_ok=True)
+        if way == "Accounts":
+            write(roles, json.dumps({"store": ANNA, "player": ANNA, "generation": 1}))
+        window = f.start()
+        window.open()
+        window.shows("Online (3)")
+        window.wait(lambda r: kept[0].exists(), "the friends on the disk")
+        sign_out(window, way)
+        window.wait(lambda r: (f.home / "logging-out").exists(), "the client to sign out")
+        s.check(not kept[0].exists(), f"{way}: the friends are deleted first")
+        before = len(f.asked())
+        # Each of them draws the page again.
+        for _ in range(2):
+            s.select_in_list(window.frame, "Home")
+            window.open()
+            time.sleep(1.5)
+            s.check("QuietMaple" not in " ".join(window.names()), f"{way}: an account that leaves is not shown again")
+        s.check(len(f.asked()) == before, f"{way}: nothing is asked for it: {f.asked()[before:]}")
+        s.check(not kept[0].exists(), f"{way}: nothing of it is kept again")
+        # Another program, such as the bar, was still writing.
+        for path in kept:
+            write(path, "{}")
+        write(f.home / "logout-ends", ends)
+        if ends == "well":
+            window.shows("Anna is signed out")
+            s.check(not any(path.exists() for path in kept), f"{way}: what was written meanwhile is deleted")
+            time.sleep(2)
+            s.check(len(f.asked()) == before and not kept[0].exists(), f"{way}: and nothing comes after it")
+        else:
+            window.shows("Online (3)")
+            window.click(MAPLE)
+            window.shows("Ready in five?")
+        window.close()
+
+
+def check_failed_sign_out(f):
+    check_slow_sign_out(f, "fails")
+
+
+def check_unnamed_sign_out(f):
+    """The account signs out before the client has said which one it is."""
+    write(f.home / "slow-logout", "")
+    write(f.home / "slow-profiles", "")
+    window = f.start()
+    window.open()
+    sign_out(window, "menu")
+    time.sleep(1)
+    (f.home / "slow-profiles").unlink()
+    window.wait(lambda r: (f.home / "logging-out").exists(), "the client to sign out")
+    s.select_in_list(window.frame, "Home")
+    window.open()
+    time.sleep(2)
+    s.check(not f.asked(), "an answer that names it now does not bring it in")
+    write(f.home / "logout-ends", "well")
+    window.shows("Anna is signed out")
+    s.check(not f.asked(), "and nothing was asked for it")
+    window.close()
+
+
+def check_troubles(f):
+    f.faults(friends={"code": "network"}, conversations={"wait": 3})
+    window = f.start()
+    window.open()
+    window.shows("Cannot reach Xbox")
+    window.click("Chats tab")
+    window.shows("Loading")
+    window.shows("Group chat")
+    window.click("Friends tab")
+    f.faults(accept={"code": "timeout"})
+    window.click("Try again")
+    window.shows("Online (3)")
+    window.click("Friend requests")
+    window.click("Accept friend request from Red Kite")
+    window.shows("Xbox did not confirm")
+    window.close()
+
+    f.profiles("Anna")
+    window = f.start()
+    window.open()
+    window.shows("Anna is signed out")
+    window.button("Open Accounts")
+    s.check("QuietMaple" not in " ".join(window.names()), "a signed-out Player's friends are not shown")
+    window.close()
+
+    f.profiles(default=None)
+    window = f.start()
+    window.open()
+    window.shows("Nobody is signed in")
+    window.close()
+
+    f.profiles(capabilities=["store-player-accounts"])
+    window = f.start()
+    window.open()
+    window.shows("The Xodus client is too old")
+    window.button("Check for updates")
+    window.close()
+
+    f.profiles()
+    f.faults()
+    f.world(lambda w: w[ANNA].update(people=[], chats=[], invites=[]))
+    window = f.start()
+    window.open()
+    window.shows("No friends yet")
+    window.click("Chats tab")
+    window.shows("No chats yet")
+    window.close()
+
+
+def check_many(f):
+    f.world(lambda w: w[ANNA].update(people=[person(100 + n, f"Friend {n:03}") for n in range(500)]))
+    window = f.start()
+    window.open()
+    window.shows("Offline (500)")
+    window.click("Friend 000")
+    window.on("Message on Xbox.com")
+    window.key(ESCAPE)
+    window.on("Friend 000")
+    # A busy machine takes some of the keys late.
+    for _ in range(12):
+        for _ in range(30):
+            window.key(PAGE_DOWN)
+        if window.focused() == "Friend 499":
+            break
+    window.on("Friend 499")
+    print("  ok: the last of 500 friends can be reached")
+    window.close()
+
+
+def check_narrow(f):
+    """One page at a time, and a way back to the row one came from."""
+    window = f.start()
+    window.open()
+    window.click(FOX)
+    window.shows("Message on Xbox.com")
+    s.check(MAPLE not in window.rows(), "an open chat takes the place of the list")
+    window.click("View profile")
+    window.shows("Recent games")
+    window.click("Back to the list")
+    window.shows("No messages yet")
+    window.click("Back to the list")
+    window.on(FOX)
+    window.click("Friend requests")
+    window.shows("Paper Boat")
+    window.key(ESCAPE)
+    window.on("Friend requests")
+    window.close()
+
+
+def check_controller(f):
+    write(f.home / "sdl.c", SDL)
+    (f.home / "lib").mkdir()
+    subprocess.run(["cc", "-shared", "-fPIC", f.home / "sdl.c", "-o", f.home / "lib/libSDL2-2.0.so.0"], check=True)
+
+    def pad(buttons=0, kind=2):
+        (f.home / "pad-next").write_bytes(struct.pack("<Hhhhh2xii", buttons, 0, 0, 0, 0, kind, 1))
+        (f.home / "pad-next").replace(f.home / "pad")
+
+    A, B, Y, MORE, RB, up, down, left, right = 0, 1, 3, 6, 10, 11, 12, 13, 14
+    pad()
+    window = f.start(LD_LIBRARY_PATH=str(f.home / "lib"), FERESTRE_TEST_PAD_FILE=str(f.home / "pad"))
+    driver = Driver(window.app, pad, 2)
+
+    def go(bit, name):
+        driver.pulse(bit)
+        window.on(name)
+
+    window.wait(lambda r: window.focused(), "the controller's focus")
+    driver.pulse(4)
+    window.on("Home")
+    for name in ("Game Pass", "My Library", "Friends"):
+        go(down, name)
+    driver.pulse(A)
+    window.shows("Online (3)")
+    window.on(MAPLE)
+    go(up, "Friend requests")
+    driver.pulse(A)
+    window.on("Paper Boat#5")
+    go(right, "Accept friend request from Paper Boat")
+    go(right, "Decline friend request from Paper Boat")
+    driver.pulse(A)
+    window.shows("Paper Boat's friend request is declined.")
+    window.on("Red Kite#77  Lena K.")
+    go(left, "Friend requests")
+    go(down, MAPLE)
+    go(down, FOX)
+    go(MORE, "Join party on Xbox.com")
+    go(B, FOX)
+    go(up, MAPLE)
+    go(A, "Message on Xbox.com")
+    go(up, "View profile")
+    go(A, "View chat")
+    go(B, "Message on Xbox.com")
+    go(B, MAPLE)
+    go(left, "Friends")
+    go(right, MAPLE)
+    driver.pulse(RB)
+    window.shows("Group chat")
+    window.on(MAPLE)
+    driver.pulse(Y)
+    window.wait(lambda r: window.nodes(role="text"), "the search field")
+    s.check(not s.find_all(window.frame, name="Friends page") == [], "Search stays on the Friends page")
+    window.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--binary", default="target/debug/ferestre-gui")
+    parser.add_argument("--narrow", action="store_true", help="in a window with room for one side")
+    parser.add_argument("--controller", action="store_true", help="with a controller only")
+    parser.add_argument("--sign-out", action="store_true", help="what happens while an account signs out")
+    args = parser.parse_args()
+    if args.narrow:
+        checks = [check_narrow]
+    elif args.controller:
+        checks = [check_controller]
+    elif args.sign_out:
+        checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out]
+    else:
+        checks = [check_reading_and_changing, check_reads_only_what_is_seen, check_xbox_page, check_switching,
+                  check_troubles, check_many]
+    s.Atspi.init()
+    manager = start_window_manager()
+    try:
+        for check in checks:
+            print(check.__name__, flush=True)
+            with tempfile.TemporaryDirectory(prefix="ferestre-friends-") as home:
+                f = Fixture(Path(home), args.binary)
+                try:
+                    check(f)
+                except Exception:
+                    if f.windows:
+                        s.dump(f.windows[-1].app, check.__name__)
+                    print((f.home / "gui.log").read_text(), flush=True)
+                    raise
+                finally:
+                    for window in f.windows:
+                        window.close()
+                s.check("panicked at" not in (f.home / "gui.log").read_text(), "no window panicked")
+        print("all Friends page checks passed", flush=True)
+    finally:
+        if manager:
+            manager.terminate()
+
+
+if __name__ == "__main__":
+    main()
