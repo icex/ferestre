@@ -625,8 +625,8 @@ def idle(rig):
             # Each before the last one's timer looks again.
             rig.overlay.send('open')
             rig.overlay.wait('opened')
-            rig.overlay.send('close')
-            rig.overlay.wait('closed')
+            # Until the game is active again the bar would not open.
+            rig.close()
         measure(name)
 
     # The one a game has, which also waits for the controller's button.
