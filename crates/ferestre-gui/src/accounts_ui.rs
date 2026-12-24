@@ -305,6 +305,7 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
                     ui.model.borrow_mut().reload();
                     window.close();
                     render(&ui);
+                    friends_ui::follow(&ui, true);
                     refresh_account(&ui);
                     // Running games keep the Player they started with, and so
                     // do their runners. The badge follows the new Player.

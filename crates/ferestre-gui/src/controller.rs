@@ -256,6 +256,15 @@ pub(super) fn focus_content(ui: &Ui) {
     }
     ui.window.set_focus_visible(true);
     ui.split.set_show_content(true);
+    if ui.model.borrow().section == Section::Friends {
+        if !ui.friends.focus() {
+            focus_navigation(ui);
+        }
+        ui.friends.wait();
+        ui.window.add_css_class("controller-navigation");
+        update_hints(ui);
+        return;
+    }
     let saved = ui.last_game_focus.borrow().clone();
     let button = saved
         .and_then(|name| {
@@ -572,6 +581,11 @@ fn move_main(ui: &Ui, action: Action) -> bool {
             return true;
         }
     }
+    if matches!(action, Action::Up | Action::Down)
+        && ui.friends.read_on(&focus, action == Action::Down)
+    {
+        return true;
+    }
     endless::around(ui, &focus);
     let mut buttons = main_controls(ui);
     // A tile's menu has a button of its own on a controller and a key on a
@@ -585,10 +599,11 @@ fn move_main(ui: &Ui, action: Action) -> bool {
     buttons.retain(|w| {
         *w == focus
             || focus.is_ancestor(w)
-            || !std::iter::successors(Some(w.clone()), |w| w.parent())
-                .take(2)
-                .filter(|w| w.widget_name().ends_with("-more"))
-                .any(|w| game_name(&w).is_some_and(|id| games.contains(&id)))
+            || !w.has_css_class(friends_ui::MORE)
+                && !std::iter::successors(Some(w.clone()), |w| w.parent())
+                    .take(2)
+                    .filter(|w| w.widget_name().ends_with("-more"))
+                    .any(|w| game_name(&w).is_some_and(|id| games.contains(&id)))
     });
     let Some(index) = buttons
         .iter()
@@ -611,13 +626,17 @@ fn move_main(ui: &Ui, action: Action) -> bool {
     // The active transfer bar belongs to the content navigation region.
     // Keeping it outside this set traps horizontal movement on the queue
     // and can skip its Pause/Stop controls at taller window sizes.
-    let in_content =
-        |w: &gtk::Widget| w.is_ancestor(&ui.content) || w.is_ancestor(&ui.download.root);
-    let next = if in_content(&focus) {
+    // On the Friends page each side is a region.
+    let region = |w: &gtk::Widget| {
+        let is_content = w.is_ancestor(&ui.content) || w.is_ancestor(&ui.download.root);
+        (is_content, ui.friends.pane(w))
+    };
+    let here = region(&focus);
+    let next = if here != (false, None) {
         let indices: Vec<usize> = buttons
             .iter()
             .enumerate()
-            .filter(|(_, w)| in_content(w))
+            .filter(|(_, w)| region(w) == here)
             .map(|(i, _)| i)
             .collect();
         let local: Vec<Rect> = indices.iter().map(|i| bounds[*i]).collect();
@@ -627,6 +646,7 @@ fn move_main(ui: &Ui, action: Action) -> bool {
             .or_else(|| {
                 if matches!(action, Action::Up | Action::Down) {
                     spatial_target(&bounds, index, action)
+                        .filter(|i| ui.friends.pane(&buttons[*i]).is_none())
                 } else {
                     None
                 }
@@ -636,6 +656,9 @@ fn move_main(ui: &Ui, action: Action) -> bool {
     };
     if let Some(next) = next {
         buttons[next].grab_focus();
+    } else if matches!(action, Action::Left | Action::Right)
+        && ui.friends.cross(&focus, action == Action::Right)
+    {
     } else if action == Action::Left {
         focus_navigation(ui);
     }
@@ -694,9 +717,16 @@ pub(super) fn update_hints(ui: &Ui) {
         };
         format!("D-pad  Choose   ·   {a} Select   ·   {b} Back / Close{tabs}")
     } else if navigation_focus(ui) {
-        format!("↑ / ↓  Choose section   ·   →  Games   ·   {a} Open   ·   {b} Return to games   ·   {view} Navigation")
+        let is_friends = ui.model.borrow().section == Section::Friends;
+        let (page, back) = if is_friends {
+            ("Friends", "friends")
+        } else {
+            ("Games", "games")
+        };
+        format!("↑ / ↓  Choose section   ·   →  {page}   ·   {a} Open   ·   {b} Return to {back}   ·   {view} Navigation")
     } else {
-        let tabs = handheld::top_bar(ui) || ui.model.borrow().section.nav() == Section::Library;
+        let section = ui.model.borrow().section.nav();
+        let tabs = handheld::top_bar(ui) || matches!(section, Section::Library | Section::Friends);
         let turns = if tabs { "Tabs" } else { "Sections" };
         format!("D-pad / Left stick  Move   ·   {a} {}   ·   {b} Back   ·   {y} Search   ·   {view} Navigation   ·   {menu} More   ·   {shoulders} {turns}", glib::markup_escape_text(&action))
     };
@@ -720,7 +750,7 @@ pub(super) fn show_help(ui: &Ui) {
     } else {
         "PS"
     };
-    let text = format!("{home}: bring Ferestre to the front while a game is running, or open the in-game bar if the game has it.\n\nD-pad or left stick: move between games.\n\n{a}: select or launch the highlighted game.\n{b}: go back or close a menu.\n{y}: search.\n{view}: open or close navigation.\n{menu}: options for the highlighted game.\n{shoulders}: change tabs, or sections where there are none.\nTriggers: a page up or down a list.\n\nIn navigation, ↑/↓ chooses a section; → or {a} opens its games. ← from the first game returns to navigation.\n\nFullscreen is available in the window header (keyboard F11).");
+    let text = format!("{home}: bring Ferestre to the front while a game is running, or open the in-game bar if the game has it.\n\nD-pad or left stick: move between games.\n\n{a}: select or launch the highlighted game.\n{b}: go back or close a menu.\n{y}: search.\n{view}: open or close navigation.\n{menu}: options for the highlighted game or friend.\n{shoulders}: change tabs, or sections where there are none.\nTriggers: a page up or down a list.\n\nIn navigation, ↑/↓ chooses a section; → or {a} opens its games. ← from the first game returns to navigation.\n\nFullscreen is available in the window header (keyboard F11).");
     let dialog = adw::AlertDialog::new(Some("Controller controls"), Some(&text));
     dialog.add_response("close", "Close");
     dialog.set_close_response("close");
@@ -1201,7 +1231,7 @@ fn dispatch(ui: &Ui, action: Action) {
             }
             if navigation_focus(ui) {
                 focus_content(ui);
-            } else {
+            } else if !ui.friends.back() {
                 focus_navigation(ui);
             }
         }
@@ -1223,9 +1253,16 @@ fn dispatch(ui: &Ui, action: Action) {
                         popover.child_focus(gtk::DirectionType::TabForward);
                     }
                 }
-            } else {
+            } else if !ui.friends.options() {
                 show_help(ui);
             }
+        }
+        Action::Search
+            if dialog.is_none()
+                && ui.model.borrow().section == Section::Friends
+                && ui.friends.focus_search() =>
+        {
+            ui.split.set_show_content(true);
         }
         Action::Search if dialog.is_none() => {
             if !ui.search.is_visible() {
@@ -1246,6 +1283,11 @@ fn dispatch(ui: &Ui, action: Action) {
             } else {
                 // The tabs in view, or else the sidebar's sections.
                 let current = ui.model.borrow().section;
+                if current == Section::Friends && !handheld::top_bar(ui) {
+                    ui.friends.turn_tab();
+                    update_hints(ui);
+                    return;
+                }
                 let section = if handheld::top_bar(ui) {
                     beside(&handheld::SECTIONS, current, by)
                 } else if current.nav() == Section::Library {
@@ -1259,6 +1301,11 @@ fn dispatch(ui: &Ui, action: Action) {
         }
         Action::PageUp | Action::PageDown if dialog.is_none() && focused_popup(ui).is_none() => {
             let down = action == Action::PageDown;
+            if ui.model.borrow().section == Section::Friends {
+                ui.friends.jump(down);
+                update_hints(ui);
+                return;
+            }
             let focus = GtkWindowExt::focus(&ui.window);
             if !focus.is_some_and(|focus| endless::jump(ui, &focus, down)) {
                 let adjustment = ui.scroll.vadjustment();
@@ -1295,7 +1342,9 @@ pub(super) fn install(ui: &Ui) {
         if key == gdk::Key::F6 {
             // Content, then navigation, then the notifications when there are
             // any, then content again.
-            if GtkWindowExt::focus(&key_ui.window).is_some_and(|w| w.is_ancestor(&key_ui.content)) {
+            if GtkWindowExt::focus(&key_ui.window).is_some_and(|w| {
+                w.is_ancestor(&key_ui.content) || w.is_ancestor(&key_ui.friends.root)
+            }) {
                 focus_navigation(&key_ui);
             } else if navigation_focus(&key_ui)
                 && !key_ui.toasts.is_empty()

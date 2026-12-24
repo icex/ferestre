@@ -550,7 +550,7 @@ fn stars(average: f64) -> String {
     "★".repeat(full) + &"☆".repeat(5 - full)
 }
 
-fn thousands(number: u64) -> String {
+pub(super) fn thousands(number: u64) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {

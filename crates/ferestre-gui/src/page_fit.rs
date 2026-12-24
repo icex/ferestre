@@ -230,7 +230,8 @@ pub(crate) fn follow_size(ui: &Ui) {
             pending.replace(Some(id));
         })
     };
-    for adjustment in [ui.scroll.hadjustment(), ui.scroll.vadjustment()] {
+    let own = [ui.scroll.hadjustment(), ui.scroll.vadjustment()];
+    for adjustment in own.into_iter().chain(ui.friends.adjustments()) {
         let changed = changed.clone();
         adjustment.connect_page_size_notify(move |_| changed());
     }

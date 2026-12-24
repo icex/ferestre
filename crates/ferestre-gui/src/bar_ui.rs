@@ -365,6 +365,7 @@ fn runtime_dir(paths: &Paths) -> Option<PathBuf> {
 /// and deletes what that kept for it, its lists and the pictures. `None` is an
 /// account the window cannot name yet, but the client may.
 pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) {
+    friends_ui::signed_out(ui, player.as_deref());
     let Some(paths) = ui.model.borrow().paths.clone() else {
         return;
     };
