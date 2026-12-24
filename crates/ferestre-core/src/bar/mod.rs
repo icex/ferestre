@@ -76,7 +76,7 @@ const WRITE_LIMIT: Duration = Duration::from_secs(2);
 const MAX_TEXT: usize = 200;
 const MAX_CAPABILITIES: usize = 256;
 
-/// Whether a launch gets the bar: it is turned on, and the launch does not
+/// Whether a launch gets the bar: it is not turned off, and the launch does not
 /// keep Steam's own overlay, which would open over it.
 pub fn eligible(enabled: bool, options: &crate::launch::Options) -> bool {
     enabled && !options.steam_integration

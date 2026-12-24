@@ -117,7 +117,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_local_games.py` | a local game's row, menu, anti-cheat caution, Add to Steam and forget-only removal |
 | `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts, and that signing out first has the in-game bar's chat forget the account (a stand-in for `ferestre-chat`) |
 | `gui_presence.py` | "Show me online" while a game runs |
-| `gui_in_game_bar.py` | Settings, "In-game bar": off by default, the shortcut on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off ends a call in a bar that runs (a stand-in for the bar) |
+| `gui_in_game_bar.py` | Settings, "In-game bar": on by default, one notification about it with a button that leads there, no question about the shortcut until the player asks for one, that on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off is kept and ends a call in a bar that runs (a stand-in for the bar) |
 | `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
 | `gui_notifications.py` | notifications stack: three fired together are all on screen at once in a 1280x900 window, newest at the bottom; Dismiss notification, a failed launch replacing its own "Starting", and F6 then Escape from the keyboard |
@@ -261,9 +261,11 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   and when the bar is turned off, both during a call.
 - `workers`: two games of two Players. A stand-in for the Xodus client
   (`crates/ferestre-core/tests/fixtures/fake-social-client.sh`) gives the
-  friends, the achievements and the unlocks, and the pictures are on the disk
-  already. The bar is opened by the Xbox button, by `ferestre bar toggle` and,
-  on X11, by the shortcut. It has to end by itself after the last game.
+  friends, the achievements and the unlocks. The lists have to be read before the
+  bar is opened, and the pictures are on the disk already. The bar is opened by
+  the Xbox button, by `ferestre bar toggle` and, on X11, by the shortcut. It has
+  to end by itself after the last game.
+- `kept`: a game that starts without a network shows the lists of the last time.
 - `sound` (X11): the volume of a program under Wine
   (`tests/bar_audio/tone.c`) on a private PipeWire that plays into nothing.
 - `launched`: `ferestre run` itself, from its start to Stop in the bar's menu,
@@ -279,7 +281,8 @@ chat and without a game. `microphone` looks for the sign that is there while a
 call is on and the bar closed, and `kept_out` for what the bar says of a call over
 a game that has to keep the focus. They go to another desktop or program with the bar or the chat open, change the Player during a
 call, show one controller twice as Steam Input does, and use the bar for more
-than half a minute with a controller alone, also with its stick stuck. On X11
+than half a minute with a controller alone, also with its stick stuck. `resized`
+starts a game in a small window that then takes the whole screen. On X11
 `unanswered` checks that the bar is painted although the compositor never says
 that a frame is on screen, which GNOME forgets at times.
 `idle` measures processor time and wake-ups of the closed bar for half a

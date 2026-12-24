@@ -56,7 +56,7 @@ class Bare(stand_ins.BarLaunch):
         self.assertEqual(run.wait(60), 0, self.errors())
 
     def test_a_launch_with_the_bar_off(self):
-        self.turn(False)
+        self.turn_off()
         run = self.launch(program=IMAGE)
         self.assertNotIn('FERESTRE_BAR_DIR', self.seen(run)['env'])
         self.end_game()

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use ferestre_core::bar::audio::{self, Audio, AudioCommand};
 use ferestre_core::bar::overlay::{Overlay, StopError, STOP_ANSWER};
-use ferestre_core::bar::social::{self, picture_dir, Social, SocialCommand};
+use ferestre_core::bar::social::{self, Social, SocialCommand};
 use ferestre_core::bar::trigger::{Button, Shortcut};
 use ferestre_core::bar::Launch;
 use ferestre_core::paths::Paths;
@@ -83,7 +83,7 @@ pub struct Workers {
     pub dirs: Dirs,
     send: UnboundedSender<Control>,
     client: PathBuf,
-    pictures: PathBuf,
+    cache: PathBuf,
     games: RefCell<BTreeMap<String, Game>>,
     /// The game the bar is about.
     current: RefCell<Option<String>>,
@@ -116,7 +116,7 @@ pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
             send: send.clone(),
             // A client that is not there says so itself.
             client: paths.xodus_cli().unwrap_or_else(|| "xodus-cli".into()),
-            pictures: picture_dir(paths.cache_dir()),
+            cache: paths.cache_dir().into(),
             games: RefCell::default(),
             current: RefCell::default(),
             watched: RefCell::default(),
@@ -178,7 +178,7 @@ impl Workers {
             client: self.client.clone(),
             player: launch.player.clone(),
             title_id: launch.title_id.clone(),
-            pictures: self.pictures.clone(),
+            cache: self.cache.clone(),
             language: None,
         };
         let (id, send) = (launch.id.clone(), self.send.clone());
@@ -208,6 +208,16 @@ impl Workers {
             audio: None,
             audio_number: 0,
             known,
+        }
+    }
+
+    /// The window signs this Player out. Their games keep nothing more of them.
+    pub fn signed_out(&self, player: &str) {
+        for game in self.games.borrow().values() {
+            let theirs = game.launch.player.as_deref() == Some(player);
+            if let Some(social) = game.social.as_ref().filter(|_| theirs) {
+                social.send(SocialCommand::SignedOut);
+            }
         }
     }
 

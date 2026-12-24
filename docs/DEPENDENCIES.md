@@ -162,12 +162,14 @@ Ferestre does not look.
 The [in-game bar](IN-GAME-BAR.md) uses the same GTK 4 as the window, and its
 [chat](CHAT.md) the same WebKitGTK as the sign-in. What else they use is loaded
 when they start, or looked for on `PATH`. Whatever is missing, Ferestre opens
-and games start as before. `ferestre doctor` does not check any of this.
+and games start as before; where there can be no bar at all, a launch says so
+in one line. `ferestre doctor` does not check any of this.
 
 | | Used for | Without it |
 |---|---|---|
 | `libgtk4-layer-shell.so.0` | the bar over a Wayland game, on desktops with layer-shell such as KDE Plasma and Sway | the bar goes through XWayland; on Sway there is no bar, and Settings says why |
 | `libgtk-layer-shell.so.0` | the same for the chat, which is on GTK 3 | no chat where the bar uses layer-shell |
+| `libSDL2-2.0.so.0` | the controller, [below](#sdl2-for-playstation-controllers) | the bar is for the keyboard and mouse |
 | `libpulse.so.0` | a game's volume. Wine plays its sound through it, so a desktop with sound in games has it | the bar says that the volume is unavailable |
 | `bwrap` and `xdg-dbus-proxy` | the sandbox of the chat's pages. Distributions install both with WebKitGTK | no chat |
 | `pactl` | noticing that a site ended a call, and showing a mute in the desktop's mixer | a call stays on screen until you hang up; muting works |

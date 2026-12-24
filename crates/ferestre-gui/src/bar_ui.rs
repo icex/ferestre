@@ -1,17 +1,22 @@
 //! Settings, "In-game bar": the switch, what opens the bar, and why it cannot
-//! be used on this desktop when it cannot. Also what becomes of the bar's chat
-//! when an account signs out.
+//! be used on this desktop when it cannot. Also the one notification that says
+//! that the bar is there, and what becomes of its chat when an account signs
+//! out.
 
 use super::*;
 use ferestre_core::bar::desktop::Desktop;
 use ferestre_core::bar::trigger::{Button, ChatEnd, Shortcut, ShortcutState};
 use ferestre_core::bar::PAD_CAPABILITY;
-use ferestre_core::bar::{chat, layer_shell, social};
+use ferestre_core::bar::{chat, social};
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
 
 /// The choices for the controller, in [`Button::ALL`]'s order.
 const BUTTONS: [&str; 4] = ["Xbox or PS", "View + Menu", "Both sticks", "None"];
+/// The switch's name on the page.
+const SWITCH: &str = "in-game-bar-switch";
+/// In `window.json`: the notification has been shown.
+const ANNOUNCED: &str = "in_game_bar_announced";
 
 thread_local! {
     /// The shortcut is being agreed on with the desktop.
@@ -20,10 +25,6 @@ thread_local! {
     static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
     /// Keys typed but not applied yet: the page is rebuilt on every redraw.
     static KEYS_DRAFT: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-fn set(name: &str) -> bool {
-    std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 /// Whether the compositor this window is on offers layer-shell, from the
@@ -54,28 +55,67 @@ fn has_layer_shell() -> bool {
 }
 
 fn desktop(paths: &Paths) -> Desktop {
-    let overlay = paths
-        .var("FERESTRE_OVERLAY")
-        .map(PathBuf::from)
-        .or_else(|| {
-            Some(
-                std::env::current_exe()
-                    .ok()?
-                    .with_file_name("ferestre-overlay"),
-            )
-        });
-    let layer_shell = has_layer_shell();
-    Desktop {
-        overlay: overlay.is_some_and(|file| file.is_file()),
-        gamescope: set("GAMESCOPE_WAYLAND_DISPLAY")
-            || std::env::var("XDG_CURRENT_DESKTOP")
-                .is_ok_and(|name| name.eq_ignore_ascii_case("gamescope")),
-        layer_shell,
-        // Only looked for where it matters.
-        layer_library: layer_shell && layer_shell::GTK4.find(paths).is_some(),
-        x11: set("DISPLAY"),
-        sway: set("SWAYSOCK"),
+    Desktop::of_session(paths, has_layer_shell())
+}
+
+/// The first time a window starts where the bar works: say that it is there,
+/// how to open it and where to turn it off.
+pub(crate) fn announce(ui: &Ui) {
+    let Some(paths) = ui.model.borrow().paths.clone() else {
+        return;
+    };
+    let config = paths.config_dir();
+    if handheld::read_preference(ui, ANNOUNCED) == Some(true)
+        || !settings::in_game_bar(config).unwrap_or(false)
+        || desktop(&paths).problem().is_some()
+        // Rather never than with every start.
+        || handheld::save_preference(ui, ANNOUNCED, true).is_err()
+    {
+        return;
     }
+    let button = settings::in_game_bar_button(config).unwrap_or_default();
+    let keys = if ferestre_trigger::chooses_keys() {
+        settings::in_game_bar_shortcut(config)
+            .ok()
+            .map(|keys| keys.to_string())
+    } else {
+        ferestre_trigger::state(paths.state_dir()).and_then(|state| state.keys)
+    };
+    let news = adw::Toast::builder()
+        .title(announcement(button, keys.as_deref()))
+        .use_markup(false)
+        .button_label("Settings")
+        .timeout(20)
+        .build();
+    news.connect_button_clicked(glib::clone!(
+        #[strong]
+        ui,
+        move |_| {
+            select_section(&ui, Section::Runtime);
+            // The page is longer than the window: the focus brings the switch
+            // into view.
+            GtkWindowExt::set_focus(&ui.window, None::<&gtk::Widget>);
+            refocus(&ui, Some(SWITCH.into()), true);
+        }
+    ));
+    ui.toasts.add_toast(news);
+}
+
+/// `keys` are those that open the bar already.
+fn announcement(button: Button, keys: Option<&str>) -> String {
+    let pad = match button {
+        Button::Xbox => "the Xbox or PS button",
+        Button::ViewMenu => "View + Menu",
+        Button::Sticks => "both sticks",
+        Button::Off => "",
+    };
+    let how = match (pad, keys) {
+        ("", None) => "Set up a keyboard shortcut to open it in a game.".into(),
+        ("", Some(keys)) => format!("Press {keys} in a game."),
+        (pad, None) => format!("Press {pad} in a game, or set up a keyboard shortcut."),
+        (pad, Some(keys)) => format!("Press {pad} or {keys} in a game."),
+    };
+    format!("New: the in-game bar (experimental). {how}")
 }
 
 /// What to bind by hand: this Ferestre, by a path that stays.
@@ -166,7 +206,7 @@ fn suffix_button(label: &str) -> gtk::Button {
 
 pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title("In-game bar")
+        .title("In-game bar (experimental)")
         .build();
     let config = paths.config_dir().to_path_buf();
     let on = settings::in_game_bar(&config);
@@ -194,9 +234,8 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         ))
         .subtitle_lines(3)
         .active(on)
-        // Always possible to turn off.
-        .sensitive(problem.is_none() || on)
         .build();
+    switch.set_widget_name(SWITCH);
     group.add(&switch);
 
     let state = ferestre_trigger::state(paths.state_dir());
@@ -309,12 +348,6 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
             if !on {
                 end_chat(&ui, &paths);
             }
-            // Asked now, with the player here, and not when a game starts.
-            let known =
-                ferestre_trigger::state(paths.state_dir()).is_some_and(|s| s.keys.is_some());
-            if on && !known {
-                ask_for_shortcut(&ui, &paths);
-            }
         }
     ));
     group
@@ -343,8 +376,8 @@ fn runtime_dir(paths: &Paths) -> Option<PathBuf> {
 }
 
 /// Before an account signs out: ends its chat in the bar, with a call in it,
-/// and deletes what that kept for it and the pictures of its friends. `None`
-/// is an account the window cannot name yet, but the client may.
+/// and deletes what that kept for it, its lists and the pictures. `None` is an
+/// account the window cannot name yet, but the client may.
 pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) {
     let Some(paths) = ui.model.borrow().paths.clone() else {
         return;
@@ -352,7 +385,7 @@ pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>
     let client = client.to_path_buf();
     let forgotten = gio::spawn_blocking(move || {
         let player = player.or_else(|| accounts::fetch(&client).ok()?.default_profile);
-        social::forget_pictures(&social::picture_dir(paths.cache_dir()));
+        social::forget(paths.cache_dir(), player.as_deref());
         let runtime = runtime_dir(&paths);
         chat::forget(runtime.as_deref(), &chat::program(), player.as_deref())
     })
@@ -438,6 +471,22 @@ mod tests {
         );
         assert_eq!(shortcut_line(Some(&state(None, Some("No."))), false), "No.");
         assert!(shortcut_line(None, true).starts_with("Waiting"));
+    }
+
+    #[test]
+    fn the_notification_says_what_opens_the_bar() {
+        let says = |button, keys| announcement(button, keys);
+        assert_eq!(
+            says(Button::Xbox, None),
+            "New: the in-game bar (experimental). Press the Xbox or PS button in a game, or set \
+             up a keyboard shortcut."
+        );
+        assert!(says(Button::ViewMenu, Some("Meta+G"))
+            .ends_with("Press View + Menu or Meta+G in a game."));
+        assert!(says(Button::Off, Some("Meta+G")).ends_with("Press Meta+G in a game."));
+        assert!(
+            says(Button::Off, None).ends_with("Set up a keyboard shortcut to open it in a game.")
+        );
     }
 
     #[test]

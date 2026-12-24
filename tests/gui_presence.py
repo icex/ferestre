@@ -180,6 +180,8 @@ summary="Synthetic presence fixture"
         for key in ("APPIMAGE", "FERESTRE_ACCOUNT_ROLES", "XODUS_ACCOUNT_PROFILE", "XODUS_STORE_PROFILE", "XODUS_PLAYER_PROFILE"):
             env.pop(key, None)
         env["FERESTRE_APPLICATION_ID"] = "io.github.icex.ferestre.PresenceTest"
+        # The in-game bar is on unless it is turned off: none for these launches.
+        env["FERESTRE_OVERLAY"] = str(home / "no-bar")
 
         def calls():
             path = home / "client.log"

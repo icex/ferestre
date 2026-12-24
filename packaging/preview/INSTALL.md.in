@@ -66,7 +66,8 @@ if [ -e ~/.local/state/ferestre/runtimes/TEST-bar-input ]; then echo "There is o
 If there is one already, from an earlier preview, remove it first with the last
 line under Undo.
 
-**Turn the bar on.** In Ferestre: Settings, In-game bar.
+**The bar is on.** Its switch and its keyboard shortcut are in Ferestre's
+Settings, In-game bar (experimental).
 
 ## Use the test runtime for a game
 
@@ -95,8 +96,7 @@ only if no runtime is chosen for the game or in Settings.
 
 1. **First** set **Runtime** back to **Default** for every game that has
    TEST-bar-input. A game whose chosen runtime is gone does not start.
-2. Turn the bar off in Settings, unless you want to keep it.
-3. Close the games and Ferestre, as above. Then:
+2. Close the games and Ferestre, as above. Then:
 
 ```sh
 command mv -f ~/.local/bin/ferestre.AppImage.before-@VERSION@ ~/.local/bin/ferestre.AppImage
@@ -114,5 +114,7 @@ and its Windows folder are the same with both.
 The bar leaves these files, which you may remove too:
 `~/.local/state/ferestre/bar.json` (where its widgets are),
 `~/.local/state/ferestre/in-game-bar-shortcut.json`,
-`~/.local/state/ferestre/overlay.log` and
-`~/.local/state/ferestre/chat` (the chat's sign-ins).
+`~/.local/state/ferestre/overlay.log`,
+`~/.local/state/ferestre/chat` (the chat's sign-ins),
+`~/.cache/ferestre/bar-pictures` and `~/.cache/ferestre/bar-lists` (friends and
+achievements).

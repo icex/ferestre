@@ -27,6 +27,9 @@ from overlay_widgets import (ACHIEVEMENTS, BOATS, COLOURS, FRIENDS, HERE, HERON,
 
 PARTS = {'Ferestre bar', 'Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Chat', 'Settings'}
 WIDE = '{width}x{height}'
+# What is around the badge of LAMP, and what a locked achievement's picture
+# makes of the badge of MILES.
+GROUND, DIMMED = (48, 41, 8), (94, 69, 156)
 
 
 class Tree:
@@ -139,6 +142,27 @@ def coloured(image, url, box=None):
     """How many of a picture's pixels have the colour of one of ours."""
     image = image.crop(box) if box else image
     return sum(count for count, colour in image.getcolors(1 << 24) if same(colour, COLOURS[url], 6))
+
+
+def spread(image, colour, box):
+    """From where to where a colour is found in a box: left, top, right and
+    bottom, or None."""
+    from PIL import Image, ImageChops
+    part = image.crop(box)
+    red, green, blue = ImageChops.difference(part, Image.new('RGB', part.size, colour)).split()
+    most = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    found = most.point(lambda value: 255 * (value <= 6)).getbbox()
+    return found and tuple(side + box[i % 2] for i, side in enumerate(found))
+
+
+def is_wide(found):
+    """Whether something fills the place of an achievement's picture."""
+    return found and 102 <= found[2] - found[0] <= 104 and 56 <= found[3] - found[1] <= 58
+
+
+def widget(rig, name):
+    x, y, width, height = rig.opened['widgets'][name]
+    return x, y, x + width, y + height
 
 
 def menu(rig, tree):
@@ -509,7 +533,7 @@ def notice(rig):
     rig.open()
     rig.close()
     start = len(log(rig))
-    rig.state(unlocked=ACHIEVEMENTS[1])
+    rig.state(unlocked=ACHIEVEMENTS[0])
     rig.overlay.wait('notice')
     rest(.3)
     image = rig.shot('notice')
@@ -518,6 +542,8 @@ def notice(rig):
     changed = [spot for spot in spots if not same(image.getpixel(spot), plain.getpixel(spot))]
     rig.check('an unlock shows a notice at the bottom', changed
               and width / 4 < changed[0][0] and changed[-1][0] < width * 3 / 4, changed[:1])
+    found = spread(image, GROUND, (width // 4, height - 160, width // 2, height))
+    rig.check('with the picture the list has', is_wide(found), found)
     rig.key('a')
     rest(.2)
     got = [line.split()[0] for line in log(rig)[start:] if line.startswith(('focus-out', 'key'))]
@@ -527,9 +553,10 @@ def notice(rig):
     rig.check('it goes away by itself', all(same(image.getpixel(s), plain.getpixel(s)) for s in spots))
 
     def lightest(name, up):
-        """Its text, which is white, at so many pixels from the bottom."""
+        """Its text, which is white, at so many pixels from the bottom. The
+        picture is left of the middle."""
         rest(.5)
-        image = rig.shot(name).crop((width // 4, height - up - 50, width * 3 // 4, height - up - 10))
+        image = rig.shot(name).crop((width // 2, height - up - 50, width * 3 // 4, height - up - 10))
         return max(sum(pixel) for pixel in image.getdata())
 
     rig.state(unlocked=ACHIEVEMENTS[1])
@@ -542,23 +569,68 @@ def notice(rig):
     rig.check('the open bar does not dim it', opened > closed - 30 > 600, (closed, opened))
 
 
+def resized(rig):
+    """The game starts in a small window, where there is one widget at a time,
+    and then takes the whole screen."""
+    said = rig.args.out / f'{rig.args.prefix}session.log'
+    layout(rig, **screen(rig, ['session', 'friends']))
+    rig.start()
+    end_game(rig)
+    rig.game = rig.scene('small', rig.bar_dir, window=(1280, 720))
+    rig.open()
+    small = rig.opened['widgets']
+    rig.tab('Audio')
+    rig.close()
+    end_game(rig)
+    rig.game = rig.scene('game', rig.bar_dir)
+    before = said.stat().st_size
+    for _ in range(2):
+        opened = rig.open()
+        rig.close()
+    width = opened['widgets']['Session'][2] / opened['scale']
+    rig.check('a widget gets narrower with the room there is', small['Session'][2] / opened['scale'] == 480 > width,
+              (small, opened['widgets']))
+    with said.open() as file:
+        file.seek(before)
+        warned = [line.strip() for line in file if '-WARNING' in line or '-CRITICAL' in line]
+    rig.check('and GTK finds nothing wrong with it', not warned, warned[:3])
+
+
 def lists(rig):
     """Friends and achievements: their pictures, and what goes wrong."""
     tree = Tree()
+    late = rig.art.pop(MILES)
     layout(rig, **screen(rig, ['session', 'achievements', 'friends']))
     rig.start()
     rig.open()
-    asked = [r['picture'] for r in rig.overlay.requests() if isinstance(r, dict) and 'picture' in r]
-    urls = [picture['url'] for picture in asked]
-    rig.check('each picture is asked for once, as large as it is drawn', {HERON, OWL, LAMP, BOATS, MILES} < set(urls)
-              and len(urls) == len(set(urls)) and {p['px'] for p in asked} == {36 * rig.opened['scale']}, asked)
-    x, y, width, height = rig.opened['widgets']['Friends']
-    box = x, y, x + width, y + height
-    rig.check('friends have their pictures', soon(lambda: coloured(rig.shot('lists'), HERON, box) > 500))
+    pictures = lambda: [r['picture'] for r in rig.overlay.requests() if isinstance(r, dict) and 'picture' in r]
+    asked, gone = pictures(), 'https://pictures.example/gone.png'
+    # The sizes that were fetched before anybody looked.
+    sizes = {**dict.fromkeys((HERON, OWL, gone), 100), **dict.fromkeys((LAMP, BOATS, MILES), 208)}
+    rig.check('each picture is asked for once, in the size there is', len(asked) == len(sizes)
+              and {picture['url']: picture['px'] for picture in asked} == sizes, asked)
+    faces, icons = widget(rig, 'Friends'), widget(rig, 'Achievements')
+    rig.check('friends have their pictures', soon(lambda: coloured(rig.shot('lists'), HERON, faces) > 500))
     image = rig.shot('lists')
-    # The one still locked is shown in grey.
-    rig.check('and achievements theirs, once unlocked', coloured(image, LAMP) > 300 and coloured(image, BOATS) > 300
-              and not coloured(image, MILES), [coloured(image, url) for url in (LAMP, BOATS, MILES)])
+    found = spread(image, GROUND, icons)
+    rig.check('and an achievement a wide one, at the left of its row', is_wide(found) and found[0] - icons[0] < 25, found)
+    rig.check('one that cannot be had leaves a plain tile', not spread(image, DIMMED, icons)
+              and not coloured(image, MILES, icons), spread(image, DIMMED, icons))
+    draw(MILES, late)
+    rig.state(picture={'url': MILES, 'path': str(late)})
+    rig.check('and shows by itself when it comes late', soon(lambda: spread(rig.shot('lists'), DIMMED, icons)))
+    image = rig.shot('lists')
+    left, top, right, bottom = spread(image, DIMMED, icons) or (0, 0, 0, 0)
+    # Its badge is in the middle, and at the bottom right is a lock.
+    lock = (left + right) // 2 + 28, (top + bottom) // 2 + 5
+    lightest = max(sum(pixel) for pixel in image.crop((*lock, lock[0] + 20, lock[1] + 20)).getdata())
+    rig.check('a locked one is a little dimmed and has a lock', 17 <= right - left <= 21 and lightest > 600
+              and not coloured(image, MILES, icons), (left, top, right, bottom, lightest))
+    rig.art[MILES] = late
+    rig.close()
+    rig.open()
+    asked = [picture['url'] for picture in pictures()]
+    rig.check('the next time only the missing one is asked for again', asked == [gone], asked)
 
     # It fails, and the player tries again without letting go of the controller.
     rig.state(friends=listing('failed', message='The answer made no sense.'))
@@ -1608,7 +1680,7 @@ def login(rig, name, saved=None, **more):
                FERESTRE_CHAT=str(HERE / 'fake_chat.py'), FERESTRE_TEST_CHAT=str(rig.chat),
                FERESTRE_TEST_CHAT_WINDOW=rig.args.session, XDG_STATE_HOME=str(root / 'state'),
                XDG_CONFIG_HOME=str(root / 'config'), XDG_CACHE_HOME=str(root / 'cache'), **more)
-    (root / 'state/ferestre').mkdir(parents=True)
+    (root / 'state/ferestre').mkdir(parents=True, exist_ok=True)
     (root / 'state/ferestre/bar.json').write_text(json.dumps(dict({'screens': {}, 'pinned': []}, **saved or {})))
     rig.overlay = Bar([str(rig.args.overlay)], env, rig.session, stdin=subprocess.DEVNULL)
     return env
@@ -1645,18 +1717,18 @@ def workers(rig):
     bar = rig.overlay
     first, second = FakeLaunch(rig, 41, player=one, title='5'), FakeLaunch(rig, 42, player=two, title='6')
     rig.game = rig.scene('workers', first.dir)
-    watches = lambda: sorted(line.split()[-1] for line in client.calls('watch'))
-    rig.check('the unlocks of both games are followed from the start', soon(lambda: watches() == ['5', '6']), client.calls())
-    rig.check('and no list is read before somebody looks at it', not client.calls('list') and not client.calls('friends'),
+    titles = lambda what: sorted(line.split()[-1] for line in client.calls(what))
+    rig.check('the unlocks of both games are followed from the start', soon(lambda: titles('watch') == ['5', '6']),
               client.calls())
+    friends = sorted(f'--profile {player} friends --json' for player in PLAYERS)
+    rig.check('and their lists are read before somebody looks', soon(lambda: titles('list') == ['5', '6']
+              and sorted(client.calls('friends')) == friends), client.calls())
 
     rig.pad.press('guide')
     opened(rig, 'controller')
     rig.check('Session names the Player', soon(lambda: 'Cobalt Heron' in tree.names()), tree.names())
     rig.tab('Friends')
-    rig.check('Friends are read for that Player once they are shown', soon(lambda: client.calls('friends') ==
-              [f'--profile {one} friends --json']), client.calls('friends'))
-    rig.check('and a failure can be tried again', soon(lambda: 'Try again' in tree.names()), tree.names())
+    rig.check('a list that failed can be tried again', soon(lambda: 'Try again' in tree.names()), tree.names())
     client.set(f'friends-{one}', client.friends(FRIENDS))
     for _ in range(8):
         if tree.where() == ('Friends', 'Try again'):
@@ -1668,9 +1740,11 @@ def workers(rig):
     x, y, width, height = rig.opened['widgets'].get('Friends', (0, 0, *rig.session.size))
     rig.check('with the pictures from the disk', soon(lambda: coloured(rig.shot('workers-friends'), OWL) > 500))
     rig.tab('Achievements')
-    rig.check('Achievements are read for that game', soon(lambda: 'First Light' in tree.names())
-              and [line.split()[-1] for line in client.calls('list')] == ['5'], client.calls('list'))
-    rig.check('with theirs', soon(lambda: coloured(rig.shot('workers-both'), BOATS) > 300))
+    rig.check('Achievements are there without another question', soon(lambda: 'First Light' in tree.names())
+              and titles('list') == ['5', '6'], client.calls('list'))
+    width, height = rig.session.size
+    icons = width * 3 // 4, 0, width, height
+    rig.check('with theirs', soon(lambda: is_wide(spread(rig.shot('workers-both'), GROUND, icons))))
     toggle(rig, env)
     closed = bar.wait('closed')
     rig.check('ferestre bar toggle closes it', closed['reason'] == 'command', closed)
@@ -1701,7 +1775,8 @@ def workers(rig):
     client.unlock('5', dict(ACHIEVEMENTS[0], unlocked=True, unlocked_at='2026-12-23T20:00:00Z'))
     noticed = bar.wait('notice', 10)
     rig.check('an unlock in this one is', noticed['id'] == ACHIEVEMENTS[0]['id'], noticed)
-    rig.check('with its picture', soon(lambda: coloured(rig.shot('workers-notice'), LAMP) > 300, 3))
+    below = width // 4, height - 160, width // 2, height
+    rig.check('with its picture', soon(lambda: is_wide(spread(rig.shot('workers-notice'), GROUND, below)), 3))
     toggle(rig, env)
     opened(rig, 'command')
     rig.check('the list has it too', soon(lambda: any('2 of ' in (name or '') or '2/' in (name or '')
@@ -1756,6 +1831,47 @@ def workers(rig):
     rig.overlay = None
 
 
+def kept(rig):
+    """The lists of the last time, for a game that starts without a network."""
+    tree = Tree()
+    client, player = Client(rig.runtime / 'client-kept'), next(iter(PLAYERS))
+    shown = screen(rig, ['session', 'achievements', 'friends'])
+    login(rig, 'kept', shown, XODUS_CLI_DIR=str(client.dir))
+    game = FakeLaunch(rig, 44, player=player, title='5')
+    folder = rig.runtime / 'kept/cache/ferestre/bar-lists' / player
+    files = [folder / 'friends.json', folder / '5.json']
+    rig.check('a Player\'s lists are kept on the disk', soon(lambda: all(file.exists() for file in files)),
+              list(folder.glob('*')))
+    modes = [file.stat().st_mode & 0o777 for file in (folder, *files)]
+    rig.check('where nobody else can read them', modes == [0o700, 0o600, 0o600], modes)
+    # A day later, and the bar did not even end as it should.
+    rig.overlay.child.kill()
+    rig.overlay = None
+    game.end()
+    for file in files:
+        saved = json.loads(file.read_text())
+        saved['not_before'] = saved['what']['as_of'] = now() - 25 * 3600
+        file.write_text(json.dumps(saved))
+    for name, command in ('friends', 'friends'), ('list', 'achievements'):
+        client.set(name, {'schema': 1, 'command': command, 'status': 'error', 'code': 'network'})
+    env = login(rig, 'kept', shown, XODUS_CLI_DIR=str(client.dir))
+    game = FakeLaunch(rig, 45, player=player, title='5')
+    rig.game = rig.scene('kept', game.dir)
+    rig.check('Xbox is asked for new ones', soon(lambda: len(client.calls('friends')) == len(client.calls('list')) == 2),
+              client.calls())
+    toggle(rig, env)
+    opened(rig, 'command')
+    rig.check('and without an answer the last ones are shown', soon(lambda: {'First Light', 'MarmaladeOwl'} <= tree.names()),
+              tree.names())
+    ages = lambda: [name for name in tree.names() if name and '1 day ago' in name]
+    rig.check('with their age', soon(ages), tree.names())
+    rig.shot('kept')
+    toggle(rig, env)
+    rig.overlay.wait('focus')
+    game.end()
+    rig.stop()
+
+
 class Logged(Bar):
     """A bar that `ferestre run` started: its log says what it said."""
 
@@ -1807,6 +1923,7 @@ def launch(rig, case):
         if name in rig.session.env}
     if 'WAYLAND_DISPLAY' in rig.session.env:
         desktop['WAYLAND_DISPLAY'] = str(rig.runtime / rig.session.env['WAYLAND_DISPLAY'])
+    del case.env['DISPLAY']
     case.env.update(desktop)
     # What a bar does not get from the launch, as it is only for tests.
     program = case.home / 'overlay'
@@ -2189,11 +2306,13 @@ def two_players(rig):
 
 def signed_out(rig):
     """The window has a chat ended when its Player signs out, and when the bar is
-    turned off."""
+    turned off. With a Player go the lists that were kept for them."""
     tree = Tree()
     (rig.chat / 'heard').write_text('')
-    env = login(rig, 'signed-out')
+    env = login(rig, 'signed-out', XODUS_CLI_DIR=str(Client(rig.runtime / 'client-signed-out').dir))
     mine, other = 'aa' * 16, 'bb' * 16
+    kept_ = lambda: sorted(path.name for path in
+                           (rig.runtime / 'signed-out/cache/ferestre/bar-lists').glob(f'{mine}/*'))
     game = FakeLaunch(rig, 61, player=mine)
     until('the launch', lambda: game.said, 5)
     rig.game = rig.scene('signed-out', game.dir)
@@ -2213,12 +2332,15 @@ def signed_out(rig):
     rig.tab('Chat')
     until('the chat', lambda: 'show' in commands(), 5)
     rig.say(event='call', site='discord', state='active', muted=False)
+    until('the lists', lambda: kept_() == ['5.json', 'friends.json'], 10)
     ask('signed-out', player=other)
     ask('signed-out', player=None)
     rig.check('another Player who signs out leaves the call alone', 'quit' not in commands() and running()
               and 'Hang up' in tree.names(), (commands(), tree.names()))
+    rig.check('and the lists', kept_() == ['5.json', 'friends.json'], kept_())
     ask('signed-out', player=mine)
     found = tree.names()
+    rig.check('the lists of a Player who signs out are deleted', not kept_(), kept_())
     rig.check('the chat and its call end when its Player signs out', commands()[-1] == 'quit' and soon(lambda: not running())
               and 'Hang up' not in found, (commands(), found))
     # The sound's widget has a "Try again" of its own here.
@@ -2233,6 +2355,8 @@ def signed_out(rig):
     opened(rig, 'command')
     rig.check('it does not start again by itself', not told(rig) and 'This Player signed out' in tree.names(), told(rig))
     game.end()
+    rest(1)
+    rig.check('nor do the lists come back', not kept_(), kept_())
 
     # Another game, and the switch in Settings.
     end_game(rig)
@@ -2264,9 +2388,9 @@ def signed_out(rig):
 
 
 # The last ones end the picture that stands for the game.
-CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, lists,
-          chat, again, leaving, microphone, kept_out, players, in_use, locking, unlocking, lockers, locked_calls,
-          service, workers, sound, launched, minimizing, minimizing_call, desktops, two_players, signed_out)
+CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, resized,
+          lists, chat, again, leaving, microphone, kept_out, players, in_use, locking, unlocking, lockers, locked_calls,
+          service, workers, kept, sound, launched, minimizing, minimizing_call, desktops, two_players, signed_out)
 
 
 def run(rig):

@@ -2,16 +2,17 @@
 
 A panel that opens over a running game, from the controller or the keyboard:
 the game's volume, its frame rate, your achievements and friends, and chat.
-It is off until you turn it on in **Settings, In-game bar**. The setting counts
-for games started after that. Turn it off, and a game that is running keeps the
-bar until it ends; its chat ends at once, and a call in it.
+It is experimental, and it is on. To do without it, turn it off in **Settings,
+In-game bar (experimental)**. The setting counts for games started after that:
+a game that is running keeps the bar until it ends, but its chat ends at once,
+and a call in it.
 
 ## Opening it
 
 | With | |
 |---|---|
 | Controller | the Xbox or PS button, on any connected controller |
-| Keyboard | Super+Shift+G, or what your desktop gave it; Settings shows the keys |
+| Keyboard | on X11 Super+Shift+G, on Wayland the keys you set up in Settings |
 | A command | `ferestre bar toggle` |
 
 While a game with the bar runs, the Xbox button opens the bar and nothing else.
@@ -22,10 +23,11 @@ controllers have none. Choose **View + Menu**, pressed together, or **Both
 sticks**, pressed in. The Xbox button then brings Ferestre forward, also during
 a game. If Ferestre's own window is in front, View and Menu also act in it.
 
-**The keyboard shortcut** is asked for when you turn the bar on. On Wayland
-your desktop decides the keys and may ask you. **Change…** opens the place
-where you can change them. On X11 you type the keys in Settings, and a change
-counts at once, also during a game. Each desktop you use has to be set up once.
+**The keyboard shortcut** on Wayland is your desktop's to give. Press
+**Set up…** in Settings: the desktop decides the keys and may ask you.
+**Change…** opens the place where you can change them. On X11 you type the keys
+in Settings, and a change counts at once, also during a game. Each Wayland
+desktop you use has to be set up once.
 
 - KDE and GNOME give shortcuts only to programs in their application menu. Run
   the AppImage once with `--install` to add Ferestre; Settings says so too.
@@ -79,14 +81,19 @@ bar's own settings. The line at the bottom names the keys for what you are doing
   Player that the game was started with.
 - **Chat**: Discord or Xbox chat, see [below](#chat-and-calls).
 
-The two lists are read while you look at them. For the notices your unlocks
-are also checked from the start of an Xbox game to its end. If a list cannot
-be read, the widget says why. Both need an Xodus client that knows them. With
-an older one the bar leaves them out and its Settings says so; after an update
-of the client they are there from the next game on.
+The two lists and their pictures are fetched when an Xbox game starts, and the
+lists are read again while you look at them. For the notices your unlocks are
+also checked until the game ends. If a list cannot be read, offline for
+example, the widget shows the last one and how old it is, or says why there is
+none. Both need an Xodus client that knows them. With an older one the bar
+leaves them out and its Settings says so; after an update of the client they
+are there from the next game on.
 
 Friends' pictures and achievement icons come from Xbox's picture servers,
-without your account, and are kept in `~/.cache/ferestre/bar-pictures`.
+without your account, and are kept in `~/.cache/ferestre/bar-pictures`, 128 MB
+at most. The last lists are in `~/.cache/ferestre/bar-lists`, in a folder for
+each Player that only you can read. Signing out of an account in Ferestre
+deletes its lists and all of the pictures.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
 
@@ -138,7 +145,8 @@ How it works, and what each site may do, is in [CHAT.md](CHAT.md).
 
 - Settings says why when it cannot be used: a Gamescope session, a desktop with
   neither layer-shell nor XWayland, a missing gtk4-layer-shell library, or a
-  package of Ferestre that comes without the bar.
+  package of Ferestre that comes without the bar. Games then start as with the
+  bar off.
 - What it needs from your system, and what happens without it, is in
   [DEPENDENCIES.md](DEPENDENCIES.md#the-in-game-bar-optional).
 - Games that Steam or the Epic Games Launcher starts do not get the bar, also

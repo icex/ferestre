@@ -1,15 +1,16 @@
 //! The friends' pictures and the achievements' icons.
 //!
-//! The social worker gets each from its host once, without saying who asks, and
-//! keeps it on disk (ferestre_core::bar::social). Here the files are read away
-//! from the main loop, and put on the rows that wait for them. Until then, and
-//! where there is none, a row has its letter or symbol.
+//! The social worker gets each from its host once, most of them before anybody
+//! looks, and keeps it on disk (ferestre_core::bar::social). Here the files are
+//! read away from the main loop, and put on the rows that wait for them. Until
+//! then, and where there is none, a row has its letter or symbol.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use ferestre_core::bar::social::{FACE_PX, ICON_PX};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -17,18 +18,55 @@ use gtk::{gdk, gio, glib};
 use crate::state::{Picture, Request};
 use crate::widgets::{Act, Acts};
 
-/// How wide they are in a row, in GTK's pixels.
-const SIZE: i32 = 36;
+/// Where a picture goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A friend's, in a circle.
+    Face,
+    /// An achievement's. Xbox draws them for a wide screen, some with no more
+    /// than a small badge in the middle.
+    Tile,
+}
+
+impl Place {
+    /// In GTK's pixels. On a screen with two for each, a tile is as wide as
+    /// the largest picture Xbox makes.
+    fn size(self) -> (i32, i32) {
+        match self {
+            Place::Face => (36, 36),
+            Place::Tile => (104, 58),
+        }
+    }
+
+    /// The size the worker gets it in ahead of time.
+    fn px(self) -> u32 {
+        match self {
+            Place::Face => FACE_PX,
+            Place::Tile => ICON_PX,
+        }
+    }
+
+    fn class(self) -> &'static str {
+        match self {
+            Place::Face => "photo",
+            Place::Tile => "art",
+        }
+    }
+}
+
 /// Nothing Xbox shows is larger. A file can be small and still unfold into
 /// more than there is memory for.
 const MOST: i32 = 4096;
 
+type Waiting = Vec<glib::WeakRef<gtk::Picture>>;
+
 enum Known {
     /// These wait for it.
-    Asked(Vec<glib::WeakRef<gtk::Picture>>),
+    Asked(Place, Waiting),
     Here(gdk::Texture),
-    /// There is none, or it could not be had.
-    Missing,
+    /// There is none, or it could not be had. One that comes after all is
+    /// still shown on these.
+    Missing(Place, Waiting),
 }
 
 pub struct Pictures {
@@ -48,41 +86,49 @@ impl Pictures {
     }
 
     /// A picture that shows itself as soon as there is one.
-    pub fn of(&self, url: &str) -> gtk::Picture {
+    pub fn of(&self, url: &str, place: Place) -> gtk::Picture {
         let picture = gtk::Picture::builder()
-            .css_classes(["photo"])
+            .css_classes([place.class()])
             .overflow(gtk::Overflow::Hidden)
-            .content_fit(gtk::ContentFit::Cover)
+            .content_fit(gtk::ContentFit::Contain)
             .can_target(false)
             .visible(false)
             .build();
         let mut known = self.known.borrow_mut();
         match known.get_mut(url) {
             Some(Known::Here(texture)) => show(&picture, texture),
-            Some(Known::Asked(waiting)) => waiting.push(picture.downgrade()),
-            Some(Known::Missing) => {}
+            Some(Known::Asked(_, waiting) | Known::Missing(_, waiting)) => {
+                // Each new list has new rows.
+                waiting.retain(|old| old.upgrade().is_some());
+                waiting.push(picture.downgrade());
+            }
             None => {
-                known.insert(url.into(), Known::Asked(vec![picture.downgrade()]));
+                let waiting = vec![picture.downgrade()];
+                known.insert(url.into(), Known::Asked(place, waiting));
                 drop(known);
                 (self.acts)(Act::Request(Request::Picture {
                     url: url.into(),
-                    px: (SIZE * self.scale.get()).unsigned_abs(),
+                    px: place.px(),
                 }));
             }
         }
         picture
     }
 
-    /// The worker's answer.
+    /// The worker's answer. Another can follow one that said there is none.
     pub fn hear(self: &Rc<Self>, answer: Picture) {
         let Picture { url, path } = answer;
+        let place = match self.known.borrow().get(&url) {
+            Some(Known::Asked(place, _) | Known::Missing(place, _)) => *place,
+            _ => return,
+        };
         let Some(path) = path else {
             return self.keep(url, None);
         };
-        let size = SIZE * self.scale.get();
+        let scale = self.scale.get();
         let own = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let read = gio::spawn_blocking(move || read(&path, size)).await;
+            let read = gio::spawn_blocking(move || read(&path, place, scale)).await;
             if let Some(own) = own.upgrade() {
                 own.keep(url, read.ok().flatten());
             }
@@ -90,18 +136,28 @@ impl Pictures {
     }
 
     fn keep(&self, url: String, texture: Option<gdk::Texture>) {
-        let now = texture.clone().map_or(Known::Missing, Known::Here);
-        let before = self.known.borrow_mut().insert(url, now);
-        if let (Some(Known::Asked(waiting)), Some(texture)) = (before, texture) {
-            for picture in waiting.iter().filter_map(glib::WeakRef::upgrade) {
-                show(&picture, &texture);
+        let mut known = self.known.borrow_mut();
+        let (place, waiting) = match known.get_mut(&url) {
+            Some(Known::Asked(place, waiting) | Known::Missing(place, waiting)) => {
+                (*place, std::mem::take(waiting))
             }
-        }
+            _ => return,
+        };
+        let now = match texture {
+            Some(texture) => {
+                for picture in waiting.iter().filter_map(glib::WeakRef::upgrade) {
+                    show(&picture, &texture);
+                }
+                Known::Here(texture)
+            }
+            None => Known::Missing(place, waiting),
+        };
+        known.insert(url, now);
     }
 
     /// Those that could not be had may be there the next time.
     pub fn retry(&self) {
-        let missing = |known: &Known| matches!(known, Known::Missing);
+        let missing = |known: &Known| matches!(known, Known::Missing(..));
         self.known.borrow_mut().retain(|_, known| !missing(known));
     }
 
@@ -116,18 +172,32 @@ fn show(picture: &gtk::Picture, texture: &gdk::Texture) {
     picture.set_visible(true);
 }
 
-/// The picture in a file, just large enough to fill a square of this size.
-/// Runs on a worker thread.
-fn read(path: &Path, size: i32) -> Option<gdk::Texture> {
+/// The picture in a file, for its place on a screen of this scale. It fills the
+/// place, but an icon is shown whole if too much of it would be cut off. Runs
+/// on a worker thread.
+fn read(path: &Path, place: Place, scale: i32) -> Option<gdk::Texture> {
     let (_, width, height) = Pixbuf::file_info(path)?;
     if !(1..=MOST).contains(&width) || !(1..=MOST).contains(&height) {
         return None;
     }
-    let share = f64::from(size) / f64::from(width.min(height));
+    let (across, down) = place.size();
+    let (across, down) = (across * scale, down * scale);
+    let x = f64::from(across) / f64::from(width);
+    let y = f64::from(down) / f64::from(height);
+    let whole = place == Place::Tile && x.max(y) > x.min(y) * 1.2;
+    let share = if whole { x.min(y) } else { x.max(y) };
     // The rest of a long strip would not be seen.
-    let to = |length: i32| ((f64::from(length) * share).ceil() as i32).min(size * 4);
-    let read = Pixbuf::from_file_at_scale(path, to(width), to(height), false);
-    Some(gdk::Texture::for_pixbuf(&read.ok()?))
+    let to = |length: i32, most: i32| {
+        let length = f64::from(length) * share;
+        let length = if whole { length.round() } else { length.ceil() };
+        (length as i32).clamp(1, most * 4)
+    };
+    let read = Pixbuf::from_file_at_scale(path, to(width, across), to(height, down), false).ok()?;
+    // Cut to the place here: GTK would put it between two pixels.
+    let (width, height) = (read.width().min(across), read.height().min(down));
+    let (x, y) = ((read.width() - width) / 2, (read.height() - height) / 2);
+    let read = read.new_subpixbuf(x, y, width, height);
+    Some(gdk::Texture::for_pixbuf(&read))
 }
 
 #[cfg(test)]
@@ -146,14 +216,21 @@ mod tests {
             pixels.savev(&path, "png", &[]).unwrap();
             path
         };
-        let size = |path: &Path| read(path, 72).map(|t| (t.width(), t.height()));
-        assert_eq!(size(&file("wide", 320, 180)), Some((128, 72)));
-        assert_eq!(size(&file("small", 40, 40)), Some((72, 72)));
-        assert_eq!(size(&file("strip", 4000, 2)), Some((288, 72)));
-        assert_eq!(size(&file("huge", 5000, 2)), None);
+        let size = |path: &Path, place| read(path, place, 2).map(|t| (t.width(), t.height()));
+        let face = |path: &Path| size(path, Place::Face);
+        let tile = |path: &Path| size(path, Place::Tile);
+        let (wide, square) = (file("wide", 208, 117), file("square", 40, 40));
+        assert_eq!(face(&wide), Some((72, 72)));
+        assert_eq!(face(&square), Some((72, 72)));
+        assert_eq!(tile(&wide), Some((208, 116)), "as it came, but for a line");
+        assert_eq!(tile(&square), Some((116, 116)), "whole");
+        let strip = file("strip", 4000, 2);
+        assert_eq!(face(&strip), Some((72, 72)));
+        assert_eq!(tile(&strip), Some((208, 1)));
+        assert_eq!(face(&file("huge", 5000, 2)), None);
         std::fs::write(dir.join("page"), "<html>").unwrap();
-        assert_eq!(size(&dir.join("page")), None);
-        assert_eq!(size(&dir.join("gone")), None);
+        assert_eq!(face(&dir.join("page")), None);
+        assert_eq!(face(&dir.join("gone")), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

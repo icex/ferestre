@@ -377,8 +377,8 @@ fn explain(problem: portal::Problem) -> String {
 }
 
 /// Agree on the shortcut with the desktop, which may ask the player, and keep
-/// what came of it. For the window, when the bar is turned on and when the
-/// shortcut is changed; the setting has been saved. An overlay that is there
+/// what came of it. For the window, when the player sets the shortcut up or
+/// changes it; the setting has been saved. An overlay that is there
 /// takes the new shortcut at once. `parent` is the portal's name for the
 /// window, or empty.
 pub async fn set_up(wanted: &Shortcut, dirs: &Dirs, parent: &str) -> ShortcutState {

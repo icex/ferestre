@@ -13,7 +13,7 @@ use gtk::{accessible, glib};
 use crate::chat::{CallState, ToChat};
 use crate::draw::{icon, Graph, Icon, POINTS};
 use crate::layout::Kind;
-use crate::pictures::Pictures;
+use crate::pictures::{Pictures, Place};
 use crate::state::{
     Achievement, AudioStatus, Friend, List, Listing, Request, SocialStatus, State, Stop,
 };
@@ -161,9 +161,15 @@ fn ago(as_of: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |now| now.as_secs());
-    match now.saturating_sub(as_of) {
-        0..60 => "just now".into(),
-        seconds => format!("{} ago", time_text(seconds)),
+    age_text(now.saturating_sub(as_of))
+}
+
+fn age_text(seconds: u64) -> String {
+    match (seconds / (24 * 3600), seconds) {
+        (0, 0..60) => "just now".into(),
+        (0, _) => format!("{} ago", time_text(seconds)),
+        (1, _) => "1 day ago".into(),
+        (days, _) => format!("{days} days ago"),
     }
 }
 
@@ -1009,7 +1015,7 @@ fn achievement_row(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     let title = achievement_title(item);
     let state = if item.unlocked { "unlocked" } else { "locked" };
     let line = list_row(&format!("{title}, {state}, {} Gamerscore", item.gamerscore));
-    line.append(&badge(item, pictures));
+    line.append(&tile(item, pictures));
     let text = column(2);
     text.set_hexpand(true);
     text.set_valign(gtk::Align::Center);
@@ -1038,52 +1044,47 @@ fn achievement_row(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     line
 }
 
-/// Its icon, or a symbol for how far it is.
-fn badge(item: &Achievement, pictures: &Pictures) -> gtk::Overlay {
-    let badge = gtk::Overlay::builder()
+/// Its picture, or a symbol until there is one. A locked one has a lock.
+fn tile(item: &Achievement, pictures: &Pictures) -> gtk::Overlay {
+    let tile = gtk::Overlay::builder()
         .valign(gtk::Align::Center)
         .halign(gtk::Align::Center)
         .build();
-    let face = gtk::Box::builder()
-        .css_classes(["face"])
-        .valign(gtk::Align::Center)
-        .halign(gtk::Align::Center)
-        .build();
+    let ground = gtk::Box::builder().css_classes(["tile"]).build();
     let shape = match item {
         item if item.unlocked => "check",
         item if item.secret => "lock",
         _ => "achievements",
     };
     if item.unlocked {
-        face.add_css_class("done");
+        ground.add_css_class("done");
     }
-    let picture = icon(shape, 20).area;
-    picture.set_hexpand(true);
-    face.append(&picture);
-    // Only the picture inside it, and not the badge in its row.
-    face.set_hexpand(false);
-    badge.set_child(Some(&face));
+    let symbol = icon(shape, 24).area;
+    symbol.set_hexpand(true);
+    ground.append(&symbol);
+    // Only the symbol inside it, and not the tile in its row.
+    ground.set_hexpand(false);
+    tile.set_child(Some(&ground));
     if let Some(url) = &item.icon {
-        let photo = pictures.of(url);
-        badge.add_overlay(&photo);
-        if item.unlocked {
-            // The icon alone does not say it.
-            let tick = gtk::Box::builder()
-                .css_classes(["tick"])
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::End)
-                .build();
-            tick.append(&icon("check", 12).area);
-            photo
-                .bind_property("visible", &tick, "visible")
-                .sync_create()
-                .build();
-            badge.add_overlay(&tick);
-        } else {
-            photo.add_css_class("locked");
+        let picture = pictures.of(url, Place::Tile);
+        if !item.unlocked {
+            picture.add_css_class("locked");
         }
+        tile.add_overlay(&picture);
     }
-    badge
+    if !item.unlocked && shape != "lock" {
+        let lock = gtk::Box::builder()
+            .css_classes(["lock"])
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .build();
+        let symbol = icon("lock", 14).area;
+        symbol.set_hexpand(true);
+        lock.append(&symbol);
+        lock.set_hexpand(false);
+        tile.add_overlay(&lock);
+    }
+    tile
 }
 
 /// What appears when one unlocks.
@@ -1091,8 +1092,9 @@ pub fn unlock_notice(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     let line = row(14);
     line.add_css_class("panel");
     line.add_css_class("notice");
-    line.append(&badge(item, pictures));
+    line.append(&tile(item, pictures));
     let text = column(1);
+    text.set_valign(gtk::Align::Center);
     text.append(&label("Achievement unlocked", "quiet"));
     let title = label(
         &format!(
@@ -1210,7 +1212,7 @@ fn friend_row(friend: &Friend, pictures: &Pictures) -> gtk::Box {
     initial.set_xalign(0.5);
     face.set_child(Some(&initial));
     if let Some(url) = &friend.picture {
-        face.add_overlay(&pictures.of(url));
+        face.add_overlay(&pictures.of(url, Place::Face));
     }
     face.set_valign(gtk::Align::Center);
     let dot = gtk::Box::builder()
@@ -1423,7 +1425,8 @@ impl Settings {
         let controller = wrapped("", "quiet");
         root.append(&controller);
         root.append(&wrapped(
-            "The button and the shortcut that open the bar are in Ferestre's settings.",
+            "The in-game bar is experimental. The button and the shortcut that open it, \
+             and the switch that turns it off, are in Ferestre's settings.",
             "quiet",
         ));
         let focus = column(8);
@@ -1472,6 +1475,10 @@ mod tests {
         assert_eq!(time_text(30), "Less than a minute");
         assert_eq!(time_text(61), "1 min");
         assert_eq!(time_text(3 * 3600 + 125), "3 h 2 min");
+        assert_eq!(age_text(59), "just now");
+        assert_eq!(age_text(3 * 3600 + 125), "3 h 2 min ago");
+        assert_eq!(age_text(24 * 3600), "1 day ago");
+        assert_eq!(age_text(60 * 24 * 3600), "60 days ago");
     }
 
     #[test]

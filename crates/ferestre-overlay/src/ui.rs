@@ -129,6 +129,13 @@ fn whole(text: &str, class: &str) -> gtk::Label {
     label
 }
 
+/// Shows a widget in this size. In this order: GTK keeps what it measured of a
+/// hidden one, and a widget from a smaller page would not get narrower.
+fn show_as(widget: &gtk::Box, width: i32, height: i32) {
+    widget.set_visible(true);
+    widget.set_size_request(width, height);
+}
+
 fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     if on {
         widget.add_css_class(class);
@@ -617,7 +624,7 @@ impl Ui {
                     let taken = self.taken_from_friends();
                     (y, height) = (y + taken, height - taken);
                 }
-                frame.root.set_size_request(width, height);
+                show_as(&frame.root, width, height);
                 self.root
                     .move_(&frame.root, f64::from(area.x + x), f64::from(area.y + y));
             }
@@ -835,7 +842,7 @@ impl Ui {
                 let parts = &self.frames[&kind];
                 parts.set_usable(false);
                 parts.root.remove_css_class("current");
-                parts.root.set_visible(true);
+                show_as(&parts.root, width, height);
                 self.root.remove(&parts.root);
                 self.away.borrow_mut().push(kind);
                 (parts.root.clone().upcast(), frame)

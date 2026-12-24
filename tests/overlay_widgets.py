@@ -87,12 +87,34 @@ READY = {
 }
 
 
-def draw(url, path):
-    """A picture that is easy to find again: one colour, with a darker disc."""
+def draw(url, path, px=208):
+    """A picture built as the real ones are, and no larger than `px`, as
+    Xbox's host makes it. A friend's is square. An achievement's is wide:
+    either a scene, or a small framed badge in the middle of a dark ground."""
     from PIL import Image, ImageDraw
-    colour = COLOURS[url]
-    image = Image.new('RGB', (96, 96), colour)
-    ImageDraw.Draw(image).ellipse((36, 36, 60, 60), tuple(value // 3 for value in colour))
+    colour, light = COLOURS[url], (244, 244, 240)
+    dark = tuple(value // 5 for value in colour)
+    if url in (HERON, OWL):
+        image = Image.new('RGB', (900, 900), colour)
+        ImageDraw.Draw(image).ellipse((340, 340, 560, 560), dark)
+    elif url == BOATS:
+        image = Image.new('RGB', (1600, 900), colour)
+        pen = ImageDraw.Draw(image)
+        pen.rectangle((0, 640, 1600, 900), dark)
+        for x in 330, 800, 1270:
+            pen.polygon(((x - 150, 600), (x + 150, 600), (x + 90, 710), (x - 90, 710)), light)
+            pen.polygon(((x, 240), (x, 570), (x - 130, 570)), light)
+    else:
+        image = Image.new('RGB', (1600, 900), dark)
+        pen = ImageDraw.Draw(image)
+        pen.rectangle((623, 273, 977, 627), light)
+        pen.rectangle((641, 291, 959, 609), colour)
+        if url == LAMP:
+            pen.polygon(((740, 580), (775, 400), (825, 400), (860, 580)), light)
+            pen.ellipse((770, 330, 830, 390), light)
+        else:
+            pen.line(((680, 560), (770, 450), (830, 500), (920, 350)), light, 24)
+    image.thumbnail((px, px), Image.LANCZOS)
     image.save(path, 'PNG')
 
 
@@ -172,26 +194,26 @@ class Rig:
         self.chat.mkdir()
         os.mkfifo(self.chat / 'say')
         self.layout = runtime / 'layout.json'
-        self.art = {}
-        for url in ART:
-            self.art[url] = runtime / url.rsplit('/', 1)[1]
-            draw(url, self.art[url])
+        self.art = {url: runtime / url.rsplit('/', 1)[1] for url in ART}
         self.game = self.scene('game', self.bar_dir)
         self.overlay = None
         # GNOME makes its virtual keyboard with the first key, and drops that.
         self.key('a')
         rest(.3)
 
-    def scene(self, name, bar_dir, **more):
+    def scene(self, name, bar_dir, window=None, **more):
+        """Over the whole screen, or a window of this size."""
         from Xlib import display
         # What X11 calls the output's size: on Sway with a scale that is less
         # than its pixels.
         size = display.Display(self.session.env['DISPLAY']).screen()
+        place = f'0,0,{size.width_in_pixels},{size.height_in_pixels}'
+        if window:
+            place, more['FERESTRE_TEST_WINDOW'] = '{},{},{},{}'.format(100, 100, *window), '1'
         log = self.runtime / f'{name}.log'
         env = {'FERESTRE_BAR_DIR': str(bar_dir)} if bar_dir else {}
         child = self.session.spawn(
-            [sys.executable, str(HERE / 'scene.py'), self.args.scene,
-             f'0,0,{size.width_in_pixels},{size.height_in_pixels}', str(log), name], **env, **more)
+            [sys.executable, str(HERE / 'scene.py'), self.args.scene, place, str(log), name], **env, **more)
         child.log = log
         until('the picture', lambda: log.exists() and 'ready' in log.read_text(), 20)
         end = time.monotonic() + 10
@@ -344,8 +366,10 @@ class Bar(base.Overlay):
             self.events.put(event)
             request = event.get('request')
             if self.art is not None and isinstance(request, dict) and 'picture' in request:
-                url = request['picture']['url']
+                url, px = request['picture']['url'], request['picture']['px']
                 path = self.art.get(url)
+                if path:
+                    draw(url, path, px)
                 self.send('state ' + json.dumps({'picture': {'url': url, 'path': path and str(path)}}))
 
     def send(self, command):

@@ -119,7 +119,8 @@ pub enum Control {
     Toggle {
         source: Source,
     },
-    /// The window wants the chat to end.
+    /// The window wants the chat to end. If that is for a sign-out, the lists
+    /// of that Player go as well.
     EndChat(ChatEnd),
     State(Box<state::Update>),
     /// From a worker of the login's bar.
@@ -286,7 +287,16 @@ fn run() -> Result<()> {
                     emit(json!({"event": "toggle", "source": source}));
                     bar.toggle();
                 }
-                Control::EndChat(why) => bar.end_chat_for(&why),
+                Control::EndChat(why) => {
+                    let player = match &why {
+                        ChatEnd::SignedOut { player } => player.as_deref(),
+                        ChatEnd::TurnedOff => None,
+                    };
+                    if let (Some(workers), Some(player)) = (&workers, player) {
+                        workers.signed_out(player);
+                    }
+                    bar.end_chat_for(&why);
+                }
                 Control::State(update) => bar.update(*update),
                 Control::News(news) => {
                     if let Some(update) = workers.as_ref().and_then(|all| all.hear(news)) {
