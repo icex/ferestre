@@ -1275,6 +1275,26 @@ fn what_is_kept_goes_when_the_player_signs_out() {
 }
 
 #[test]
+fn a_launch_that_begins_after_a_sign_out_asks_at_once() {
+    // It failed, or they signed in again. The bar gives the game a new worker.
+    let client = Client::new();
+    let session = client.start_with(client.config(), Duration::from_secs(1), |_| Err(Miss::Gone));
+    session.show_friends(true);
+    session.friends("the list", |s| s.status == Status::Ready);
+    session.social.send(SocialCommand::SignedOut);
+    session.friends("signed out", |s| s.status == Status::SignInNeeded);
+    let next = client.start_with(client.config(), Duration::from_secs(1), |_| Err(Miss::Gone));
+    session.finish();
+    let began = Instant::now();
+    next.show_friends(true);
+    let first = next.friends("the state", |_| true);
+    assert_ne!(first.status, Status::SignInNeeded);
+    next.friends("the list again", |s| s.status == Status::Ready);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    next.finish();
+}
+
+#[test]
 fn a_sign_out_brings_no_widget_back() {
     let client = Client::new();
     client.set("capabilities", r#""friends-v1""#);

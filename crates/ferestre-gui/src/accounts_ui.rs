@@ -412,15 +412,14 @@ fn logout(ui: &Ui, id: String) {
         let signing_out = bar_ui::forget_player(&ui, &client, Some(id.clone())).await;
         // A Player's runners need its token to tell Xbox goodbye.
         presence_ui::stop_for(&ui, Some(&id)).await;
-        let result = gio::spawn_blocking(move || {
-            deadline::status(
-                std::process::Command::new(&client)
-                    .args(["--profile", &worker_id, "logout"])
-                    .stdout(std::process::Stdio::null()),
-                deadline::CLIENT_QUESTION,
-            )
-        })
-        .await;
+        let mut client = std::process::Command::new(&client);
+        client
+            .args(["--profile", &worker_id, "logout"])
+            .stdout(std::process::Stdio::null());
+        signing_out.share(&mut client);
+        let result =
+            gio::spawn_blocking(move || deadline::status(&mut client, deadline::CLIENT_QUESTION))
+                .await;
         let is_out = matches!(result,Ok(Ok(status)) if status.success());
         bar_ui::sign_out_ended(&ui, signing_out, is_out).await;
         finish(&ui);

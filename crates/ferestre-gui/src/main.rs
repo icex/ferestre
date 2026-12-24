@@ -4582,6 +4582,7 @@ fn sign_out(ui: &Ui) {
         let signing_out = bar_ui::forget_player(&ui, &client, leaving.clone()).await;
         presence_ui::stop_for(&ui, leaving.as_deref()).await;
         let mut logout = scope_store(account::logout_command(&client), roles.as_ref());
+        signing_out.share(&mut logout);
         let failed = move |e: std::io::Error| format!("{}: {e}", client.display());
         let started = deadline::start(&mut logout).map_err(&failed);
         if started.is_ok() {

@@ -94,7 +94,9 @@ without your account, and are kept in `~/.cache/ferestre/bar-pictures`, 128 MB
 at most. The last lists are in `~/.cache/ferestre/bar-lists`, in a folder for
 each Player that only you can read. Signing out of an account in Ferestre
 deletes its lists and all of the pictures. If you signed out with the client in
-a terminal, they go when Ferestre's window next looks at your accounts.
+a terminal, they go when Ferestre's window next looks at your accounts. During a
+sign-out the bar asks nothing for that account. If the sign-out fails, its lists
+are back a moment later.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
 

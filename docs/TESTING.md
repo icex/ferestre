@@ -117,7 +117,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_local_games.py` | a local game's row, menu, anti-cheat caution, Add to Steam and forget-only removal |
 | `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts, and that signing out first has the in-game bar's chat forget the account (a stand-in for `ferestre-chat`) |
 | `gui_presence.py` | "Show me online" while a game runs |
-| `gui_friends.py` (also `--narrow`, `--controller`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, 500 friends, one page at a time, a controller only, and a slow, a failing and an early sign-out during which nothing of the account is read or kept |
+| `gui_friends.py` (also `--narrow`, `--controller`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, 500 friends, one page at a time, a controller only, and a slow, a failing and an early sign-out during which nothing of the account is read or kept and the in-game bar can see who leaves |
 | `gui_in_game_bar.py` | Settings, "In-game bar": on by default, one notification about it with a button that leads there, no question about the shortcut until the player asks for one, that on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off is kept and ends a call in a bar that runs (a stand-in for the bar) |
 | `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
@@ -316,7 +316,8 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   place of the browser. `friends_pages` uses all of it with a controller alone,
   `friends_hands` with keyboard and mouse, and the others look at a focus that has
   to stay with its person, slow and failing answers, long chats, none, one and 500
-  friends, two Players and a sign-out, a closed bar that asks for nothing, and
+  friends, two Players and a sign-out, games and bars that start during a sign-out
+  (`friends_leaving`), a closed bar that asks for nothing, and
   Xbox's page.
 - `kept`: a game that starts without a network shows the lists of the last time.
 - `sound` (X11): the volume of a program under Wine
@@ -611,6 +612,22 @@ came in on stdin. The head of the script says it all. By hand:
 ```sh
 echo '{"xuid":"2500000000000002"}' | ./client --profile abababababababababababababababab social person
 ```
+
+**`real-social-client.py`** beside it puts the client's own code in the place of
+`fake-social-v2.py`, for the same tests, to see that the two agree. It runs the
+client's test program, which has a stand-in for the sign-in and sends each request
+to a small server that the script starts on this computer. The shipped client
+cannot be pointed anywhere else, so its sign-in, the real addresses and
+`account-profiles` are not part of this. Build the test program in a checkout of
+the Xodus client that has `social`, and name it:
+
+```sh
+cargo test -p xodus-cli --no-run        # prints the program's path
+FERESTRE_TEST_XODUS=/path/to/xodus_cli-... cargo test -p ferestre-core --lib social::people
+```
+
+`gui_friends.py` and `overlay_friends.py` take the variable too. After a change to
+either side run all three. CI does not.
 
 The tests of `bar/xbox_page.rs` use scripts for browsers. One test is left out
 unless it is asked for, because it opens the real browser of the machine. Run it in

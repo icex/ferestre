@@ -1266,6 +1266,9 @@ impl Worker {
         let Some(key) = self.key() else {
             return;
         };
+        // This launch has just begun, so they may have signed in again since.
+        memories()
+            .retain(|of, memory| *of != key || memory.state.failure != Some(Failure::SignedOut));
         let dir = saved::dir(&self.config.cache, &key.1);
         if let Some((mut state, left)) = saved::read::<FriendsState>(&dir, FRIENDS_FILE) {
             if left == 0 {

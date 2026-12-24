@@ -6,7 +6,7 @@
 use super::*;
 use ferestre_core::bar::desktop::Desktop;
 use ferestre_core::bar::trigger::{Button, ChatEnd, Shortcut, ShortcutState};
-use ferestre_core::bar::{chat, social, xbox_page};
+use ferestre_core::bar::{chat, sign_out, social, xbox_page};
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
 
@@ -364,24 +364,42 @@ fn runtime_dir(paths: &Paths) -> Option<PathBuf> {
 /// Before an account signs out: ends its chat in the bar, with a call in it,
 /// and deletes what that kept for it, its lists and the pictures. `None` is an
 /// account the window cannot name yet, but the client may. Give what this
-/// returns to [`sign_out_ended`] once the client is done.
+/// returns to [`sign_out_ended`] once the client is done, and the client's
+/// command to [`SigningOut::share`].
 pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) -> SigningOut {
     let leaving = friends_ui::signs_out(ui, player.clone());
     let Some(paths) = ui.model.borrow().paths.clone() else {
-        return SigningOut { leaving, player };
+        return SigningOut {
+            leaving,
+            player,
+            for_bar: None,
+        };
     };
     let client = client.to_path_buf();
     let known = player.clone();
     let forgotten = gio::spawn_blocking(move || {
         let player = player.or_else(|| accounts::fetch(&client).ok()?.default_profile);
         let runtime = runtime_dir(&paths);
+        // First: a game may start at any time.
+        let begun = (runtime.as_deref())
+            .map(|dir| sign_out::SigningOut::begin(dir, player.as_deref()))
+            .transpose();
+        let for_bar = begun.unwrap_or_else(|error| {
+            eprintln!("the in-game bar was not told of the sign-out: {error}");
+            None
+        });
         let chat = chat::forget(runtime.as_deref(), &chat::program(), player.as_deref());
-        (vec![forget_lists(&paths, player.as_deref()), chat], player)
+        let lists = forget_lists(&paths, player.as_deref());
+        (vec![lists, chat], player, for_bar)
     })
     .await;
-    let (forgotten, player) = forgotten.unwrap_or((Vec::new(), known));
+    let (forgotten, player, for_bar) = forgotten.unwrap_or((Vec::new(), known, None));
     say_what_is_left(ui, forgotten);
-    SigningOut { leaving, player }
+    SigningOut {
+        leaving,
+        player,
+        for_bar,
+    }
 }
 
 /// An account that signs out.
@@ -389,16 +407,35 @@ pub(crate) struct SigningOut {
     leaving: friends_ui::Leaving,
     /// As the client named it, if the window could not.
     player: Option<String>,
+    for_bar: Option<sign_out::SigningOut>,
+}
+
+impl SigningOut {
+    /// For the client that does it: the bar then waits for it even if this
+    /// window is closed.
+    pub(crate) fn share(&self, client: &mut std::process::Command) {
+        if let Some(for_bar) = &self.for_bar {
+            for_bar.share(client);
+        }
+    }
 }
 
 /// The client has signed the account out, or could not. What was written for it
-/// until then goes too, and only then may the Friends page follow it again.
+/// until then goes too, and only then may the Friends page and the bar follow it
+/// again.
 pub(crate) async fn sign_out_ended(ui: &Ui, signing_out: SigningOut, is_out: bool) {
-    let SigningOut { leaving, player } = signing_out;
+    let SigningOut {
+        leaving,
+        player,
+        for_bar,
+    } = signing_out;
     let paths = ui.model.borrow().paths.clone();
     if let Some(paths) = paths.filter(|_| is_out) {
         let left = gio::spawn_blocking(move || forget_lists(&paths, player.as_deref())).await;
         say_what_is_left(ui, left);
+    }
+    if let Some(for_bar) = for_bar {
+        for_bar.end();
     }
     drop(leaving);
 }

@@ -8,13 +8,13 @@ that shows Xbox's own page. Nothing reaches a network.
 import hashlib
 import itertools
 import json
-import socket
 import subprocess
 import time
 
-from overlay_checks import PLAYERS, Client, FakeLaunch, Tree, end_game, login, opened, screen, soon, toggle
+from overlay_checks import (PLAYERS, Client, FakeLaunch, Leaving, Tree, end_chat, end_game, login, opened, screen,
+                            soon, toggle)
 from overlay_session import SLOW, rest
-from overlay_widgets import HERON, OWL, draw
+from overlay_widgets import HERON, OWL, Bar, draw
 
 ANNA, BEN = PLAYERS
 # Away from those of the other checks.
@@ -510,11 +510,8 @@ def friends_players(rig):
     rig.check('and it is on the list, not in a chat', 'Online (2)' in tree.names(), tree.names())
     page.close()
     page.sees('Tin Whistle')
-    with socket.socket(socket.AF_UNIX) as stream:
-        stream.settimeout(5)
-        stream.connect(str(rig.runtime / 'ferestre/bar/trigger.sock'))
-        stream.sendall((json.dumps({'version': 1, 'ask': 'end-chat', 'why': 'signed-out', 'player': BEN}) + '\n').encode())
-        stream.makefile().readline()
+    leaving = Leaving(rig, BEN)
+    end_chat(rig, 'signed-out', player=BEN)
     rig.check('after a sign-out the pinned widget is empty', page.misses('Tin Whistle'), tree.names())
     before = len(page.asked(player=BEN))
     page.open()
@@ -522,6 +519,69 @@ def friends_players(rig):
     rig.check('and nothing is asked for them again', len(page.asked(player=BEN)) == before
               and not [n for n in tree.names() if 'Whistle' in (n or '')], page.asked(player=BEN)[before:])
     rig.shot('friends-signed-out')
+    page.end()
+    leaving.end()
+
+
+def friends_leaving(rig):
+    """While the client signs somebody out it still answers for them. Nothing of
+    it is asked for or kept, whenever the game and the bar start, and a sign-out
+    that fails brings all of it back."""
+    kept = lambda: sorted(path.name for path in (page.root / 'cache/ferestre/bar-lists').glob(f'{ANNA}/*'))
+    calls = lambda: page.client.calls(ANNA)
+    page = Friends(rig, 'friends-leaving', pinned=['friends'], start=False)
+    tree = page.tree
+    leaving = Leaving(rig, ANNA)
+    page.play(next(NUMBERS))
+    rest(2.5)
+    rig.check('a game that starts during a sign-out asks for nothing', not calls() and not kept(), (calls(), kept()))
+    page.open()
+    rig.check('and says so', page.sees('This Player is signed out') and page.misses('QuietMaple'), tree.names())
+    page.close()
+
+    # The game's launch finds the next bar by itself.
+    rig.overlay.child.kill()
+    rig.overlay.child.wait(5)
+    rig.overlay = Bar([str(rig.args.overlay)], page.env, rig.session, stdin=subprocess.DEVNULL)
+    rest(3)
+    rig.check('nor does a bar that starts then', not calls() and not kept(), (calls(), kept()))
+    page.open()
+    rig.check('which says so, too', page.sees('This Player is signed out'), tree.names())
+    leaving.end()
+    rig.check('after a sign-out that failed the open bar has the friends', page.sees('QuietMaple')
+              and page.misses('This Player is signed out'), tree.names())
+    rig.check('and the achievements are watched again', soon(lambda: page.client.calls(ANNA, 'watch')), calls())
+    page.close()
+    rig.check('and the pinned widget has the friends', page.sees('QuietMaple'), tree.names())
+
+    # A game that runs already, told of it and not told.
+    for told in True, False:
+        leaving = Leaving(rig, ANNA)
+        if told:
+            end_chat(rig, 'signed-out', player=ANNA)
+        rig.check('a sign-out empties the widget', page.misses('QuietMaple'), tree.names())
+        rest(1)
+        before = calls()
+        rest(2.5)
+        rig.check('and nothing more is asked or kept', calls() == before and not kept(), (calls()[len(before):], kept()))
+        leaving.end()
+        rig.check('and one that failed brings the friends back', page.sees('QuietMaple'), tree.names())
+
+    # Quicker than the bar looks.
+    leaving = Leaving(rig, ANNA)
+    end_chat(rig, 'signed-out', player=ANNA)
+    leaving.end()
+    rig.check('also one that failed at once', page.sees('QuietMaple'), tree.names())
+
+    leaving = Leaving(rig, ANNA)
+    end_chat(rig, 'signed-out', player=ANNA)
+    world = page.client.dir / 'world.json'
+    page.client.set('world.json', {who: what for who, what in json.loads(world.read_text()).items() if who != ANNA})
+    leaving.end()
+    rest(3)
+    page.open()
+    rig.check('after one that worked the client says it', page.sees('signed out') and page.misses('QuietMaple')
+              and 'people-friends.json' not in kept(), (tree.names(), kept()))
     page.end()
 
 
@@ -582,4 +642,5 @@ def friends_web(rig):
 
 
 CHECKS = (friends_pages, friends_hands, friends_staying, friends_trouble, friends_older, friends_many, friends_players,
+          friends_leaving,
           friends_quiet, friends_web)

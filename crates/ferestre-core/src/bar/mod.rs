@@ -14,6 +14,7 @@
 //!                                     folder is made or cleared away
 //!     button.lock, button.bar,
 //!     trigger.sock                    see [`trigger`]
+//!     signing-out                     see [`sign_out`]
 //!     <launch-id>/                    0700, FERESTRE_BAR_DIR in the game;
 //!                                     its launch holds a lock on it
 //!         input                       see [`input_page`]
@@ -37,6 +38,7 @@ pub mod launch;
 pub mod layer_shell;
 pub mod overlay;
 pub mod pads;
+pub mod sign_out;
 pub mod social;
 pub mod start;
 pub mod trigger;

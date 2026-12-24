@@ -11,6 +11,7 @@ network, no keyring.
     tests/gui_friends.py [--binary target/debug/ferestre-gui] [--narrow | --controller | --sign-out]
 """
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -161,7 +162,8 @@ class Window:
     def open(self):
         for show in self.nodes(role="button", name="Show navigation"):
             s.click(show)
-            self.button("Settings")
+            # Not "Settings": a notice has a button of that name.
+            self.wait(lambda r: self.nodes(role="list item", name="Friends"), "the navigation")
         s.select_in_list(self.frame, "Friends")
         return self.wait(lambda r: s.find_all(r, name="Friends page"), "the Friends page")[0]
 
@@ -389,6 +391,19 @@ def sign_out(window, way):
     s.click_named(dialog, "Sign out")
 
 
+def leaving(f):
+    """Whom the window says is signing out, for the in-game bar."""
+    try:
+        with open(f.home / "run/ferestre/bar/signing-out") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return None
+            except BlockingIOError:
+                return file.read()
+    except FileNotFoundError:
+        return None
+
+
 def check_slow_sign_out(f, ends="well"):
     """The client still answers for an account while it signs it out."""
     roles = f.home / "config/ferestre/account-roles.json"
@@ -411,6 +426,7 @@ def check_slow_sign_out(f, ends="well"):
         sign_out(window, way)
         window.wait(lambda r: (f.home / "logging-out").exists(), "the client to sign out")
         s.check(not kept[0].exists(), f"{way}: the friends are deleted first")
+        s.check(leaving(f) == ANNA, f"{way}: the in-game bar can see who leaves")
         before = len(f.asked())
         # Each of them draws the page again.
         for _ in range(2):
@@ -433,7 +449,26 @@ def check_slow_sign_out(f, ends="well"):
             window.shows("Online (3)")
             window.click(MAPLE)
             window.shows("Ready in five?")
+        window.wait(lambda r: leaving(f) is None, f"{way}: the end for the in-game bar")
         window.close()
+
+
+def check_window_that_dies(f):
+    """The client goes on with the sign-out, and the bar waits for that alone."""
+    write(f.home / "slow-logout", "")
+    window = f.start()
+    window.open()
+    window.shows("Online (3)")
+    sign_out(window, "menu")
+    window.wait(lambda r: (f.home / "logging-out").exists(), "the client to sign out")
+    window.process.kill()
+    window.process.wait()
+    s.check(leaving(f) == ANNA, "without the window the account is still leaving")
+    write(f.home / "logout-ends", "well")
+    end = time.monotonic() + s.TIMEOUT
+    while leaving(f) is not None and time.monotonic() < end:
+        time.sleep(.1)
+    s.check(leaving(f) is None, "until the client is done")
 
 
 def check_failed_sign_out(f):
@@ -617,7 +652,7 @@ def main():
     elif args.controller:
         checks = [check_controller]
     elif args.sign_out:
-        checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out]
+        checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out, check_window_that_dies]
     else:
         checks = [check_reading_and_changing, check_reads_only_what_is_seen, check_xbox_page, check_switching,
                   check_troubles, check_many]

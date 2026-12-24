@@ -22,6 +22,7 @@ use anyhow::{Context, Result};
 use ferestre_core::bar::audio::{self, Audio, AudioCommand};
 use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::overlay::{Overlay, StopError, STOP_ANSWER};
+use ferestre_core::bar::sign_out;
 use ferestre_core::bar::social::people::{self, People, View};
 use ferestre_core::bar::social::{self, Social, SocialCommand};
 use ferestre_core::bar::trigger::{Button, Shortcut};
@@ -79,7 +80,8 @@ struct Game {
     /// Counts the audio workers. One that was told to go may still say
     /// something.
     audio_number: u32,
-    /// Its Player signed out, and stays so for this game.
+    /// Its Player signs out, and nothing more is read for them until that has
+    /// ended. See [`Workers::look_at_sign_out`].
     signed_out: bool,
     known: Update,
 }
@@ -175,7 +177,7 @@ impl Workers {
             .partition(|(id, _)| is_there(id));
         self.ending.borrow_mut().retain(|end| !end.is_finished());
         for game in gone.into_values() {
-            self.let_go(game);
+            self.let_go(game.social);
         }
         for launch in &launches {
             if !games.contains_key(&launch.id) {
@@ -224,7 +226,27 @@ impl Workers {
         .ok();
     }
 
+    /// Whether this Player signs out right now.
+    fn is_leaving(&self, player: Option<&str>) -> bool {
+        let leaving = || sign_out::leaving(&self.dirs.runtime);
+        player.is_some_and(|player| leaving().is_some_and(|leaving| leaving.is(player)))
+    }
+
     fn begin(&self, launch: &Launch) -> Game {
+        if self.is_leaving(launch.player.as_deref()) {
+            return Game {
+                launch: launch.clone(),
+                social: None,
+                audio: None,
+                audio_number: 0,
+                signed_out: true,
+                known: Update {
+                    friends: Some(signed_out()),
+                    achievements: Some(signed_out()),
+                    ..Update::default()
+                },
+            };
+        }
         let config = social::Config {
             client: self.client.clone(),
             player: launch.player.clone(),
@@ -285,9 +307,63 @@ impl Workers {
         })
     }
 
+    /// The window holds a lock for as long as it signs somebody out. A game
+    /// that began, or a bar that started, too late to be told sees it here.
+    /// After it the client knows whether the account is still signed in, so the
+    /// games of its Player begin again and ask. The update is for the bar.
+    pub fn look_at_sign_out(&self) -> Option<Update> {
+        let changed = |game: &Game| {
+            let player = game.launch.player.as_deref();
+            player.is_some() && self.is_leaving(player) != game.signed_out
+        };
+        let (now_out, over): (Vec<_>, Vec<_>) = (self.games.borrow().iter())
+            .filter(|(_, game)| changed(game))
+            .map(|(id, game)| (id.clone(), game.launch.player.clone(), game.signed_out))
+            .partition(|(_, _, signed_out)| !signed_out);
+        let mut update = None;
+        for (_, player, _) in now_out {
+            update = self.signed_out(player.as_deref()).or(update);
+        }
+        for (id, ..) in over {
+            update = self.begin_again(&id).or(update);
+        }
+        update
+    }
+
+    fn begin_again(&self, id: &str) -> Option<Update> {
+        let mut games = self.games.borrow_mut();
+        let game = games.get_mut(id)?;
+        let new = self.begin(&game.launch);
+        self.let_go(std::mem::replace(&mut game.social, new.social));
+        game.signed_out = new.signed_out;
+        game.known = Update {
+            audio: game.known.audio.take(),
+            friends: new.known.friends.or(Some(Listing::default())),
+            achievements: new.known.achievements.or(Some(Listing::default())),
+            ..new.known
+        };
+        let current = self.current.borrow().clone();
+        let is_current = current.as_deref() == Some(id);
+        if is_current || (current.is_none() && self.whose.borrow().is_none()) {
+            self.show_people_of(game);
+        }
+        if !is_current {
+            return None;
+        }
+        for list in &*self.watched.borrow() {
+            if *list != List::Audio {
+                self.watch(game, *list, true);
+            }
+        }
+        Some(Update {
+            audio: None,
+            ..game.known.clone()
+        })
+    }
+
     /// The client's last read can take seconds.
-    fn let_go(&self, game: Game) {
-        if let Some(social) = game.social {
+    fn let_go(&self, social: Option<Social>) {
+        if let Some(social) = social {
             let end = std::thread::spawn(move || social.finish());
             self.ending.borrow_mut().push(end);
         }
@@ -447,13 +523,22 @@ impl Workers {
     fn end(&self) {
         self.current.take();
         for game in self.games.take().into_values() {
-            self.let_go(game);
+            self.let_go(game.social);
         }
         let ending = self.ending.take();
         let deadline = Instant::now() + END_WITHIN;
         while !ending.iter().all(JoinHandle::is_finished) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// The list of a Player who signs out.
+fn signed_out<T>() -> Listing<T> {
+    Listing {
+        status: SocialStatus::SignInNeeded,
+        message: Some(social::Failure::SignedOut.message().into()),
+        ..Listing::default()
     }
 }
 

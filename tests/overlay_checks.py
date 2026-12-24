@@ -1577,6 +1577,31 @@ class FakeLaunch:
         os.close(self.lock)
 
 
+class Leaving:
+    """What the window holds for as long as an account signs out, see
+    `bar/sign_out.rs`."""
+
+    def __init__(self, rig, player):
+        import fcntl
+        self.file = open(rig.runtime / 'ferestre/bar/signing-out', 'a+')
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+        self.file.truncate(0)
+        self.file.write(player or '')
+        self.file.flush()
+
+    def end(self):
+        self.file.close()
+
+
+def end_chat(rig, why, **more):
+    """What the window tells the bar."""
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(5)
+        stream.connect(str(rig.runtime / 'ferestre/bar/trigger.sock'))
+        stream.sendall((json.dumps(dict(more, version=1, ask='end-chat', why=why)) + '\n').encode())
+        assert json.loads(stream.makefile().readline())['version'] == 1
+
+
 def service(rig):
     """The login's own bar, without arguments, and two launches."""
     tree = Tree()
@@ -2393,11 +2418,7 @@ def signed_out(rig):
     rig.game = rig.scene('signed-out', game.dir)
 
     def ask(why, **more):
-        with socket.socket(socket.AF_UNIX) as stream:
-            stream.settimeout(5)
-            stream.connect(str(rig.runtime / 'ferestre/bar/trigger.sock'))
-            stream.sendall((json.dumps(dict(more, version=1, ask='end-chat', why=why)) + '\n').encode())
-            assert json.loads(stream.makefile().readline())['version'] == 1
+        end_chat(rig, why, **more)
         rest(.4)
 
     commands = lambda: [line['cmd'] for line in told(rig)]
@@ -2408,10 +2429,13 @@ def signed_out(rig):
     until('the chat', lambda: 'show' in commands(), 5)
     rig.say(event='call', site='discord', state='active', muted=False)
     until('the lists', lambda: kept_() == ['5.json', 'friends.json'], 10)
+    leaving = Leaving(rig, other)
     ask('signed-out', player=other)
+    leaving.end()
     rig.check('another Player who signs out leaves the call alone', 'quit' not in commands() and running()
               and 'Hang up' in tree.names(), (commands(), tree.names()))
     rig.check('and the lists', kept_() == ['5.json', 'friends.json'], kept_())
+    leaving = Leaving(rig, mine)
     ask('signed-out', player=mine)
     found = tree.names()
     rig.check('the lists of a Player who signs out are deleted', not kept_(), kept_())
@@ -2431,6 +2455,7 @@ def signed_out(rig):
     game.end()
     rest(1)
     rig.check('nor do the lists come back', not kept_(), kept_())
+    leaving.end()
 
     # Another game, and the switch in Settings.
     end_game(rig)
@@ -2459,10 +2484,12 @@ def signed_out(rig):
     rig.check('and there it can be started again', soon(lambda: 'show' in commands()), commands())
     until('the next lists', lambda: kept_(other) == ['5.json', 'friends.json'], 10)
     # The window did not know who it was.
+    leaving = Leaving(rig, None)
     ask('signed-out', player=None)
     rig.check('no lists are left after a sign-out without a name', not kept_(other), kept_(other))
     rig.check('which leaves a Player\'s chat alone', running() and 'quit' not in commands(), commands())
     game.end()
+    leaving.end()
     rig.stop()
 
 
