@@ -615,11 +615,11 @@ impl CardPage {
             self.buttons.append(&line);
         }
         self.items.replace((items, narrow));
-        if let Some(at) = on {
+        if on.is_some() {
             let buttons = self.all_buttons();
             let same = buttons.iter().find(|button| button.label() == had);
-            if let Some(button) = same.or_else(|| buttons.get(at)).or(buttons.last()) {
-                button.grab_focus();
+            if !same.is_some_and(WidgetExt::grab_focus) {
+                self.focus();
             }
             self.scroll.set_focusable(false);
         }
@@ -672,11 +672,14 @@ impl CardPage {
         }
     }
 
+    /// Onto the first button that changes nothing: whoever comes here with one
+    /// press too many must not answer a request with it.
     pub fn focus(&self) -> bool {
-        self.all_buttons()
-            .first()
-            .is_some_and(WidgetExt::grab_focus)
-            || self.back.grab_focus()
+        let buttons = self.all_buttons();
+        let items = self.items.borrow();
+        let mut all = buttons.iter().zip(&items.0);
+        let calm = all.find(|(_, item)| !item.is_change());
+        calm.is_some_and(|(button, _)| button.grab_focus()) || self.back.grab_focus()
     }
 
     /// Below the buttons is only something to read.

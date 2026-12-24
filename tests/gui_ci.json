@@ -29,6 +29,7 @@
     {"name": "friends", "script": "tests/gui_friends.py", "screen": "1280x900", "weight": 85},
     {"name": "friends-narrow", "script": "tests/gui_friends.py", "args": ["--narrow"], "screen": "640x800", "weight": 10},
     {"name": "friends-sign-out", "script": "tests/gui_friends.py", "args": ["--sign-out"], "screen": "1280x900", "weight": 60},
-    {"name": "friends-controller", "script": "tests/gui_friends.py", "args": ["--controller"], "screen": "1280x720", "weight": 15}
+    {"name": "friends-controller", "script": "tests/gui_friends.py", "args": ["--controller"], "screen": "1280x720", "weight": 15},
+    {"name": "friends-by-accident", "script": "tests/gui_friends.py", "args": ["--by-accident"], "screen": "1280x900", "weight": 130}
   ]
 }

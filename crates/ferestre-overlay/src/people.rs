@@ -898,6 +898,10 @@ fn names() -> (gtk::Box, gtk::Label, gtk::Label, gtk::Label) {
     (text, name, after, about)
 }
 
+fn label_of(widget: &gtk::Widget) -> Option<glib::GString> {
+    widget.downcast_ref::<gtk::Button>()?.label()
+}
+
 fn set_text(label: &gtk::Label, text: &str) {
     if label.label() != text {
         label.set_label(text);
@@ -1498,13 +1502,15 @@ impl People {
         if self.focus_on(&focus) {
             return;
         }
-        // It is gone. The next one gets the focus, and none of its buttons: the
-        // press that is on its way was not for them.
+        // It is gone. The next one gets the focus, and none of its buttons, and
+        // nothing that changes something: the press that is on its way was not
+        // for them.
         let shown = self.shown.borrow();
         let from = at.unwrap_or(0).min(shown.len());
         let (before, after) = shown.split_at(from);
         let next = after.iter().chain(before.iter().rev());
         let next = next
+            .filter(|shown| !matches!(&shown.what, What::Item(item) if item.is_change()))
             .filter_map(|shown| nav::focusable(&shown.widget).into_iter().next())
             .next();
         drop(shown);
@@ -2011,11 +2017,8 @@ impl People {
 
     /// Puts the focus where a player starts on this page.
     pub fn enter(&self) {
-        if let Some(over) = self.over_root() {
-            if let Some(first) = nav::focusable(&over).first() {
-                first.grab_focus();
-                return;
-            }
+        if self.over_root().is_some() && self.enter_over() {
+            return;
         }
         if self.is_chat() && self.foot.is_visible() && self.write.grab_focus() {
             return;
@@ -2032,6 +2035,25 @@ impl People {
         } else if !done {
             self.back.grab_focus();
         }
+    }
+
+    /// Where one starts in a menu or a question: on nothing that changes
+    /// something.
+    fn enter_over(&self) -> bool {
+        let changes: Vec<_> = match &*self.over.borrow() {
+            Some(Over::Menu { items, .. }) => {
+                let items = items.iter().flatten();
+                let changes = items.filter(|item| item.is_change());
+                changes.map(|item| item.label).collect()
+            }
+            _ => Vec::new(),
+        };
+        let all = nav::focusable(self.layer.upcast_ref());
+        let mut calm = all.iter().filter(|widget| {
+            let label = label_of(widget);
+            !label.is_some_and(|label| changes.contains(&label.as_str()))
+        });
+        calm.next().is_some_and(|widget| widget.grab_focus())
     }
 
     /// Whether the focus may only go around in this for now.
@@ -2155,10 +2177,6 @@ impl People {
             self.close_over();
             return;
         }
-        let label_of = |widget: &gtk::Widget| {
-            let button = widget.downcast_ref::<gtk::Button>()?;
-            button.label()
-        };
         let had = self.focus().and_then(|focus| label_of(&focus));
         let panel = self.menu_panel(&view, &person, &items);
         let near = self.layer.first_child().map(|panel| panel.margin_top());
@@ -2166,8 +2184,8 @@ impl People {
         self.fill_layer(&panel, near);
         let all = nav::focusable(self.layer.upcast_ref());
         let same = all.iter().find(|widget| label_of(widget) == had);
-        if let Some(widget) = same.or(all.first()) {
-            widget.grab_focus();
+        if !same.is_some_and(|widget| widget.grab_focus()) {
+            self.enter_over();
         }
     }
 
@@ -2208,9 +2226,7 @@ impl People {
         self.over.replace(Some(over));
         self.layer.set_visible(true);
         self.fill_layer(panel, top);
-        if let Some(first) = nav::focusable(self.layer.upcast_ref()).first() {
-            first.grab_focus();
-        }
+        self.enter_over();
         // Nothing under it can get the focus.
         self.body.set_can_focus(false);
         (self.acts)(Act::Turned);

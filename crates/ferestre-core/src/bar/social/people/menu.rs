@@ -50,6 +50,15 @@ pub struct Item {
     pub question: Option<Question>,
 }
 
+impl Item {
+    /// Whether it changes something at Xbox. A page or a menu never starts on
+    /// one of these, and the focus never falls on one when what it was on is
+    /// gone: the press that is on its way was for something else.
+    pub fn is_change(&self) -> bool {
+        matches!(self.act, Act::Change(_))
+    }
+}
+
 impl Change {
     /// The client's command.
     pub(super) fn command(self) -> &'static str {

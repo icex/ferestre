@@ -939,9 +939,7 @@ impl Page {
             from_list,
         }));
         popover.popup();
-        if !holds_focus(&popover) {
-            popover.child_focus(gtk::DirectionType::TabForward);
-        }
+        self.focus_menu(None);
     }
 
     fn fill_menu(self: &Rc<Self>, inside: &gtk::Box, items: &[Vec<Item>], from_list: bool) {
@@ -984,21 +982,38 @@ impl Page {
             }
             (menu.inside.clone(), items, menu.from_list)
         };
-        let buttons = || {
-            std::iter::successors(inside.first_child(), |child| child.next_sibling())
-                .filter(|child| child.is::<gtk::Button>())
-                .collect::<Vec<_>>()
-        };
-        let at = buttons().iter().position(|button| button.has_focus());
+        let mut on = self.menu_buttons().into_iter();
+        let on = on.find(|(button, _)| button.has_focus());
         self.fill_menu(&inside, &items, from_list);
-        if let Some(at) = at {
-            let buttons = buttons();
-            if let Some(button) = buttons.get(at).or(buttons.last()) {
-                button.grab_focus();
-            }
-        }
         if let Some(menu) = &mut *self.menu.borrow_mut() {
             menu.items = items;
+        }
+        if let Some((_, item)) = on {
+            self.focus_menu(Some(&item));
+        }
+    }
+
+    /// The buttons of the open menu, each with what it does.
+    fn menu_buttons(&self) -> Vec<(gtk::Widget, Item)> {
+        let menu = self.menu.borrow();
+        let Some(menu) = &*menu else {
+            return Vec::new();
+        };
+        let children = std::iter::successors(menu.inside.first_child(), |c| c.next_sibling());
+        let buttons = children.filter(|child| child.is::<gtk::Button>());
+        let items = menu.items.iter().flatten().cloned();
+        buttons.zip(items).collect()
+    }
+
+    /// Onto this item if it is still there, or else onto one that changes
+    /// nothing: the press that is on its way was not for it.
+    fn focus_menu(&self, on: Option<&Item>) {
+        let buttons = self.menu_buttons();
+        let mut items = buttons.iter();
+        let same = on.and_then(|on| items.find(|(_, item)| item.label == on.label));
+        let calm = || buttons.iter().find(|(_, item)| !item.is_change());
+        if let Some((button, _)) = same.or_else(calm) {
+            button.grab_focus();
         }
     }
 

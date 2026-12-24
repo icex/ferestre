@@ -326,6 +326,93 @@ def check_xbox_page(f):
     window.close()
 
 
+def request(tag, received=True):
+    """Somebody asks Anna to be a friend, or no longer does."""
+    def change(world):
+        for one in world[ANNA]["people"]:
+            if one["gamertag"].startswith(tag):
+                one.update(request_received=received)
+    return change
+
+
+def check_nothing_by_accident(f):
+    """What the focus is on can go, or move, at the moment of a press. That press
+    never answers a request, and a menu or a page never starts on something that
+    changes anything."""
+    answered = lambda: [a[2:] for a in f.asked(ANNA) if a[2] in ("accept", "decline", "block", "remove-friend")]
+    soon = {"refresh_after": 15}
+    f.faults(requests=soon, friends=soon, conversations=soon)
+    window = f.start()
+
+    def later(check, what):
+        # The lists are read every half minute.
+        end = time.monotonic() + 45
+        while not check() and time.monotonic() < end:
+            time.sleep(0.02)
+        s.check(check(), what)
+
+    # A menu gets two more items above the one with the focus.
+    window.open()
+    window.click("Chats tab")
+    window.shows("Group chat")
+    row = window.wait(lambda r: next((n for n in window.nodes(role="button") if "River Glass" in n.get_name()), None),
+                      "the stranger's chat")
+    s.click(row)
+    window.on("Message on Xbox.com")
+    window.key(ESCAPE)
+    window.key(MENU)
+    window.on("View chat")
+    f.world(request("River Glass"))
+    later(lambda: window.nodes(role="button", name="Accept friend request"), "the request comes into the menu")
+    window.on("View chat")
+    f.world(request("River Glass", False))
+    window.key(UP)
+    window.on("Decline friend request")
+    later(lambda: not window.nodes(role="button", name="Accept friend request"), "the request leaves the menu")
+    window.on("View chat")
+    window.key(ENTER)
+    window.on("Message on Xbox.com")
+
+    # The menu of somebody who asks, and their card.
+    window.click("Friends tab")
+    window.click("Friend requests")
+    window.click("More options for Red Kite")
+    window.on("View chat")
+    s.check(window.nodes(role="button", name="Accept friend request"), "the menu has the answers, too")
+    window.key(ESCAPE)
+    s.click(window.wait(lambda r: next((n for n in window.nodes(role="button") if n.get_name().startswith("Red Kite")),
+                                       None), "the row of Red Kite"))
+    window.button("Open profile on Xbox.com")
+    s.check(window.focused() not in ("Accept friend request", "Decline friend request", "Block"),
+            f"a card starts on nothing that changes something: {window.focused()}")
+    window.key(UP)
+    window.key(RIGHT)
+    window.on("Decline friend request")
+    f.world(request("Red Kite", False))
+    later(lambda: not window.nodes(role="button", name="Decline friend request"), "the request leaves the card")
+    window.on("View chat")
+    f.world(request("Red Kite"))
+    later(lambda: window.nodes(role="button", name="Accept friend request"), "the request is back")
+
+    # A request goes, and with it the button that is being pressed, twice.
+    window.click("Friend requests")
+    window.shows("Paper Boat")
+    for key in (UP, UP, DOWN):
+        if (window.focused() or "").startswith("Paper Boat"):
+            break
+        window.key(key)
+    window.key(RIGHT)
+    window.on("Accept friend request from Paper Boat")
+    f.world(request("Paper Boat", False))
+    later(lambda: not any("Paper Boat" in name for name in window.names()), "the request goes")
+    window.key(ENTER)
+    time.sleep(1)
+    window.key(ENTER)
+    time.sleep(2)
+    s.check(not answered(), f"nobody was answered: {answered()}")
+    window.close()
+
+
 def check_switching(f):
     f.browser()
     window = f.start()
@@ -645,12 +732,15 @@ def main():
     parser.add_argument("--binary", default="target/debug/ferestre-gui")
     parser.add_argument("--narrow", action="store_true", help="in a window with room for one side")
     parser.add_argument("--controller", action="store_true", help="with a controller only")
+    parser.add_argument("--by-accident", action="store_true", help="what has the focus goes as it is pressed")
     parser.add_argument("--sign-out", action="store_true", help="what happens while an account signs out")
     args = parser.parse_args()
     if args.narrow:
         checks = [check_narrow]
     elif args.controller:
         checks = [check_controller]
+    elif args.by_accident:
+        checks = [check_nothing_by_accident]
     elif args.sign_out:
         checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out, check_window_that_dies]
     else:
