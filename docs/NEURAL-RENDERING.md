@@ -193,9 +193,13 @@ runs DLSSNR-AMD's own `install.sh`.
 backed-up file back as it was. Removing a local game in Ferestre does the same
 first; removing an Xbox title removes its folder anyway.
 
-If a game update or file check removes the mod's files, the next launch
-installs it again and keeps your `dlssnr-amd.ini`. A launch with `--dry-run`
-only shows what it would add.
+If a game update or file check removes the mod's files, or Ferestre brings a
+newer package, the next launch installs it again. Your settings stay:
+`dlssnr-amd.ini`, what you changed in `OptiScaler.ini` (unless the new version
+no longer has that setting), and a `ReShade.ini` or `ReShadePreset.ini` you
+changed. Where that is not possible, the game gets a fresh file, and the log
+says why and where yours is. A launch with `--dry-run` only shows what it would
+add.
 
 If the backup manifest has been edited so that it names something outside the
 route's files, Ferestre refuses to restore and deletes nothing; restore by hand

@@ -8,6 +8,10 @@
 //! `manifest.json`, so turning it off puts back byte-identical files. A
 //! restore validates that manifest whole before it deletes anything.
 //!
+//! An install over Ferestre's own earlier one (a newer package, or files a
+//! game update took away) keeps the person's settings, although `install.sh`
+//! writes fresh ones.
+//!
 //! The anti-cheat gate runs on enable and before every launch: a kernel-level
 //! anti-cheat Proton cannot run refuses outright, any other needs an
 //! acknowledgement remembered per game and anti-cheat.
@@ -36,6 +40,9 @@ const OPTISCALER_INI: &str = "OptiScaler.ini";
 /// The person's `dlssnr-amd.ini`, kept across a reinstall (which writes a
 /// fresh one).
 const KEPT_INI: &str = "dlssnr-amd.ini.user";
+/// The settings of OptiScaler and ReShade, which load the mod. A reinstall
+/// writes them afresh too.
+const HOST_INIS: [&str; 3] = [OPTISCALER_INI, "ReShade.ini", "ReShadePreset.ini"];
 const INT4_MODEL: &str = "dlssnr-amd/CC_SILVER_AARDWOLD_OPTIMIZED_INT4.bin";
 const INT4_LAYER_DIR: &str = "dlssnr-amd/int4/layer";
 const INT4_LAYER: &str = "VK_LAYER_DLSSNR_int4";
@@ -670,9 +677,10 @@ pub fn verify_as(
     Ok(())
 }
 
-/// Back up, run `install.sh`, and keep the person's `dlssnr-amd.ini` from an
-/// earlier install. On failure `install.sh`'s partial files are gone and the
-/// person's ini is back; the backup is left for the caller.
+/// Back up, run `install.sh`, and keep the person's settings from an earlier
+/// install. On failure `install.sh`'s partial files are gone, the person's
+/// `dlssnr-amd.ini` is back and their [`HOST_INIS`] wait for the next try; the
+/// backup is left for the caller.
 fn install(
     ctx: &Context,
     key: &str,
@@ -681,6 +689,7 @@ fn install(
     entry: &Entry,
 ) -> Result<()> {
     let files = files_for(package_dir, entry)?;
+    let log = log_file(ctx, key);
     backup(exe_dir, &files, &entry.package, entry.route)?;
     let backup_dir = exe_dir.join(BACKUP_DIR);
     // The ini is the person's settings only when it was not there before the
@@ -688,16 +697,13 @@ fn install(
     let ini_is_ours = read_backup(exe_dir)?.is_some_and(|m| m.absent.iter().any(|a| a == INI));
     let ini = exe_dir.join(INI);
     let kept = backup_dir.join(KEPT_INI);
-    if ini_is_ours && std::fs::symlink_metadata(&ini).is_ok_and(|m| m.is_file()) {
+    // After an install that did not finish, theirs is what that one kept.
+    let kept_before = inis_wait(exe_dir) && kept.is_file();
+    if ini_is_ours && !kept_before && std::fs::symlink_metadata(&ini).is_ok_and(|m| m.is_file()) {
         std::fs::copy(&ini, &kept).with_context(|| format!("cannot keep {}", ini.display()))?;
     }
-    let installed = run_install(
-        package_dir,
-        exe_dir,
-        entry.route,
-        entry.model,
-        &log_file(ctx, key),
-    );
+    set_inis_aside(exe_dir, &log);
+    let installed = run_install(package_dir, exe_dir, entry.route, entry.model, &log);
     // Whether or not it worked: a failed run removed the ini with the rest.
     let kept_back = if kept.is_file() {
         std::fs::rename(&kept, &ini)
@@ -710,7 +716,143 @@ fn install(
     use_proxy(exe_dir, entry)?;
     apply_menu_key(ctx, exe_dir)?;
     record_installed(exe_dir, &files)?;
+    // Until this install is recorded, the state names the package before it.
+    let before = state::get(&ctx.config_dir, key)
+        .ok()
+        .flatten()
+        .and_then(|old| {
+            let dir = package::unpacked(&ctx.root, &old.package, old.arch)?;
+            files_for(&dir, &old).ok()
+        })
+        .unwrap_or_default();
+    put_inis_back(exe_dir, &before, &files, &log);
     apply_optiscaler_key(exe_dir, entry.route)
+}
+
+/// Where the person's copy of one of [`HOST_INIS`] waits while `install.sh`
+/// runs.
+fn waiting(exe_dir: &Path, name: &str) -> PathBuf {
+    exe_dir.join(BACKUP_DIR).join(format!("{name}.user"))
+}
+
+/// Whether an install that did not finish left the person's inis waiting. The
+/// ones in the game folder are not theirs then.
+fn inis_wait(exe_dir: &Path) -> bool {
+    HOST_INIS.iter().any(|name| waiting(exe_dir, name).exists())
+}
+
+/// Copy the [`HOST_INIS`] of an earlier install to where they wait.
+fn set_inis_aside(exe_dir: &Path, log: &Path) {
+    let listed = installed_names(exe_dir);
+    for name in HOST_INIS {
+        let copy = waiting(exe_dir, name);
+        if !listed.contains(name) || copy.exists() {
+            continue;
+        }
+        let kept = match std::fs::read(exe_dir.join(name)) {
+            Ok(bytes) => crate::cache::write(&copy, &bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = kept {
+            note(log, &format!("{name} could not be kept: {e:#}"));
+        }
+    }
+}
+
+/// Bring the person's changes from the waiting [`HOST_INIS`] into the fresh
+/// ones. `before` is the files of the package that wrote the old ones. An ini
+/// this fails for is no reason to go without the mod: the fresh one stays as
+/// it is, the person's becomes `<name>.old`, and the log says so.
+fn put_inis_back(exe_dir: &Path, before: &[RouteFile], files: &[RouteFile], log: &Path) {
+    for name in HOST_INIS {
+        let theirs = waiting(exe_dir, name);
+        if !theirs.exists() {
+            continue;
+        }
+        let source = |files: &[RouteFile]| {
+            let file = files.iter().find(|f| f.name == name);
+            file.and_then(|f| f.source.clone())
+        };
+        match carry_over(name, &theirs, source(before), source(files), exe_dir) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&theirs);
+            }
+            Err(e) => {
+                let old = theirs.with_extension("old");
+                let _ = std::fs::rename(&theirs, &old);
+                note(
+                    log,
+                    &format!(
+                        "{name} is the package's again, without your changes ({e:#}); yours is {}",
+                        old.display()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Bring what the person changed in `theirs` into the fresh file in `exe_dir`:
+/// OptiScaler.ini value by value, because each version has other keys, and
+/// ReShade's files whole. `before` and `package` are the file as the old and
+/// the new package have it.
+fn carry_over(
+    name: &str,
+    theirs: &Path,
+    before: Option<PathBuf>,
+    package: Option<PathBuf>,
+    exe_dir: &Path,
+) -> Result<()> {
+    let before = before.context("the package that installed it is gone")?;
+    let package = package.context("the new package has none")?;
+    if same_bytes(theirs, &before) {
+        return Ok(());
+    }
+    let here = exe_dir.join(name);
+    let mut new = ini_text(theirs)?;
+    if name == OPTISCALER_INI {
+        let fresh = ini_text(&here)?;
+        new = with_their_values(&fresh, &ini_text(&package)?, &new, &ini_text(&before)?);
+    }
+    crate::cache::write(&here, new.as_bytes())
+}
+
+/// An ini's text. One that a crash left empty or full of zeros is an error.
+fn ini_text(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    if text.contains('\0') || ini_values(&text).is_empty() {
+        bail!("the file is damaged");
+    }
+    Ok(text)
+}
+
+/// `fresh`, the OptiScaler.ini just installed, with every value in `theirs`
+/// that is not the one in `before`. A key that `fresh` does not have in the
+/// same section is dropped. One the install set, so that `fresh` differs from
+/// `package`, stays as it is.
+fn with_their_values(fresh: &str, package: &str, theirs: &str, before: &str) -> String {
+    let [package, theirs, before] = [package, theirs, before].map(ini_values);
+    with_ini_lines(fresh, |section, name, value| {
+        let key = ini_key(section, name);
+        let own = theirs.get(&key)?;
+        let changed = before.get(&key) != Some(own);
+        let set_here = package.get(&key).is_none_or(|v| *v != value);
+        (changed && !set_here).then(|| format!("{name}={own}"))
+    })
+    .unwrap_or_else(|| fresh.to_string())
+}
+
+/// A line of Ferestre's own in the game's log, among `install.sh`'s.
+fn note(log: &Path, line: &str) {
+    use std::io::Write;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log);
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "ferestre: {line}");
+    }
 }
 
 /// The files an entry's install writes, OptiScaler under its DLL name.
@@ -806,7 +948,7 @@ fn with_optiscaler_key(text: &str) -> Option<String> {
     })
 }
 
-/// `text` with the line setting `key` in `[section]` replaced by what `replace`
+/// `text` with the line setting `key` in `[wanted]` replaced by what `replace`
 /// makes of its value, keeping line endings; `None` when nothing changed.
 fn with_ini_line(
     text: &str,
@@ -814,29 +956,68 @@ fn with_ini_line(
     key: &str,
     replace: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let mut section = String::new();
+    let wanted = ini_key(wanted, key);
+    with_ini_lines(text, |section, name, value| {
+        if ini_key(section, name) != wanted {
+            return None;
+        }
+        replace(value)
+    })
+}
+
+/// `text` with each line that sets something replaced by what `replace` makes
+/// of its section, name and value, keeping line endings; `None` when nothing
+/// changed.
+fn with_ini_lines(
+    text: &str,
+    replace: impl Fn(&str, &str, &str) -> Option<String>,
+) -> Option<String> {
     let mut changed = false;
-    let out: String = text
-        .split_inclusive('\n')
-        .map(|line| {
-            let body = line.trim_end_matches(['\r', '\n']);
-            let trimmed = body.trim();
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                section = trimmed[1..trimmed.len() - 1].trim().to_string();
-            } else if section.eq_ignore_ascii_case(wanted) {
-                if let Some((name, value)) = trimmed.split_once('=') {
-                    if name.trim().eq_ignore_ascii_case(key) {
-                        if let Some(new) = replace(value.trim()) {
-                            changed = true;
-                            return format!("{new}{}", &line[body.len()..]);
-                        }
-                    }
+    let out = ini_lines(text)
+        .map(|(line, section, setting)| {
+            match setting.and_then(|(name, value)| replace(section, name, value)) {
+                Some(new) => {
+                    changed = true;
+                    let end = line.trim_end_matches(['\r', '\n']).len();
+                    format!("{new}{}", &line[end..])
                 }
+                None => line.to_string(),
             }
-            line.to_string()
         })
         .collect();
     changed.then_some(out)
+}
+
+/// The lines of an ini, each with its line ending, the section it is in, and
+/// the name and value when it sets one.
+fn ini_lines(text: &str) -> impl Iterator<Item = (&str, &str, Option<(&str, &str)>)> {
+    let mut section = "";
+    text.split_inclusive('\n').map(move |line| {
+        let body = line.trim_start_matches('\u{feff}').trim();
+        if let Some((name, _)) = body.strip_prefix('[').and_then(|b| b.split_once(']')) {
+            section = name.trim();
+            return (line, section, None);
+        }
+        let setting = body
+            .split_once('=')
+            .filter(|_| !body.starts_with([';', '#']))
+            .map(|(name, value)| (name.trim(), value.trim()));
+        (line, section, setting)
+    })
+}
+
+/// How a setting is told from others: names count without their case.
+fn ini_key(section: &str, name: &str) -> (String, String) {
+    (section.to_ascii_lowercase(), name.to_ascii_lowercase())
+}
+
+/// Every value an ini sets, the last one of a name set twice.
+fn ini_values(text: &str) -> BTreeMap<(String, String), &str> {
+    ini_lines(text)
+        .filter_map(|(_, section, setting)| {
+            setting.map(|(name, value)| (ini_key(section, name), value))
+        })
+        .collect()
 }
 
 /// The model files a network needs.
@@ -1141,8 +1322,8 @@ pub enum Ensured {
     NotEnabled,
     /// Installed and whole; add the launch env.
     Present(Entry),
-    /// Installed again (a game update or file check removed it); add the
-    /// launch env.
+    /// Installed again (a newer package came, or a game update or file check
+    /// removed it); add the launch env.
     Reinstalled(Entry),
     /// Off for this launch, nothing of the mod in the game folder.
     Skipped(String),
@@ -1225,6 +1406,7 @@ fn ensure_with(
     let whole = entry.install_dir == dir
         && same_package
         && entry.proxy == wanted
+        && !inis_wait(&dir)
         && package::unpacked(&ctx.root, &entry.package, entry.arch)
             .is_some_and(|pkg| verify_as(&pkg, &dir, entry.route, entry.proxy.as_deref()).is_ok());
     if whole {
@@ -1448,8 +1630,9 @@ mod tests {
 
     /// Emulates upstream `install.sh` at the pin: `remove` deletes what the
     /// manifest lists; a route first removes a previous install, writes the
-    /// manifest, then the files, and fails after writing when the package
-    /// has a `fail-with` file (as `patch_ini.py` would, part way).
+    /// manifest, then the files, sets what `patch_ini.py` sets, and fails
+    /// after writing when the package has a `fail-with` file (as
+    /// `patch_ini.py` would, part way).
     const INSTALL_SH: &str = r#"#!/bin/bash
 set -euo pipefail
 model_sha256=@AARDWOLD@
@@ -1477,7 +1660,7 @@ case "$route" in
   reshade-feeder-vulkan|reshade-feeder-dx9)
     for f in "$pkg"/reshade/* "$pkg"/vulkan/*; do
       n="$(basename "$f")"
-      [ "$n" = dxgi.dll ] && continue
+      [ "$n" = dxgi.dll ] || [ "$n" = ReShadePreset-d3d9.ini ] && continue
       pairs+=("$f|$n")
     done ;;
   optiscaler)
@@ -1492,6 +1675,12 @@ for p in "${pairs[@]}"; do
   src="${p%%|*}"; dst="${p#*|}"
   if [ -d "$src" ]; then mkdir -p "$dir/$dst"; cp -r "$src/." "$dir/$dst/"; else cp "$src" "$dir/$dst"; fi
 done
+if [ "$route" = reshade-feeder-dx9 ] && [ -e "$pkg/vulkan/ReShadePreset-d3d9.ini" ]; then
+  cp "$pkg/vulkan/ReShadePreset-d3d9.ini" "$dir/ReShadePreset.ini"
+fi
+if [ "$route" = optiscaler ]; then
+  sed -i 's/^LoadAsiPlugins=auto/LoadAsiPlugins=true/; s/^FGShortcutKey=auto/FGShortcutKey=-1/' "$dir/OptiScaler.ini"
+fi
 printf 'default\n' > "$dir/dlssnr-amd.ini"
 if [ "$model" = CC_SILVER_AARDWOLD_OPTIMIZED ]; then
   printf int4 > "$dir/dlssnr-amd/CC_SILVER_AARDWOLD_OPTIMIZED_INT4.bin"
@@ -1503,6 +1692,17 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
     /// A fake package tarball in `dir` (the [`package::LOCAL_ENV`] layout);
     /// returns `dir`.
     fn fake_package(dir: &Path, expect: &Expect, fail_with: Option<u8>) -> PathBuf {
+        fake_package_as(dir, "0.0.9", expect, fail_with, &[])
+    }
+
+    /// [`fake_package`] of a version, with files of its own.
+    fn fake_package_as(
+        dir: &Path,
+        version: &str,
+        expect: &Expect,
+        fail_with: Option<u8>,
+        own: &[(&str, &str)],
+    ) -> PathBuf {
         let src = tempfile::tempdir().unwrap();
         let p = src.path();
         let script = INSTALL_SH
@@ -1523,10 +1723,13 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         if let Some(code) = fail_with {
             write(&p.join("fail-with"), code.to_string().as_bytes());
         }
+        for (name, contents) in own {
+            write(&p.join(name), contents.as_bytes());
+        }
         std::fs::create_dir_all(dir).unwrap();
         let ok = Command::new("tar")
             .arg("-czf")
-            .arg(dir.join(package::asset_name("0.0.9", Arch::X86_64)))
+            .arg(dir.join(package::asset_name(version, Arch::X86_64)))
             .arg("-C")
             .arg(p)
             .arg(".")
@@ -1596,10 +1799,27 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
             ensure_with(&self.ctx, "local-game", &self.game, "Game.exe", found)
         }
 
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.ctx.root.join("logs/LOCAL-GAME.log")).unwrap_or_default()
+        }
+
         fn log_lines(&self) -> usize {
-            std::fs::read_to_string(self.ctx.root.join("logs/LOCAL-GAME.log"))
-                .map(|t| t.lines().count())
-                .unwrap_or(0)
+            self.log().lines().count()
+        }
+
+        /// From now on, this package is the one Ferestre wants.
+        fn pin(&self, version: &str, own: &[(&str, &str)]) {
+            let dir = self.tmp.path().join("pkgs");
+            std::fs::remove_dir_all(&dir).unwrap();
+            fake_package_as(&dir, version, &self.ctx.expect, None, own);
+        }
+
+        /// The next launch installs the package pinned last.
+        fn update(&self) {
+            match self.ensure(&[]) {
+                Ensured::Reinstalled(entry) => assert_eq!(Some(entry), self.entry()),
+                other => panic!("{other:?}"),
+            }
         }
 
         fn package_dir(&self) -> PathBuf {
@@ -2311,6 +2531,190 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         assert!(matches!(w.ensure(&[]), Ensured::Reinstalled(_)));
         assert_eq!(read(&w.game.join("dlssnr-amd.ini")), b"mine");
         assert_eq!(read(&w.game.join("dxgi.dll")), b"reshade dxgi");
+    }
+
+    const OPTI_INI: &str = "optiscaler/release/OptiScaler.ini";
+
+    #[test]
+    fn an_update_keeps_what_was_changed_in_optiscaler_ini() {
+        let w = World::new();
+        let old = "; 1\r\n[Upscalers]\r\nDx11Upscaler=auto\r\nDx12Upscaler=auto\r\n\
+                   [Menu]\r\nLightTheme=auto\r\nScale=auto\r\nShortcutKey=auto\r\n\
+                   FGShortcutKey=auto\r\n[Plugins]\r\nLoadAsiPlugins=auto\r\n";
+        w.pin("0.0.9", &[(OPTI_INI, old)]);
+        w.enable(Route::Optiscaler);
+        let ini = w.game.join(OPTISCALER_INI);
+        // As OptiScaler's own menu saves it.
+        let theirs = "; 1\r\n[Upscalers]\r\nDx11Upscaler = auto\r\nDx12Upscaler = ffx\r\n\
+                      [Menu]\r\nLightTheme = true\r\nScale = auto\r\nShortcutKey = 0x2D\r\n\
+                      FGShortcutKey = 0x23\r\n[Plugins]\r\nLoadAsiPlugins = true\r\n";
+        write(&ini, theirs.as_bytes());
+
+        let new = "; 2\r\n[Upscalers]\r\nDx12Upscaler=auto\r\nDx11Upscaler=fsr31\r\n\
+                   [Menu]\r\nTheme=auto\r\nScale=1.5\r\nShortcutKey=auto\r\n\
+                   FGShortcutKey=auto\r\n[Plugins]\r\nLoadAsiPlugins=auto\r\n";
+        w.pin("0.0.9.1", &[(OPTI_INI, new)]);
+        w.update();
+        assert_eq!(w.entry().unwrap().package, "0.0.9.1");
+        let merged = "; 2\r\n[Upscalers]\r\nDx12Upscaler=ffx\r\nDx11Upscaler=fsr31\r\n\
+                      [Menu]\r\nTheme=auto\r\nScale=1.5\r\nShortcutKey=0x2D\r\n\
+                      FGShortcutKey=-1\r\n[Plugins]\r\nLoadAsiPlugins=true\r\n";
+        assert_eq!(String::from_utf8(read(&ini)).unwrap(), merged);
+
+        assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+        assert_eq!(listing(&w.game.join(BACKUP_DIR)), vec![BACKUP_MANIFEST]);
+        disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+        assert_eq!(listing(&w.game), vec!["Game.exe"]);
+    }
+
+    #[test]
+    fn only_changed_values_go_into_a_newer_ini() {
+        // The new package has x=new; the install has set y.
+        let merged = |theirs: &str| {
+            with_their_values(
+                "[A]\nx=new\ny=set\n;x=c\n[B]\nx=auto\n",
+                "[A]\nx=new\ny=auto\n;x=c\n[B]\nx=auto\n",
+                theirs,
+                "[A]\nx=auto\ny=auto\nz=auto\n[B]\nx=auto\n",
+            )
+        };
+        let ini = |a: &str, b: &str| format!("[A]\nx={a}\ny=set\n;x=c\n[B]\nx={b}\n");
+        assert_eq!(merged("[A]\nx=auto\n[B]\nx=auto\n"), ini("new", "auto"));
+        assert_eq!(merged("[B]\nx=2\n"), ini("new", "2"));
+        assert_eq!(merged("[A]\nx=2\nx=3\n"), ini("3", "auto"));
+        assert_eq!(
+            merged("\u{feff}[a]\r\n X = 2 = 3 \r\n"),
+            ini("2 = 3", "auto")
+        );
+        // Set by the install, gone from the new version, only a comment.
+        assert_eq!(merged("[A]\ny=2\nz=2\n;x=2\n#x=2\n"), ini("new", "auto"));
+    }
+
+    #[test]
+    fn a_damaged_ini_gives_way_to_the_packages() {
+        let fresh = "[Menu]\nShortcutKey=0x24\nScale=auto\n";
+        for damaged in [
+            &b""[..],
+            &[0; 64],
+            b"[Menu]\nScale=\0\n",
+            b"\xff\xfe[\0",
+            b"[Me",
+        ] {
+            let w = World::new();
+            w.pin("0.0.9", &[(OPTI_INI, fresh)]);
+            w.enable(Route::Optiscaler);
+            write(&w.game.join(OPTISCALER_INI), damaged);
+            w.pin("0.0.9.1", &[(OPTI_INI, fresh)]);
+            w.update();
+            assert_eq!(read(&w.game.join(OPTISCALER_INI)), fresh.as_bytes());
+            let old = w.game.join(BACKUP_DIR).join("OptiScaler.ini.old");
+            assert_eq!(read(&old), damaged);
+            let log = w.log();
+            assert!(log.contains("ferestre: OptiScaler.ini is"), "{log}");
+            assert!(log.contains(&old.display().to_string()), "{log}");
+            assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+        }
+    }
+
+    #[test]
+    fn an_update_keeps_reshades_files_that_were_changed() {
+        const INI: &str = "reshade/ReShade.ini";
+        const PRESET: &str = "reshade/ReShadePreset.ini";
+        const DX9_PRESET: &str = "vulkan/ReShadePreset-d3d9.ini";
+        for route in [Route::ReshadeFeeder, Route::ReshadeFeederDx9] {
+            let w = World::new();
+            let (ini, preset) = (w.game.join("ReShade.ini"), w.game.join("ReShadePreset.ini"));
+            write(&ini, b"from before");
+            w.pin(
+                "0.0.9",
+                &[
+                    (INI, "a=1\n"),
+                    (PRESET, "p=1\n"),
+                    (DX9_PRESET, "p=1\n;dx9\n"),
+                ],
+            );
+            w.enable(route);
+            write(&ini, b"a=1\nmine=1\n");
+            w.pin(
+                "0.0.9.1",
+                &[(INI, "a=2\n"), (PRESET, "p=2\n"), (DX9_PRESET, "p=2\n")],
+            );
+            w.update();
+            assert_eq!(read(&ini), b"a=1\nmine=1\n", "{route}");
+            assert_eq!(read(&preset), b"p=2\n", "{route}");
+
+            // And from one update to the next.
+            write(&preset, b"p=mine\n");
+            w.pin(
+                "0.0.9.2",
+                &[(INI, "a=3\n"), (PRESET, "p=3\n"), (DX9_PRESET, "p=3\n")],
+            );
+            w.update();
+            assert_eq!(read(&ini), b"a=1\nmine=1\n", "{route}");
+            assert_eq!(read(&preset), b"p=mine\n", "{route}");
+            disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+            assert_eq!(read(&ini), b"from before", "{route}");
+            assert_eq!(listing(&w.game), vec!["Game.exe", "ReShade.ini"], "{route}");
+        }
+    }
+
+    #[test]
+    fn settings_outlast_an_install_that_failed_or_was_cut_off() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let ini = w.game.join("ReShade.ini");
+        write(&ini, b"mine=1\n");
+        w.pin("0.0.9.1", &[("fail-with", "1")]);
+        for _ in 0..2 {
+            assert!(matches!(w.ensure(&[]), Ensured::Skipped(_)));
+            assert!(!ini.exists());
+        }
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        assert_eq!(read(&ini), b"mine=1\n");
+
+        // Ferestre was killed, and its install.sh ran to the end alone.
+        write(&waiting(&w.game, "ReShade.ini"), b"mine=2\n");
+        write(&w.game.join(BACKUP_DIR).join(KEPT_INI), b"mine");
+        w.update();
+        assert_eq!(read(&ini), b"mine=2\n");
+        assert_eq!(read(&w.game.join(INI)), b"mine");
+        assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+    }
+
+    #[test]
+    fn another_route_starts_with_the_packages_settings() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let ini = w.game.join("ReShade.ini");
+        write(&ini, b"mine=1\n");
+        // A failed update, so that the settings wait.
+        w.pin("0.0.9.1", &[("fail-with", "1")]);
+        assert!(matches!(w.ensure(&[]), Ensured::Skipped(_)));
+        w.pin("0.0.9.1", &[]);
+        disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+        w.enable(Route::ReshadeFeederVulkan);
+        assert_eq!(read(&ini), b"package ini");
+        assert!(!w.log().contains("ferestre:"));
+    }
+
+    #[test]
+    fn settings_from_a_package_that_is_gone_are_only_put_aside() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        write(&w.game.join("ReShade.ini"), b"mine=1\n");
+        std::fs::remove_dir_all(w.package_dir()).unwrap();
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        assert_eq!(read(&w.game.join("ReShade.ini")), b"package ini");
+        let old = w.game.join(BACKUP_DIR).join("ReShade.ini.old");
+        assert_eq!(read(&old), b"mine=1\n");
+        let log = w.log();
+        assert!(
+            log.contains("the package that installed it is gone"),
+            "{log}"
+        );
+        assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
     }
 
     #[test]
