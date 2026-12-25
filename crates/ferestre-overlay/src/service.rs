@@ -681,6 +681,7 @@ impl Workers {
                 &send,
                 Update {
                     stop: Some(stop),
+                    stop_of: Some(id),
                     ..Update::default()
                 },
             );

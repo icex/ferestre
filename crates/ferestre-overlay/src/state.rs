@@ -183,6 +183,10 @@ pub struct Update {
     pub unlocked_in: Option<String>,
     pub picture: Option<Picture>,
     pub stop: Option<Stop>,
+    /// The launch that was asked to stop. Without one it is that of the game in
+    /// front.
+    #[serde(skip)]
+    pub stop_of: Option<String>,
     /// Percent, and whether it is charging. For tests; otherwise it is read
     /// from the system.
     pub battery: Option<(u8, bool)>,

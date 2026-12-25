@@ -944,7 +944,9 @@ impl Ui {
             state.player_name = update.player_name;
             touched.push(Kind::Session);
         }
-        if update.stop.is_some() {
+        let shown = state.launch.as_ref().map(|launch| &launch.id);
+        let is_shown = update.stop_of.is_none() || update.stop_of.as_ref() == shown;
+        if update.stop.is_some() && is_shown {
             state.stop = update.stop;
             touched.push(Kind::Session);
         }

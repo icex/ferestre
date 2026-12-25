@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferestre_core::frames::Reading;
 use gtk::prelude::*;
@@ -586,6 +586,12 @@ fn graph_top(highest: f64) -> f64 {
     .unwrap_or_else(|| (highest * 1.05 / 500.0).ceil() * 500.0)
 }
 
+/// How many of the graph's points, two a second, are missing after this long.
+fn missed(since: Duration) -> usize {
+    let points = since.as_millis() / 500;
+    points.saturating_sub(1).min(POINTS as u128) as usize
+}
+
 pub struct Performance {
     pub root: gtk::Box,
     /// What stays on screen when it is pinned.
@@ -603,7 +609,9 @@ pub struct Performance {
     graph: Graph,
     top: gtk::Label,
     chosen: Cell<usize>,
+    /// Of the last minute, with gaps where nobody looked.
     history: RefCell<VecDeque<Option<Rate>>>,
+    added: Cell<Option<Instant>>,
     now: Cell<Counted>,
 }
 
@@ -690,6 +698,7 @@ impl Performance {
             top,
             chosen: Cell::new(0),
             history: RefCell::default(),
+            added: Cell::new(None),
             now: Cell::new(Counted::Waiting),
         });
         for (index, (button, _)) in performance.stats.iter().enumerate() {
@@ -707,20 +716,23 @@ impl Performance {
     /// For another game.
     pub fn forget(&self) {
         self.history.borrow_mut().clear();
+        self.added.set(None);
         // Not Missing: nobody has looked yet.
         self.now.set(Counted::Waiting);
     }
 
-    /// Half a second has passed.
+    /// Half a second has passed, or more if nobody looked in between.
     pub fn add(&self, counted: Counted) {
+        let last = self.added.replace(Some(Instant::now()));
+        let missed = last.map_or(0, |last| missed(last.elapsed()));
         let mut history = self.history.borrow_mut();
-        if history.len() == POINTS {
-            history.pop_front();
-        }
+        history.extend(std::iter::repeat_n(None, missed));
         history.push_back(match counted {
             Counted::Live(rate) => Some(rate),
             _ => None,
         });
+        let too_old = history.len().saturating_sub(POINTS);
+        history.drain(..too_old);
         drop(history);
         self.now.set(counted);
     }
@@ -1490,6 +1502,15 @@ mod tests {
         assert_eq!(age_text(3 * 3600 + 125), "3 h 2 min ago");
         assert_eq!(age_text(24 * 3600), "1 day ago");
         assert_eq!(age_text(60 * 24 * 3600), "60 days ago");
+    }
+
+    #[test]
+    fn the_graph_has_a_gap_where_nobody_looked() {
+        assert_eq!(missed(Duration::from_millis(500)), 0);
+        // The timer is late now and then.
+        assert_eq!(missed(Duration::from_millis(900)), 0);
+        assert_eq!(missed(Duration::from_secs(5)), 9);
+        assert_eq!(missed(Duration::from_secs(3600)), POINTS);
     }
 
     #[test]

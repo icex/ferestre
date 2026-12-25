@@ -24,7 +24,12 @@ fn library() -> OsString {
 }
 
 pub fn library_loads() -> bool {
-    let Ok(name) = CString::new(library().as_bytes()) else {
+    let library = library();
+    // LD_PRELOAD cannot name such a file.
+    if library.as_bytes().iter().any(|byte| b": ".contains(byte)) {
+        return false;
+    }
+    let Ok(name) = CString::new(library.as_bytes()) else {
         return false;
     };
     unsafe { !libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL).is_null() }
