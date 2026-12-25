@@ -298,6 +298,11 @@ def check_reading_and_changing(f):
     window.close()
 
 
+def written(field):
+    # Not up to -1: GTK 4.14 answers that with nothing, whatever the field holds.
+    return s.Atspi.Text.get_text(field, 0, s.Atspi.Text.get_character_count(field))
+
+
 def check_send_failure(f):
     f.faults(**{"send-message": {"code": "forbidden", "outcome": "not-done"}})
     window = f.start()
@@ -307,15 +312,52 @@ def check_send_failure(f):
     for letter in "draft":
         window.key(ord(letter))
     window.click("Send")
-    window.shows("Message not sent")
+    window.shows("Message to Zinc Otter not sent")
     field = window.nodes(role="text", name="Message")[0]
-    s.check(s.Atspi.Text.get_text(field, 0, -1) == "draft", "a refused message stays editable")
+    s.check(written(field) == "draft", "a refused message stays editable")
     window.key(ESCAPE)
     window.click(MAPLE)
     window.on("Message")
     field = window.nodes(role="text", name="Message")[0]
-    s.check(not s.Atspi.Text.get_text(field, 0, -1), "a draft stays out of another chat")
+    s.check(not written(field), "a draft stays out of another chat")
     s.check(len(f.asked(ANNA, "send-message")) == 1, "no automatic retry")
+    window.close()
+
+
+def check_busy_person(f):
+    """While something is being done with somebody, their profile never has the
+    buttons of the one who was on it before, and Send does not pretend to work."""
+    def profile(name):
+        window.click(name)
+        window.click("View profile")
+        window.button("Open profile on Xbox.com")
+
+    def can_send():
+        return window.button("Send").get_state_set().contains(s.Atspi.StateType.SENSITIVE)
+
+    f.faults(unfavorite={"wait": 12})
+    window = f.start()
+    window.open()
+    profile(COMET)
+    window.click("Unfavorite")
+    window.wait(lambda r: f.asked(ANNA, "unfavorite"), "the change to begin")
+    window.click(COMET)
+    window.on("Message")
+    window.key(ord("x"))
+    s.check(not can_send(), "nothing can be sent to somebody who is busy")
+    profile(OTTER)
+    window.button("Block")
+    profile(COMET)
+    s.check(not window.nodes(role="button", name="Block"), "no button of the one who was here before")
+    window.shows("Slow Comet is no longer a favorite.")
+    window.click("Block")
+    window.shows("Block Slow Comet?")
+    window.key(ESCAPE)
+    window.hides("Block Slow Comet?")
+    window.click(COMET)
+    window.on("Message")
+    window.key(ord("x"))
+    window.wait(lambda r: can_send(), "Send to work again")
     window.close()
 
 
@@ -781,8 +823,8 @@ def main():
     elif args.sign_out:
         checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out, check_window_that_dies]
     else:
-        checks = [check_reading_and_changing, check_send_failure, check_reads_only_what_is_seen, check_xbox_page, check_switching,
-                  check_troubles, check_many]
+        checks = [check_reading_and_changing, check_send_failure, check_busy_person, check_reads_only_what_is_seen,
+                  check_xbox_page, check_switching, check_troubles, check_many]
     s.Atspi.init()
     manager = start_window_manager()
     try:

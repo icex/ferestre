@@ -1,5 +1,5 @@
 //! The same one-to-one text field for the launcher and the overlay.
-use ferestre_core::bar::social::people::{Command, PersonId, View};
+use ferestre_core::bar::social::people::{text_problem, Command, PersonId, View};
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,6 +9,8 @@ pub struct Composer {
     pub entry: gtk::Entry,
     pub send: gtk::Button,
     peer: RefCell<Option<PersonId>>,
+    /// Whether a message to them could go out now.
+    ready: Cell<bool>,
     submitted: Cell<Option<(u64, u64)>>,
 }
 
@@ -30,6 +32,7 @@ impl Composer {
             entry,
             send,
             peer: RefCell::default(),
+            ready: Cell::default(),
             submitted: Cell::default(),
         });
         let weak = Rc::downgrade(&composer);
@@ -50,12 +53,12 @@ impl Composer {
 
     fn update_button(&self) {
         let text = self.entry.text();
-        let long = text.chars().count() > 256;
+        let problem = text_problem(&text);
+        let is_whole = problem.is_none() && !text.trim().is_empty();
         self.send
-            .set_sensitive(self.entry.is_editable() && !long && !text.trim().is_empty());
-        self.entry
-            .set_tooltip_text(long.then_some("Messages can have up to 256 characters"));
-        if long {
+            .set_sensitive(self.ready.get() && self.entry.is_editable() && is_whole);
+        self.entry.set_tooltip_text(problem);
+        if problem.is_some() {
             self.entry.add_css_class("error");
         } else {
             self.entry.remove_css_class("error");
@@ -68,13 +71,16 @@ impl Composer {
         self.entry.set_text("");
     }
 
-    pub fn draw(&self, view: &View, peer: Option<&PersonId>) {
-        let peer = peer.filter(|id| view.can_write(id));
+    /// For the chat that is open. What was typed for somebody stays while other
+    /// pages are shown, up to the chat of another person.
+    pub fn draw(&self, view: &View, peer: &PersonId) {
+        let peer = Some(peer).filter(|id| view.can_write(id));
         if self.peer.borrow().as_ref() != peer {
             self.reset();
             self.peer.replace(peer.cloned());
         }
         self.root.set_visible(peer.is_some());
+        self.ready.set(peer.is_some_and(|id| view.takes_text(id)));
         // A redraw can arrive before the worker has even seen the command.
         if let Some((attempt, sent)) = self.submitted.get() {
             if view.attempt == attempt || view.sending {

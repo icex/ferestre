@@ -295,6 +295,7 @@ fn friends_are_grouped_sorted_and_searched() {
     let person = |number| view.person(&id(number)).unwrap();
     assert_eq!(person(CAT).line(), "Sandbox Harbour");
     assert_eq!(person("2500000000000005").line(), "Offline");
+    assert_eq!(person(KITE).line(), "");
     assert_eq!(person(MAPLE).badge(), Badge::FavoriteOnline);
     assert_eq!(person(KITE).suffix(), Some("#77"));
     assert!(person(AMBER).has_open_party());
@@ -1091,6 +1092,128 @@ fn send_once_and_read_back_from_the_same_player() {
     });
     assert_eq!(client.count(ANNA, "send-message"), 1);
     assert!(!files_with(&client.path("cache"), "Salut"));
+}
+
+#[test]
+fn only_a_text_that_can_go_out_now_is_taken() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(COMET)));
+    session.show(&[Part::Chat]);
+    let open = session.view("open", |v| v.takes_text(&id(COMET)));
+    assert!(open.send_text(&id(COMET), "Hi\nthere").is_some());
+    assert!(!open.takes_text(&id(MAPLE)), "another chat is open");
+    assert_eq!(text_problem(&"é".repeat(256)), None);
+    for text in ["a".repeat(257), "bell\u{7}".into(), "\u{85}".into()] {
+        assert!(text_problem(&text).is_some(), "{text:?}");
+        assert!(open.send_text(&id(COMET), &text).is_none(), "{text:?}");
+    }
+    // While something else is being done with them.
+    client.rules(json!({"unfavorite": {"wait": 0.5}}));
+    session.press(&open.menu(&id(COMET)).concat(), "Unfavorite");
+    let busy = session.view("busy", |v| v.busy.contains(&id(COMET)));
+    assert!(busy.can_write(&id(COMET)) && !busy.takes_text(&id(COMET)));
+    assert!(busy.send_text(&id(COMET), "Hi").is_none());
+    session.view("done", |v| v.takes_text(&id(COMET)));
+}
+
+#[test]
+fn a_message_that_was_not_sent_says_to_whom_and_blames_nobody_by_guess() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(COMET)));
+    session.show(&[Part::Chat]);
+    let mut view = session.view("open", |v| v.takes_text(&id(COMET)));
+    for (rule, starts) in [
+        (
+            json!({"code": "forbidden", "outcome": "not-done"}),
+            "Message to Slow Comet not sent. Xbox's privacy and safety settings",
+        ),
+        (
+            json!({"code": "refused", "outcome": "not-done"}),
+            "Message to Slow Comet not sent. ",
+        ),
+        (
+            json!({"code": "timeout"}),
+            "Delivery to Slow Comet uncertain. ",
+        ),
+    ] {
+        client.rules(json!({"send-message": rule}));
+        session
+            .people
+            .send(view.send_text(&id(COMET), "Hi").unwrap());
+        let notice = session.notice();
+        assert!(notice.text.starts_with(starts), "{}", notice.text);
+        assert!(!notice.good && !notice.text.contains(".."));
+        let attempt = view.attempt;
+        view = session.view("ready again", |v| {
+            v.attempt > attempt && v.takes_text(&id(COMET))
+        });
+    }
+}
+
+#[test]
+fn messages_go_out_again_after_signing_in_again() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(MAPLE)));
+    session.show(&[Part::Chat]);
+    let open = session.view("open", |v| v.takes_text(&id(MAPLE)));
+    // The sign-in goes while the first message is on its way.
+    client.rules(json!({"send-message": {"wait": 1}, "friends": {"code": "signed-out"}}));
+    session
+        .people
+        .send(open.send_text(&id(MAPLE), "Hi").unwrap());
+    session.view("sending", |v| v.sending);
+    session.show(&[Part::Chat, Part::Friends]);
+    let gone = session.view("signed out", |v| {
+        v.friends.failure == Some(Failure::SignedOut)
+    });
+    assert!(gone.attempt > open.attempt && !gone.sending);
+
+    client.rules(json!({}));
+    session.people.send(Command::Refresh);
+    session.people.send(Command::OpenChat(id(MAPLE)));
+    let view = session.view("signed in again", |v| {
+        v.friends.status == Status::Ready && v.takes_text(&id(MAPLE))
+    });
+    assert_eq!(view.player.as_deref(), Some("Anna"));
+}
+
+#[test]
+fn a_message_that_fails_after_a_change_of_player_is_told_without_names() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    for (code, outcome, starts) in [
+        (
+            "refused",
+            "not-done",
+            "The previous Player's message was not sent.",
+        ),
+        (
+            "network",
+            "unknown",
+            "Delivery of the previous Player's message is uncertain. ",
+        ),
+    ] {
+        client.rules(json!({"send-message": {"wait": 0.5, "code": code, "outcome": outcome}}));
+        session.people.send(Command::OpenChat(id(COMET)));
+        session.show(&[Part::Chat]);
+        let view = session.view("open", |v| v.takes_text(&id(COMET)));
+        session
+            .people
+            .send(view.send_text(&id(COMET), "Hi").unwrap());
+        session.view("sending", |v| v.sending);
+        session.people.set_player(Some(BEN.into()));
+        let notice = session.notice();
+        assert!(notice.text.starts_with(starts), "{}", notice.text);
+        assert!(notice.person.is_none() && !notice.good);
+        session.people.set_player(Some(ANNA.into()));
+    }
 }
 
 #[test]

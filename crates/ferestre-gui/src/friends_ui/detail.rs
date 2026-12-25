@@ -248,6 +248,14 @@ impl ChatPage {
             && adjustment.value() < adjustment.page_size() * 0.5
     }
 
+    /// For another Player: nothing of what was written stays.
+    pub fn forget(&self) {
+        self.of.replace(None);
+        self.composer.reset();
+        self.drawn.borrow_mut().clear();
+        empty(&self.messages);
+    }
+
     pub fn draw(&self, view: &View, id: &PersonId, player: &str, art: &Rc<Art>) {
         if self.of.borrow().as_ref() != Some(id) {
             self.of.replace(Some(id.clone()));
@@ -267,7 +275,7 @@ impl ChatPage {
         say(&self.aside, &person.map(rows::aside).unwrap_or_default());
         let line = person.filter(|person| person.friend == Some(true));
         say(&self.line, line.map_or("", Person::line));
-        self.composer.draw(view, Some(id));
+        self.composer.draw(view, id);
         say(
             &self.why,
             if !view.messaging {
@@ -509,7 +517,8 @@ impl CardPage {
     }
 
     pub fn draw(&self, view: &View, id: &PersonId, narrow: bool, art: &Rc<Art>) {
-        if self.of.replace(Some(id.clone())).as_ref() != Some(id) {
+        let is_another = self.of.replace(Some(id.clone())).as_ref() != Some(id);
+        if is_another {
             self.scroll.vadjustment().set_value(0.0);
         }
         let person = view.person(id);
@@ -571,8 +580,9 @@ impl CardPage {
         let is_busy = view.busy.contains(id);
         self.busy.set_visible(is_busy);
         self.busy.set_spinning(is_busy);
-        // As in a row: buttons stay while one of them is at work.
-        if !is_busy || self.items.borrow().0.is_empty() {
+        // As in a row: buttons stay while one of them is at work, but never
+        // those of somebody else.
+        if is_another || !is_busy || self.items.borrow().0.is_empty() {
             let items: Vec<Item> = view.card_menu(id).into_iter().flatten().collect();
             self.draw_buttons(items, narrow);
         }

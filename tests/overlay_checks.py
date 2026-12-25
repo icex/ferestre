@@ -84,6 +84,14 @@ class Tree:
                     continue  # As in nodes().
         return None, None
 
+    def text(self, name):
+        """What is written in the field with this name."""
+        kind, text = self.Atspi.StateType, self.Atspi.Text
+        for node, states in self.nodes():
+            if node.get_name() == name and states.contains(kind.SHOWING) and node.get_role_name() == 'text':
+                return text.get_text(node, 0, text.get_character_count(node))
+        return None
+
     def sensitive(self, name):
         kind = self.Atspi.StateType
         return [states.contains(kind.SENSITIVE) for node, states in self.nodes()

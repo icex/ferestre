@@ -750,6 +750,25 @@ def friends_send(rig):
     rig.pad.press('a')
     rig.check('controller sends the new draft once', soon(lambda: len(page.asked('send-message')) == 2)
               and page.asked('send-message')[-1][3]['text'] == 'q', page.asked('send-message'))
+
+    # One that Xbox refuses is still there after a look at the other pages.
+    page.rules(send_message={'code': 'forbidden', 'outcome': 'not-done'})
+    rig.check('the field is empty again', soon(lambda: page.tree.text('Message') == ''), page.tree.text('Message'))
+    page.go('Message', 'left', 3)
+    for key in ('a', 'm', 'b', 'enter'):
+        rig.key(key)
+    rig.check('a refused message says whom it was for', page.sees('Message to QuietMaple not sent'),
+              page.tree.names())
+    rig.pad.press('b')
+    rig.check('back leads to the list', page.go('QuietMaple'), page.focus())
+    rig.pad.press('a')
+    rig.check('and its text is still in the field', soon(lambda: page.tree.text('Message') == 'amb'),
+              page.tree.text('Message'))
+    rig.pad.press('b')
+    page.go('Zinc Otter')
+    rig.pad.press('a')
+    rig.check('but not in the chat of somebody else', page.sees('Zinc Otter')
+              and soon(lambda: page.tree.text('Message') == ''), page.tree.text('Message'))
     page.end()
 
 

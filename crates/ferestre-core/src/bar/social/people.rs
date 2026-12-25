@@ -19,8 +19,9 @@
 //! drops all of it at once, also the answers and the presses still on their
 //! way.
 //!
-//! Party actions open Xbox's
-//! own page, see [`super::super::xbox_page`], and their words say so.
+//! A message goes out once, from the open chat ([`View::send_text`]). Whether it
+//! arrived is not guessed: the chat is read again. Party actions open Xbox's own
+//! page, see [`super::super::xbox_page`], and their words say so.
 //!
 //! No ID gets into a log, an error, an argument or a text to show: the types
 //! that hold one do not print it.
@@ -182,7 +183,8 @@ impl Person {
         matches!(self.state, Some(Online::Online | Online::Away))
     }
 
-    /// The second line of a row.
+    /// The second line of a row. A friend whose state is not known is listed
+    /// under "Offline". For anybody else that would be a guess.
     pub fn line(&self) -> &str {
         let given = self.presence.as_deref().unwrap_or_default();
         let given = given.strip_suffix(':').unwrap_or(given).trim_end();
@@ -190,7 +192,9 @@ impl Person {
             _ if !given.is_empty() => given,
             Some(Online::Online) => "Online",
             Some(Online::Away) => "Away",
-            _ => "Offline",
+            Some(Online::Offline) => "Offline",
+            _ if self.friend == Some(true) => "Offline",
+            _ => "",
         }
     }
 
@@ -675,23 +679,35 @@ impl fmt::Debug for Draft {
     }
 }
 
+/// Why Xbox would not take this text as a message, for whoever is typing it.
+/// An empty one is no mistake, although it cannot be sent either.
+pub fn text_problem(text: &str) -> Option<&'static str> {
+    let is_odd = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
+    if text.chars().count() > 256 {
+        Some("Messages can have up to 256 characters")
+    } else if text.chars().any(is_odd) {
+        Some("Messages cannot have control characters")
+    } else {
+        None
+    }
+}
+
 impl View {
     pub fn can_write(&self, id: &PersonId) -> bool {
         self.messaging && id.0 != "0" && self.person(id).and_then(|p| p.blocked) != Some(true)
     }
 
+    /// Whether a message to them can go out now, and not only at some time.
+    pub fn takes_text(&self, id: &PersonId) -> bool {
+        !self.sending
+            && !self.busy.contains(id)
+            && self.support == Support::Ready
+            && self.can_write(id)
+            && self.chat.as_ref().is_some_and(|chat| chat.person == *id)
+    }
+
     pub fn send_text(&self, id: &PersonId, text: &str) -> Option<Command> {
-        if self.sending
-            || self.busy.contains(id)
-            || self.support != Support::Ready
-            || !self.can_write(id)
-            || self.chat.as_ref()?.person != *id
-            || text.trim().is_empty()
-            || text.chars().count() > 256
-            || text
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-        {
+        if !self.takes_text(id) || text.trim().is_empty() || text_problem(text).is_some() {
             return None;
         }
         Some(Command::SendText(Draft {

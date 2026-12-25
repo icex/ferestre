@@ -325,7 +325,16 @@ impl Worker {
                     None => self.learnt.clear(),
                 },
                 what if epoch == self.own.epoch => self.handle(what),
-                // For, or about, a Player who is not shown any more.
+                // The rest is for, or about, a Player who is not shown any more.
+                What::Sent(_, Err(error)) => {
+                    let text = if error.unknown {
+                        "Delivery of the previous Player's message is uncertain. \
+                         Check their chat before sending it again."
+                    } else {
+                        "The previous Player's message was not sent."
+                    };
+                    self.notice(None, false, text.into());
+                }
                 _ => {}
             }
         }
@@ -592,14 +601,21 @@ impl Worker {
                             self.own.send_after =
                                 Some(Instant::now() + self.tools.timing.seconds(wait));
                         }
+                        let name = self.own.view.name(&id);
                         let text = if error.unknown {
-                            "Delivery uncertain. Check the chat before sending again.".into()
+                            format!(
+                                "Delivery to {name} uncertain. \
+                                 Check the chat before sending again."
+                            )
                         } else if error.failed.failure == Failure::Forbidden {
-                            "Message not sent. Xbox does not allow text chat with this person."
-                                .into()
+                            // Theirs or the Player's: the client does not say.
+                            format!(
+                                "Message to {name} not sent. \
+                                 Xbox's privacy and safety settings do not allow it."
+                            )
                         } else {
                             format!(
-                                "Message not sent. {}.",
+                                "Message to {name} not sent. {}.",
                                 error.failed.failure.message().trim_end_matches('.')
                             )
                         };
@@ -1002,8 +1018,13 @@ impl Worker {
                 epoch: own.epoch,
                 support: Support::Ready,
                 page_known: own.view.page_known,
+                // Whoever sent a message waits for these to change.
+                attempt: own.view.attempt,
+                sent: own.view.sent,
                 ..View::default()
             },
+            // What the client can do is not known any more either.
+            probe_at: Some(Instant::now()),
             ..Own::default()
         };
         let timing = self.tools.timing;

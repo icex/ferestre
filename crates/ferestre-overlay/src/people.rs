@@ -1389,9 +1389,11 @@ impl People {
         }
         let has_menu = person.is_some_and(|id| !self.menu_of(view, id).is_empty());
         self.more.set_visible(has_menu);
-        self.composer.draw(view, person);
+        if let Some(id) = person {
+            self.composer.draw(view, id);
+        }
         self.foot
-            .set_visible(is_open && self.composer.root.get_visible());
+            .set_visible(is_open && person.is_some() && self.composer.root.get_visible());
         if had_focus && self.focus().is_none_or(|focus| !focus.is_mapped()) {
             self.back.grab_focus();
         }

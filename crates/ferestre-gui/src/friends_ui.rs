@@ -460,7 +460,7 @@ impl Page {
         }
         self.view.replace(Arc::default());
         self.open.borrow_mut().clear();
-        self.chat.composer.reset();
+        self.chat.forget();
         self.chat_told.replace(None);
         self.card_told.replace(None);
         self.read_told.replace(None);

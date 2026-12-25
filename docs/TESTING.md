@@ -600,7 +600,7 @@ accounts with invented people, requests, chats, parties and invites. To use both
 in a test of a view, make a folder for the run and in it
 
 - a link `client` to `fake-social-client.sh`: that is the client's program,
-- `capabilities` with `"friends-v1","social-v2"`,
+- `capabilities` with `"friends-v1","social-v2","send-message-v1"`,
 - `profiles` with
   `{"id":"abababababababababababababababab","label":"Anna"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","label":"Ben"}`.
 
