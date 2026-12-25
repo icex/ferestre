@@ -27,7 +27,9 @@ profiles=json.loads((root/'profiles.json').read_text())
 with (root/'client.log').open('a') as log:log.write(json.dumps({'args':args,'profile':profile})+'\n')
 command=args[0]
 if command=='migrate-accounts': print('{}')
-elif command=='account-profiles':print(json.dumps(profiles))
+elif command=='account-profiles':
+ if (root/'no-profiles').exists():sys.exit(1)
+ print(json.dumps(profiles))
 elif command=='account':
  p=next(p for p in profiles['profiles'] if p['id']==profile)
  if not p['signed_in']:sys.exit(1)
@@ -309,6 +311,25 @@ def main():
         s.wait_for(app,lambda root:not s.find_all(root,role="frame",name="Accounts"),"Accounts dialog closes",time.monotonic()+10)
         s.click_named(frame,"Close")
         s.check(gui.wait(timeout=10)==0,"signed-out restart closes")
+        # A client that does not say which account it is signed in with, and a chat that may be this account's.
+        profiles["profiles"][0]["signed_in"]=True
+        write(home/"profiles.json",json.dumps(profiles))
+        write(home/"no-profiles","")
+        write(home/"state/ferestre/chat"/PLAYER/"cookies","sign-in")
+        gui=windows.start([home/"bin/ferestre-gui"],env,"without profiles",stdout=None)
+        app=s.find_app(gui.pid,time.monotonic()+20)
+        frame=s.wait_for(app,lambda root:next(iter(s.find_all(root,role="frame",name="Ferestre")),None),"window without profiles",time.monotonic()+20)
+        s.click(s.wait_for(frame,lambda root:next(iter(s.find_all(root,role="button",name_contains="Owner Fixture")),None),"account button without profiles",time.monotonic()+20))
+        s.wait_for(app,lambda root:s.find_all(root,name="Sign out"),"account menu without profiles",time.monotonic()+20)
+        s.click_named(app,"Sign out")
+        s.wait_for(app,lambda root:s.find_all(root,name="Sign out?"),"sign-out confirmation without profiles",time.monotonic()+20)
+        s.click_named(app,"Sign out")
+        s.wait_for(frame,lambda root:any("the client did not say which account it is" in t for t in s.texts(root)),"the window says that sign-ins may be left",time.monotonic()+20)
+        s.wait_for(frame,lambda root:not json.loads((home/"profiles.json").read_text())["profiles"][0]["signed_in"],"sign-out without profiles",time.monotonic()+20)
+        chat=[json.loads(line)["args"] for line in (home/"chat.log").read_text().splitlines()]
+        s.check(chat[3:]==[["--forget-player","none"]],"only the chat of games without a Player is forgotten")
+        s.click_named(frame,"Close")
+        s.check(gui.wait(timeout=10)==0,"window without profiles closes")
         passed=True
     finally:
         if gui is not None and gui.poll() is None:

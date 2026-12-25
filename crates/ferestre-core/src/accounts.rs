@@ -3,7 +3,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::Duration;
 
 pub const CAPABILITY: &str = "xgameruntime.store-player-accounts";
 pub const CLIENT_CAPABILITY: &str = "store-player-accounts";
@@ -75,11 +76,26 @@ pub fn parse_profiles(bytes: &[u8]) -> Result<Profiles> {
     Ok(profiles)
 }
 
+/// Asks the client, however long it takes: it may be waiting for somebody in
+/// front of a terminal to unlock the keychain.
 pub fn fetch(client: &Path) -> Result<Profiles> {
-    let output = Command::new(client)
-        .args(["account-profiles", "--json"])
-        .output()
-        .context("Cannot read account profiles")?;
+    answered(question(client).output())
+}
+
+/// The same for the background, where nobody waits for it: a client without an
+/// answer by then is ended.
+pub fn fetch_within(client: &Path, limit: Duration) -> Result<Profiles> {
+    answered(crate::deadline::output(&mut question(client), limit))
+}
+
+fn question(client: &Path) -> Command {
+    let mut command = Command::new(client);
+    command.args(["account-profiles", "--json"]);
+    command
+}
+
+fn answered(output: std::io::Result<Output>) -> Result<Profiles> {
+    let output = output.context("Cannot read account profiles")?;
     if !output.status.success() {
         bail!("Cannot read account profiles; update the client and check that your keychain is unlocked");
     }

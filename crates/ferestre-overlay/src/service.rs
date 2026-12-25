@@ -31,6 +31,7 @@ use ferestre_core::bar::social::people::{self, People, View};
 use ferestre_core::bar::social::{self, Social, SocialCommand};
 use ferestre_core::bar::trigger::{Button, Shortcut};
 use ferestre_core::bar::Launch;
+use ferestre_core::deadline::CLIENT_QUESTION;
 use ferestre_core::paths::Paths;
 use ferestre_core::presence;
 use ferestre_core::settings;
@@ -267,7 +268,7 @@ impl Workers {
         default.number += 1;
         let (number, client, send) = (default.number, self.client.clone(), self.send.clone());
         std::thread::spawn(move || {
-            let answer = accounts::fetch(&client).map_err(drop);
+            let answer = accounts::fetch_within(&client, CLIENT_QUESTION).map_err(drop);
             let is = answer.map(|all| presence::player(&all, None).map(|p| p.id.clone()));
             let _ = send.unbounded_send(Control::News(News::Default(number, is)));
         });

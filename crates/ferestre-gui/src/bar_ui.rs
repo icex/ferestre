@@ -363,9 +363,10 @@ fn runtime_dir(paths: &Paths) -> Option<PathBuf> {
 
 /// Before an account signs out: ends its chat in the bar, with a call in it,
 /// and deletes what that kept for it, its lists and the pictures. `None` is an
-/// account the window cannot name yet, but the client may. Give what this
-/// returns to [`sign_out_ended`] once the client is done, and the client's
-/// command to [`SigningOut::share`].
+/// account the window cannot name yet, but the client may. Without a name
+/// everybody's lists go, and the chat of games without a Player: an older
+/// client has no names for any. Give what this returns to [`sign_out_ended`]
+/// once the client is done, and the client's command to [`SigningOut::share`].
 pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>) -> SigningOut {
     let leaving = friends_ui::signs_out(ui, player.clone());
     let Some(paths) = ui.model.borrow().paths.clone() else {
@@ -378,7 +379,11 @@ pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>
     let client = client.to_path_buf();
     let known = player.clone();
     let forgotten = gio::spawn_blocking(move || {
-        let player = player.or_else(|| accounts::fetch(&client).ok()?.default_profile);
+        let named = match player {
+            Some(player) => Ok(Some(player)),
+            None => fetch_profiles(&client).map(|profiles| profiles.default_profile),
+        };
+        let player = named.as_ref().ok().cloned().flatten();
         let runtime = runtime_dir(&paths);
         // First: a game may start at any time.
         let begun = (runtime.as_deref())
@@ -389,8 +394,15 @@ pub(crate) async fn forget_player(ui: &Ui, client: &Path, player: Option<String>
             None
         });
         let chat = chat::forget(runtime.as_deref(), &chat::program(), player.as_deref());
+        let others = match named {
+            Err(error) if chat::has_players(paths.state_dir()) => {
+                eprintln!("which account signs out is not known: {error:#}");
+                Err("the client did not say which account it is".into())
+            }
+            _ => Ok(()),
+        };
         let lists = forget_lists(&paths, player.as_deref());
-        (vec![lists, chat], player, for_bar)
+        (vec![lists, chat, others], player, for_bar)
     })
     .await;
     let (forgotten, player, for_bar) = forgotten.unwrap_or((Vec::new(), known, None));

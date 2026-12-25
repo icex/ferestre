@@ -89,6 +89,14 @@ fn forget_within(
     }
 }
 
+/// Whether it keeps anything for a Player with a name, in Ferestre's state
+/// directory.
+pub fn has_players(state_dir: &Path) -> bool {
+    let kept = std::fs::read_dir(state_dir.join("chat"));
+    let mut names = kept.into_iter().flatten().flatten();
+    names.any(|kept| (kept.file_name().to_str()).is_some_and(crate::accounts::valid_profile_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +123,16 @@ mod tests {
     fn calls(dir: &Path) -> Vec<String> {
         let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
         calls.lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn it_is_known_whether_anybody_with_a_name_has_a_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_players(dir.path()));
+        for (name, has) in [("no-player", false), (&"ab".repeat(16), true)] {
+            std::fs::create_dir_all(dir.path().join("chat").join(name)).unwrap();
+            assert_eq!(has_players(dir.path()), has, "{name}");
+        }
     }
 
     #[test]

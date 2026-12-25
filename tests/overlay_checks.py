@@ -2422,8 +2422,8 @@ def signed_out(rig):
     mine, other = 'aa' * 16, 'bb' * 16
     kept_ = lambda player=mine: sorted(path.name for path in
                                        (rig.runtime / 'signed-out/cache/ferestre/bar-lists').glob(f'{player}/*'))
-    game = FakeLaunch(rig, 61, player=mine)
-    until('the launch', lambda: game.said, 5)
+    game, second = FakeLaunch(rig, 61, player=mine), FakeLaunch(rig, 63, player=mine)
+    until('the launches', lambda: game.said and second.said, 5)
     rig.game = rig.scene('signed-out', game.dir)
 
     def ask(why, **more):
@@ -2465,6 +2465,15 @@ def signed_out(rig):
     rest(1)
     rig.check('nor do the lists come back', not kept_(), kept_())
     leaving.end()
+    # The bar has not been open over this one yet.
+    end_game(rig)
+    rig.game = rig.scene('signed-out-too', second.dir)
+    toggle(rig, env)
+    opened(rig, 'command')
+    rest(1)
+    rig.check('nor does a chat start in another game of theirs', not told(rig)
+              and 'This Player signed out' in tree.names(), (told(rig), tree.names()))
+    second.end()
 
     # Another game, and the switch in Settings.
     end_game(rig)

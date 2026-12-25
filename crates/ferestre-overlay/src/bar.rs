@@ -2,7 +2,7 @@
 //! nothing of what closed it.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -262,6 +262,8 @@ pub struct Bar {
     /// The chat was handed over at this time, by this program before its new
     /// start.
     taken_over: Cell<Option<Instant>>,
+    /// The launches that still run of Players who signed out.
+    signed_out: RefCell<BTreeSet<String>>,
     notice: RefCell<Option<Passive>>,
     /// Counts them, so that an earlier one's time does not end a later one.
     notice_round: Cell<u32>,
@@ -348,6 +350,7 @@ impl Bar {
             call_watched: Cell::new(false),
             locker: Cell::new(false),
             taken_over: Cell::new(None),
+            signed_out: RefCell::default(),
             notice: RefCell::new(None),
             notice_round: Cell::new(0),
             notices: RefCell::default(),
@@ -1129,6 +1132,16 @@ impl Bar {
         }
     }
 
+    /// Whether this game's Player has signed out while it runs. A chat for them
+    /// would keep sign-ins again.
+    fn is_signed_out(&self) -> bool {
+        let context = self.context.borrow();
+        let signed_out = self.signed_out.borrow();
+        context
+            .as_ref()
+            .is_some_and(|context| signed_out.contains(&context.launch.id))
+    }
+
     /// It is a browser, so it is started only when somebody wants to see it.
     fn start_chat_if_shown(self: &Rc<Self>) {
         if self.phase.get() == Phase::Closed
@@ -1136,6 +1149,9 @@ impl Bar {
             || !self.ui.visible().contains(&Kind::Chat)
         {
             return;
+        }
+        if self.is_signed_out() {
+            return self.set_chat_phase(ChatPhase::SignedOut);
         }
         if self.sway.as_ref().is_some_and(Sway::puts_new_ones_under) {
             let reason = "It needs Sway 1.10 or newer. This one would show it under the bar.";
@@ -1448,7 +1464,7 @@ impl Bar {
     }
 
     /// The window wants it ended, with a call in it. It does not start again by
-    /// itself in the same game.
+    /// itself in the same game, and after a sign-out in none of that Player's.
     pub fn end_chat_for(self: &Rc<Self>, why: &ChatEnd) {
         let is_meant = |of: &Option<String>| match why {
             ChatEnd::TurnedOff => true,
@@ -1460,6 +1476,12 @@ impl Bar {
         };
         if ends {
             self.end_chat();
+        }
+        if let (ChatEnd::SignedOut { .. }, Games::Registered(overlay)) = (why, &self.links.games) {
+            let all = overlay.launches().into_iter();
+            let theirs = all.filter(|launch| is_meant(&launch.player));
+            let mut signed_out = self.signed_out.borrow_mut();
+            signed_out.extend(theirs.map(|launch| launch.id));
         }
         let plays = {
             let context = self.context.borrow();
@@ -1547,6 +1569,9 @@ impl Bar {
             return;
         };
         let launches = overlay.launches();
+        self.signed_out
+            .borrow_mut()
+            .retain(|id| launches.iter().any(|launch| launch.id == *id));
         let id = self.context.borrow().as_ref().map(|c| c.launch.id.clone());
         if id.is_some_and(|id| launches.iter().all(|launch| launch.id != id)) {
             self.finish_close("game-gone");

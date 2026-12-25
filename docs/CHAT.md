@@ -29,7 +29,8 @@ the client does, and first has the bar end that Player's chat (`bar/chat.rs` in
 `ferestre-chat --forget-player none` does the same for games that run without a
 Player. Those share one folder, so whoever plays such a game on this account
 gets the same signed-in chat, until this is called. The window does that only
-where the client knows no profiles.
+where the client names no account. If there are chats of Players then, it says
+that this account's sign-ins may be among them.
 
 The crate is a Cargo workspace of its own. GTK 3's and GTK 4's bindings cannot
 be in the same one, as both link GLib:

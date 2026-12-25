@@ -1311,7 +1311,7 @@ pub(super) fn follow(ui: &Ui, again: bool) {
         return;
     };
     glib::spawn_future_local(async move {
-        let answer = gio::spawn_blocking(move || accounts::fetch(&client).ok()).await;
+        let answer = gio::spawn_blocking(move || fetch_profiles(&client).ok()).await;
         if page.asked.get() != asked {
             return;
         }

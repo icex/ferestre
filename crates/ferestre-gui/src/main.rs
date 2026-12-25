@@ -18,7 +18,6 @@ mod client_check;
 mod compat;
 mod controller;
 mod crash_ui;
-mod deadline;
 mod details_ui;
 mod editor;
 mod effects;
@@ -58,6 +57,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use ferestre_core::bar::social;
+use ferestre_core::deadline;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::{account, accounts, catalog, gamepass, library, steam};
 use model::{Action, Inputs, LibraryRow, Ownership};
@@ -7037,16 +7037,9 @@ fn refresh_account(ui: &Ui) {
     });
 }
 
-/// The client's accounts, as `accounts::fetch` reads them, with a deadline.
+/// The client's accounts.
 fn fetch_profiles(client: &Path) -> anyhow::Result<accounts::Profiles> {
-    let mut command = std::process::Command::new(client);
-    command.args(["account-profiles", "--json"]);
-    let output = deadline::output(&mut command, deadline::CLIENT_QUESTION)?;
-    anyhow::ensure!(
-        output.status.success(),
-        "Cannot read account profiles; update the client and check that your keychain is unlocked"
-    );
-    accounts::parse_profiles(&output.stdout)
+    accounts::fetch_within(client, deadline::CLIENT_QUESTION)
 }
 
 fn scope_store(

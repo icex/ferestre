@@ -26,6 +26,7 @@ pub mod client_deps;
 pub mod closing;
 pub mod cpu_topology;
 pub mod crash_report;
+pub mod deadline;
 pub mod detached;
 pub mod diagnostics;
 pub mod epic_games;

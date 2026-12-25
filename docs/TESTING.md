@@ -304,7 +304,8 @@ Some checks run the login's own bar, as `ferestre run` starts it:
 - `next_game`: a call that goes on in the next games, of the same Player and of
   another one. Each shows that the microphone is on before the bar is opened.
 - `signed_out`: what Ferestre's window tells the bar when an account signs out
-  and when the bar is turned off, both during a call.
+  and when the bar is turned off, both during a call. After the sign-out the chat
+  does not start in the account's other game either.
 - `workers`: two games of two Players. A stand-in for the Xodus client
   (`crates/ferestre-core/tests/fixtures/fake-social-client.sh`) gives the
   friends, the achievements and the unlocks. The lists have to be read before the
