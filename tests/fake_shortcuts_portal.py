@@ -163,7 +163,9 @@ loop = GLib.MainLoop()
 def main():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     portal = Portal(bus, Path(sys.argv[1]))
-    Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0,
+    # GTK may have started the desktop's own portal by now, which gives way.
+    Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop",
+                                   Gio.BusNameOwnerFlags.REPLACE,
                                    lambda *a: print("ready", flush=True), None)
     # Unbuffered, so that no line waits where the main loop does not see it.
     source = open(0, "rb", buffering=0)
