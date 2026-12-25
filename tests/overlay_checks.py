@@ -1302,6 +1302,7 @@ def rested(rig):
         return
     layout(rig)
     rig.start()
+    (rig.chat / 'heard').write_text('')
     to_chat(rig)
     time.sleep(33)
     rig.check('a locker can take the input while the player is in the chat', can_take(rig))

@@ -61,8 +61,8 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 
 - The names are those of an Xbox controller. The bar shows those of yours.
 - **A pinned widget** stays on screen after the bar closes. Clicks go through it
-  to the game, and it hides while another window is in front. Chat cannot be
-  pinned.
+  to the game, and it hides while another window is in front. In the next game it
+  is back once you have opened the bar there. Chat cannot be pinned.
 - **The bar remembers** what is pinned and, for each screen size, what is open
   and where. **Put widgets back in place** in the menu undoes the moving. On a
   small screen there is one widget at a time, and it does not move.
