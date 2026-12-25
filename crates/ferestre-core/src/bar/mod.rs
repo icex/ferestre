@@ -21,6 +21,8 @@
 //!         frames                      see [`frames_page`]
 //!         view.sock                   where the launch listens for its
 //!                                     real-path image view, if it has one
+//!         wayland                     made by `scripts/game-session.py` when
+//!                                     the game's window is not an X11 one
 //! ```
 //!
 //! Messages are JSON objects, one per line. The launch speaks first, with
@@ -69,6 +71,7 @@ pub const FRAMES_SIZE: usize = 4096;
 pub const APP_ID: &str = "io.github.icex.ferestre";
 
 const VIEW_SOCKET: &str = "view.sock";
+const WAYLAND_FILE: &str = "wayland";
 const OVERLAY_SOCKET: &str = "overlay.sock";
 const OVERLAY_LOCK: &str = "overlay.lock";
 const LAUNCHES_LOCK: &str = "launches.lock";

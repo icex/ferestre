@@ -383,6 +383,10 @@ fn keep(watch: &Watch, program: &Program) -> Result<(), String> {
     let mut wait = LOOK_EVERY;
     while !watch.ends_within(wait) {
         wait = LOOK_EVERY;
+        if watch.out_of_reach() {
+            watch.withdraw();
+            return Err("it cannot be shown over a game with a Wayland window".into());
+        }
         if let Some(started) = &mut running {
             match started.ended(watch) {
                 // Still coming up, or it has the launch.
@@ -641,6 +645,29 @@ mod tests {
         drop(overlay);
         wait_for("it was not started", || starts(&program) == 1);
         drop(session);
+    }
+
+    /// What `scripts/game-session.py` leaves in the folder.
+    #[test]
+    fn a_game_with_a_wayland_window_gives_the_bar_up_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = program(dir.path(), "");
+        let overlay = Overlay::start(dir.path(), || {}).unwrap().unwrap();
+        let session = session(dir.path());
+        wait_for("the launch was not taken", || {
+            !overlay.launches().is_empty()
+        });
+        let folder = overlay.folder(&overlay.launches()[0].id).unwrap();
+        std::fs::write(folder.join(WAYLAND_FILE), "").unwrap();
+        assert!(keep(&session.watch(), &program)
+            .unwrap_err()
+            .contains("Wayland"));
+        wait_for("the overlay still has it", || overlay.launches().is_empty());
+        // It does not come back to an overlay that is there, nor start one.
+        std::thread::sleep(LOOK_EVERY * 3);
+        assert!(overlay.launches().is_empty());
+        assert_eq!(starts(&program), 0);
+        assert!(folder.is_dir(), "the game still has its folder");
     }
 
     #[test]

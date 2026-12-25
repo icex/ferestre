@@ -244,6 +244,11 @@ as the key of a row, never as a text. To try it without an account see
 - Games that Steam or the Epic Games Launcher starts do not get the bar, also
   when you start them from Ferestre's Library. Nor do games started with Steam's
   overlay kept.
+- A game whose window belongs to Wayland itself does not get the bar, which looks
+  for X11 windows. That is one on Wine's Wayland driver (Forza Horizon 6 on KDE
+  Plasma and GNOME, or any game with **Native Wayland** in its launch settings)
+  and one that Ferestre shows through Gamescope in a Wayland session (Fallout).
+  The launch log says so, and the Xbox button stays the Library's.
 - On Sway before 1.10, which Ubuntu 24.04 has, there is no chat. That Sway would
   show it under the bar.
 - Controllers work in the bar with every Proton. A runtime with

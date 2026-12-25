@@ -382,6 +382,27 @@ summary = "Private fixture"
         self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(run.returncode, 0, self.errors())
 
+    def test_a_game_with_a_wayland_window_leaves_the_bar_and_the_xbox_button(self):
+        """The overlay finds games by their X11 windows only, and keeps the
+        Xbox button for as long as it has a launch."""
+        overlay = self.overlay()
+        run = self.launch()
+        launch = overlay.accept()["launch"]
+        overlay.send(type="registered", version=1)
+        game = self.seen(run)["pid"]
+        self.assertNotIn("a game with a Wayland window", self.errors())
+        # As scripts/game-session.py does, which this game did not go through.
+        (self.root / launch["id"] / "wayland").touch()
+        self.assertIsNone(overlay.read(), "the launch is still there")
+        overlay.listener.settimeout(3)
+        with self.assertRaises(TimeoutError, msg="the launch came back"):
+            overlay.accept()
+        self.assertTrue(self.running(game))
+        self.assertIn("a game with a Wayland window", self.errors())
+        self.end_game()
+        self.assertEqual(run.wait(25), 0, self.errors())
+        self.assertEqual(self.folders(), [])
+
     def test_a_killed_launch_ends_its_entry_and_the_next_clears_its_folder(self):
         overlay = self.overlay()
         run = self.launch()

@@ -190,17 +190,23 @@ impl Watch {
             .unwrap_or_else(|e| e.into_inner());
         state.ended
     }
+
+    /// Whether the game's window is one that the overlay cannot find, as
+    /// `scripts/game-session.py` says once it has chosen the display path.
+    pub(super) fn out_of_reach(&self) -> bool {
+        self.0.folder.join(WAYLAND_FILE).exists()
+    }
+
+    /// Take the launch back from the overlay, for good. The Xbox button is the
+    /// Library's again.
+    pub(super) fn withdraw(&self) {
+        self.0.end();
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let mut state = self.shared.lock();
-        state.ended = true;
-        if let Some(stream) = state.stream.take() {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }
-        drop(state);
-        self.shared.ending.notify_all();
+        self.shared.end();
         shut_down(&self.folder.view);
         if let Some(thread) = self.keeper.take() {
             let _ = thread.join();
@@ -231,6 +237,17 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// End the entry, and have the threads that keep it end too.
+    fn end(&self) {
+        let mut state = self.lock();
+        state.ended = true;
+        if let Some(stream) = state.stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        drop(state);
+        self.ending.notify_all();
     }
 
     fn keep_registered(&self) {

@@ -1,7 +1,8 @@
 //! Finding the window of the game a panel belongs to.
 //!
 //! Wine's windows are X11 windows on every desktop covered here, so one lookup
-//! serves both display methods. The active window is accepted only if the
+//! serves both display methods. A launch whose game gets a Wayland window
+//! instead takes itself back. The active window is accepted only if the
 //! process behind it carries this launch's directory in its environment.
 //! Anything less certain means the panel does not open.
 

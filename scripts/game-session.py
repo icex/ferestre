@@ -507,6 +507,18 @@ def run_steam(command, env, app_id):
         hold.close()
 
 
+def no_x11_window(env):
+    """Tell the launch that the game's window is not an X11 one, which is the
+    only kind the in-game bar can find: it then gives the bar up, and with it
+    the Xbox button (crates/ferestre-core/src/bar/launch.rs)."""
+    folder = env.get('FERESTRE_BAR_DIR')
+    if folder:
+        try:
+            (Path(folder) / 'wayland').touch()
+        except OSError as error:
+            print(f'-- the in-game bar was not told about the display path: {error}', file=sys.stderr)
+
+
 def run(command, env, screen, performance_only=False):
     runtime = Path(env.get('PROTON_DIR', env.get('XODUS_PROTON_DIR', '')))
     if screen is None and env.get('FERESTRE_GAMESCOPE_RESOLUTION') and env.get('DISPLAY'):
@@ -535,6 +547,8 @@ def run(command, env, screen, performance_only=False):
             nested = compositor.start(selected, screen)
             if nested is not None:
                 selected = nested
+                if env.get('WAYLAND_DISPLAY'):
+                    no_x11_window(env)
                 resolution = scaled_resolution(env, screen)
                 if resolution is not None:
                     print(f":: scaling {resolution[0]}x{resolution[1]} fullscreen through Gamescope", file=sys.stderr)
@@ -545,6 +559,7 @@ def run(command, env, screen, performance_only=False):
                 selected, _, _ = selection(env, runtime, screen, False)
                 print('-- Gamescope unavailable; continuing with the regular display path', file=sys.stderr)
         elif native:
+            no_x11_window(env)
             print(':: using the selected runtime\'s native Wayland display driver', file=sys.stderr)
         elif not performance_only and not env.get('GAMESCOPE_WAYLAND_DISPLAY'):
             print(':: using the compatibility display path (XWayland on a Wayland desktop); native Wayland requires FERESTRE_NATIVE_WAYLAND=1', file=sys.stderr)

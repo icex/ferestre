@@ -378,6 +378,60 @@ class SessionProcessTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_the_bar_is_told_of_a_game_without_an_x11_window(self):
+        """The in-game bar finds games by their X11 windows. One on Wine's
+        Wayland driver, or in a Gamescope that is itself a Wayland window, has
+        none."""
+        native = dict(WAYLAND, FERESTRE_NATIVE_WAYLAND='1')
+        scaled = dict(WAYLAND, FERESTRE_GAMESCOPE_RESOLUTION='1280x720')
+        cases = {
+            'native': (native, True, True),
+            'native, with a runtime that cannot': (native, False, False),
+            'compatibility': (WAYLAND, True, False),
+            'in Gamescope': (scaled, True, True),
+            'in Gamescope, which does not start': (dict(scaled, BROKEN='1'), True, False),
+            'in Gamescope on X11': (dict(FERESTRE_GAMESCOPE_RESOLUTION='1280x720', XDG_SESSION_TYPE='x11',
+                                         DISPLAY=':fixture'), True, False),
+        }
+        for case, (display, driver, expected) in cases.items():
+            with self.subTest(case), tempfile.TemporaryDirectory(prefix='ferestre-bar-session-') as directory:
+                root = Path(directory)
+                runtime, bar = root / 'runtime', root / 'bar'
+                bar.mkdir()
+                write(runtime / 'proton', '#!/bin/sh\n# PROTON_ENABLE_WAYLAND\n')
+                if driver:
+                    write(runtime / 'files/lib/wine/x86_64-unix/winewayland.so', 'driver')
+                    write(runtime / 'files/lib/wine/x86_64-windows/winewayland.drv', 'driver')
+                    write(runtime / 'files/share/default_pfx/drive_c/windows/system32/winewayland.drv', 'driver')
+                write(root / 'bin/kscreen-doctor', f'#!{sys.executable}\nimport json\nprint(json.dumps(' +
+                      repr({'outputs': [{'enabled': True, 'hdr': False, 'currentModeId': '1', 'modes': [
+                          {'id': '1', 'refreshRate': 60, 'size': {'width': 3840, 'height': 2160}}]}]}) + '))\n')
+                write(root / 'bin/xrandr', '#!/bin/sh\necho "DP-1 connected primary 3840x2160+0+0"\n')
+                write(root / 'bin/gamescope', f'#!{sys.executable}\nimport os,sys\nfrom pathlib import Path\n'
+                      "if os.environ.get('BROKEN'): sys.exit(1)\n"
+                      "Path(os.environ['RECEIPT']).write_text(sys.argv[2])\n"
+                      "os.environ['DISPLAY']=':nested';os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"
+                      "args=sys.argv[sys.argv.index('--')+1:];os.execv(args[0],args)\n")
+                env = {k: v for k, v in os.environ.items() if k not in (*session.DISPLAY_ENV, *session.FLAGS)}
+                env.update(display, FERESTRE_PERFORMANCE_READY='1', PROTON_DIR=str(runtime),
+                           FERESTRE_BAR_DIR=str(bar), RECEIPT=str(root / 'backend'),
+                           PATH=str(root / 'bin') + ':' + os.environ['PATH'])
+                # The game sees it: the launch knows before there is a window.
+                code = ("import os,sys;"
+                        "sys.exit(10 + os.path.exists(os.environ['FERESTRE_BAR_DIR'] + '/wayland'))")
+                result = subprocess.run([sys.executable, str(SCRIPT), '--', sys.executable, '-c', code],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 10 + expected, result.stderr)
+                if 'Gamescope' in case and 'not start' not in case:
+                    backend = 'sdl' if 'X11' in case else 'wayland'
+                    self.assertEqual((root / 'backend').read_text(), backend)
+                # A bar that is off has no folder, and one that is gone is no
+                # reason not to start.
+                env['FERESTRE_BAR_DIR'] = str(root / 'gone')
+                result = subprocess.run([sys.executable, str(SCRIPT), '--', 'true'],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_inherited_images_and_stop_channel_survive_game_session(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-session-fds-') as directory:
             root = Path(directory)
