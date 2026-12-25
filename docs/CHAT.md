@@ -142,14 +142,16 @@ count as one.
   `$XDG_STATE_HOME/ferestre/chat/<player>/<site>`, readable only by the user.
   One chat per Player at a time.
 - Only exact HTTPS addresses open, also after a redirect, in frames and in
-  windows the site opens. Other web links go to the browser, one per click.
-  Everything else (`data:`, `blob:`, `file:`, other schemes and ports) is
-  refused.
+  windows the site opens. Other web links go to the browser, one per click. A
+  browser that starts for one gets a scope of its own from the login's systemd,
+  as the bar's service ends with the last game. Everything else (`data:`,
+  `blob:`, `file:`, other schemes and ports) is refused.
 - Camera, screen, location, notifications, downloads, uploads, printing and a
   page's own fullscreen are refused.
 - The microphone is asked for per Player and address, and only for the site's
-  own page. A yes is remembered; a no is not. A frame of another address
-  never gets it.
+  own page. A yes is remembered; a no is not. After Hang up the site has to ask
+  once more, as it may go back into the call by itself. A frame of another
+  address never gets it.
 - Pages have no way to talk to Ferestre: no message handler is registered, and
   no script result is read. One script runs in frames of other addresses, and
   takes the microphone and screen functions away.

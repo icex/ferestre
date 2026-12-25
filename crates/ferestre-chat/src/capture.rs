@@ -151,12 +151,17 @@ fn family(parents: &HashMap<u32, u32>, first: u32) -> HashSet<u32> {
 }
 
 /// Kills all that came from this process. A page that is busy would otherwise
-/// go on without its window, and with the microphone.
+/// go on without its window, and with the microphone. A browser that a link
+/// started has a control group of its own, and stays.
 pub fn kill_children() {
+    let group = |process: u32| std::fs::read_to_string(format!("/proc/{process}/cgroup")).ok();
+    let own = group(std::process::id());
     // One can start another before it is hit.
     for _ in 0..3 {
         for process in descendants() {
-            unsafe { libc::kill(process as libc::pid_t, libc::SIGKILL) };
+            if group(process) == own {
+                unsafe { libc::kill(process as libc::pid_t, libc::SIGKILL) };
+            }
         }
         std::thread::sleep(Duration::from_millis(20));
     }

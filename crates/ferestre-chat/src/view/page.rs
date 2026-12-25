@@ -275,6 +275,10 @@ impl Page {
             request.cancel();
             true
         });
+        view.connect_run_color_chooser(|_, request| {
+            request.cancel();
+            true
+        });
         view.connect_print(|_, _| true);
         view.connect_context_menu(|_, _, _, _| true);
         view.connect_enter_fullscreen(|_| true);
@@ -439,7 +443,8 @@ impl Page {
     }
 }
 
-/// For a program that is not a page: without what only those get.
+/// For a program that is not a page: without what only those get, and not to
+/// end with the bar.
 fn outside() -> gio::AppLaunchContext {
     let context = gio::AppLaunchContext::new();
     for (name, value) in gate::environment_before() {
@@ -448,7 +453,43 @@ fn outside() -> gio::AppLaunchContext {
             None => context.unsetenv(name),
         }
     }
+    context.connect_launched(|_, _, about| {
+        if let Ok(Some(process)) = glib::VariantDict::new(Some(about)).lookup::<i32>("pid") {
+            give_own_scope(process as u32);
+        }
+    });
     context
+}
+
+/// Has the login's systemd take this process out of the bar's service, as
+/// desktops do with what they start. The service ends soon after the last game,
+/// and all that is in it with it: a browser that was not open before too.
+/// Without systemd nothing ends it.
+fn give_own_scope(process: u32) {
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return;
+    };
+    let properties = [
+        ("Description", "Opened from the in-game chat".to_variant()),
+        ("PIDs", vec![process].to_variant()),
+        ("Slice", "app.slice".to_variant()),
+        ("CollectMode", "inactive-or-failed".to_variant()),
+    ];
+    let others: [(&str, Vec<(&str, glib::Variant)>); 0] = [];
+    let unit = format!("app-ferestre-link-{process}.scope");
+    bus.call(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit",
+        Some(&(unit, "fail", properties.as_slice(), others.as_slice()).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+        gio::Cancellable::NONE,
+        // One that only told an open browser has ended by now.
+        |_| {},
+    );
 }
 
 /// Whether WebKit's sandbox works here, tried with an empty page. WebKit ends

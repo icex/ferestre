@@ -217,6 +217,27 @@ GLib.MainLoop().run()
 '''
 
 
+# The login's systemd, which writes down what it is to give a scope to.
+SYSTEMD = '''
+import json, sys
+from gi.repository import Gio, GLib
+log = open(sys.argv[1], 'a', buffering=1)
+KIND = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.freedesktop.systemd1.Manager">
+<method name="StartTransientUnit"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+<arg type="a(sv)" direction="in"/><arg type="a(sa(sv))" direction="in"/><arg type="o" direction="out"/></method>
+</interface></node>""").interfaces[0]
+def called(bus, sender, path, interface, method, values, call):
+    unit, mode, properties, others = values.unpack()
+    print(json.dumps([unit, dict(properties)]), file=log)
+    call.return_value(GLib.Variant('(o)', ('/org/freedesktop/systemd1/job/1',)))
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.register_object('/org/freedesktop/systemd1', KIND, called)
+Gio.bus_own_name_on_connection(bus, 'org.freedesktop.systemd1', 0, None, None)
+print('ready', file=log)
+GLib.MainLoop().run()
+'''
+
+
 class Locks:
     """Everybody who says that the screen is locked, or that it is free."""
 
@@ -270,7 +291,7 @@ class World:
         apps = self.home / '.local/share/applications'
         apps.mkdir(parents=True)
         opener = self.runtime / 'browser'
-        opener.write_text(f'#!/bin/sh\necho "$1" >>{self.browser}\n'
+        opener.write_text(f'#!/bin/sh\necho $$ >{self.browser}.pid\necho "$1" >>{self.browser}\n'
                           f'echo "server=$PULSE_SERVER mark=$PULSE_PROP rank=$GST_PLUGIN_FEATURE_RANK" >{self.browser}.env\n')
         opener.chmod(0o755)
         kinds = ('https', 'http', 'mailto', 'file', 'data', 'steam')
@@ -333,6 +354,11 @@ class World:
               == bytes([0x1c, 0x1c, 0x1e]))
         time.sleep(.3)
         self.shot('question')
+
+    def allow(self, chat):
+        self.question()
+        chat.send('nav', key='left')
+        chat.send('nav', key='a')
 
     def managed(self):
         """The windows the window manager has framed, as xwininfo lists them.
@@ -543,6 +569,23 @@ def rules(world):
 
     given = Path(f'{world.browser}.env').read_text().strip()
     check('the browser gets nothing that is meant for the pages', given == 'server= mark= rank=', given)
+
+    # The bar's service ends with the last game, and all that is in it.
+    scopes = world.runtime / 'scopes'
+    world.spawn([sys.executable, '-c', SYSTEMD, str(scopes)])
+    until('systemd', lambda: scopes.exists() and scopes.read_text())
+    world.page(f"<body><button id=all onclick=\"window.open('{EVIL}')\"></button><script>say('link',1)</script>")
+    chat.click(110, 25)
+    world.said('link')
+    time.sleep(1.1)
+    chat.click()
+    try:
+        unit, about = json.loads(until('the scope', lambda: scopes.read_text().splitlines()[1:])[0])
+        browser = int(Path(f'{world.browser}.pid').read_text())
+        check('the browser gets a scope of its own', about['PIDs'] == [browser] and about['Slice'] == 'app.slice'
+              and unit == f'app-ferestre-link-{browser}.scope', [unit, about, browser])
+    except TimeoutError as error:
+        check('the browser gets a scope of its own', False, error)
 
     # A site that is down.
     sites.down = True
@@ -1187,11 +1230,11 @@ def call(world):
         chat.click()
 
     start(chat)
-    try:
-        chat.wait('call', 5, state='active')
-        check('the same Player is not asked again', True)
-    except TimeoutError as error:
-        check('the same Player is not asked again', False, error)
+    world.question()
+    check('after Hang up the site has to ask again', not sound.streams(), sound.streams())
+    chat.send('nav', key='left')
+    chat.send('nav', key='a')
+    chat.wait('call', state='active')
     # Behind a lock no page gets the microphone, and without a call nothing has
     # looked for a locker that tells nobody. The bar can be opened behind it.
     for name in ('in which the call ended', 'that came without a call'):
@@ -1216,6 +1259,7 @@ def call(world):
     chat.send('show')
     chat.send('focus')
     start(chat)
+    world.allow(chat)
     chat.wait('call', state='active', muted=False)
     check('after it the page gets it again', sound.loud(440) > LOUD, sound.streams())
     chat.send('mute', on=True)
@@ -1260,13 +1304,18 @@ def call(world):
     chat.send('show')
     chat.send('focus')
     start(chat)
+    world.allow(chat)
     chat.wait('call', state='active')
     check('a page that crashes ends the call', world.kill_page() and chat.wait('call', state='none')
           and chat.wait('error', code='page-crashed'))
     chat.click(110, 25)
     time.sleep(1.5)
     chat.click()
-    chat.wait('call', state='active')
+    try:
+        chat.wait('call', 10, state='active')
+        check('where the player did not hang up, the same Player is not asked again', True)
+    except TimeoutError as error:
+        check('where the player did not hang up, the same Player is not asked again', False, error)
     until('the notification', notifier.up)
     chat.quit()
     time.sleep(.5)
@@ -1415,8 +1464,10 @@ def ends(world):
         until('the page', lambda: len(sites.heard('ready')) > count, 60)
         time.sleep(.5)
 
-    def begin(chat):
+    def begin(chat, asks=False):
         chat.click()
+        if asks:
+            world.allow(chat)
         event = chat.wait('call', state='active')
         until('the notification', notifier.up)
         return event
@@ -1545,7 +1596,7 @@ def ends(world):
     chat.click(110, 25)
     until('the page', lambda: len(sites.heard('ready')) > count)
     time.sleep(1.5)
-    event = begin(chat)
+    event = begin(chat, asks=True)
     tone = next(sound.pitches)
     sound.speak(1, tone)
     check('a call after a muted one is not muted', event['muted'] is False and sound.loud(tone) > LOUD, sound.streams())
@@ -1688,6 +1739,18 @@ def safety(world):
     def records(site='discord', act='await tap()'):
         count = len(sites.heard('tapping'))
         tell(act, site)
+        until('the page to record', lambda: len(sites.heard('tapping')) > count, 30)
+
+    def back(name):
+        """The site opened again after Hang up, and goes back into its call by
+        itself. The yes from before does not count for that."""
+        count = len(sites.heard('tapping'))
+        tell('await tap()')
+        world.question()
+        check(f'{name}, and the site wants to go on: it has to ask', not sound.streams() and not shown(),
+              [sound.streams(), shown()])
+        chat.send('nav', key='left')
+        chat.send('nav', key='a')
         until('the page to record', lambda: len(sites.heard('tapping')) > count, 30)
 
     def calls():
@@ -1886,7 +1949,7 @@ def safety(world):
         check('hung up while muted: not one sample of sound', level == 0 and count > 10000, [level, count])
         nothing('hung up while muted: nothing records')
         until('the site to open again', lambda: sites.heard('ready').count(hosts['discord']) > opened)
-        records()
+        back('hung up while muted')
         shows('the next call', 'discord', False)
         heard('the next call')
 
@@ -2012,7 +2075,7 @@ def safety(world):
         nothing('a slow pactl, then Hang up: nothing records')
         until('the site to open again', lambda: sites.heard('ready').count(hosts['discord']) > opened)
         time.sleep(5)  # Enough for the chat to ask twice.
-        records()
+        back('a slow pactl, then Hang up')
         shows('a slow pactl, the next call', 'discord', False)
         heard('a slow pactl, the next call')
 

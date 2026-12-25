@@ -152,7 +152,7 @@ stand-in for the site, and not yet with a real account.
 there the chat has messages only and says so.
 
 - A site has to ask for the **microphone** first. Ferestre remembers a yes for
-  this Player and site.
+  this Player and site. After Hang up it has to ask again.
 - During a call the bar has **Mute** and **Hang up**. Muted means that the site
   gets silence, whatever its page shows.
 - While you can be heard and the bar is closed, a small **microphone** at the

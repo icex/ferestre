@@ -58,6 +58,9 @@ struct Tab {
     quiet: Cell<Option<Instant>>,
     /// How often in a row it recorded without a call.
     unseen: Cell<u32>,
+    /// The player hung up. The site opens again and may go back into the call
+    /// by itself, so a yes from before does not count once.
+    hung_up: Cell<bool>,
 }
 
 /// The way of the microphone's sound to the pages.
@@ -178,6 +181,7 @@ impl App {
                 change: Cell::new(0),
                 quiet: Cell::new(None),
                 unseen: Cell::new(0),
+                hung_up: Cell::new(false),
             })
             .collect();
         for tab in &tabs {
@@ -655,16 +659,21 @@ impl App {
         if !self.sound.works || !seen && !calling {
             return request.deny();
         }
-        if self.storage.microphone_allowed(&origin) {
+        let hung_up = self.tabs[number].hung_up.get();
+        if self.storage.microphone_allowed(&origin) && !hung_up {
             return self.give_microphone(number, &request);
         }
         let other = !self.asking.borrow().is_empty() && *self.asked_for.borrow() != origin;
         if !seen || other {
             return request.deny();
         }
-        self.prompt_text.set_text(&format!(
-            "{origin} wants to use your microphone. Ferestre remembers a yes for this Player."
-        ));
+        self.prompt_text.set_text(&if hung_up {
+            format!("You hung up, and {origin} wants to use your microphone again.")
+        } else {
+            format!(
+                "{origin} wants to use your microphone. Ferestre remembers a yes for this Player."
+            )
+        });
         self.asking.borrow_mut().push(request);
         self.asked_for.replace(origin);
         self.asked_by.set(number);
@@ -702,6 +711,7 @@ impl App {
     }
 
     fn give_microphone(&self, number: usize, request: &PermissionRequest) {
+        self.tabs[number].hung_up.set(false);
         self.calls.borrow_mut().give(number);
         // WebKit may not have noticed that the page's last call is over, and
         // then does not say that another one starts.
@@ -848,6 +858,7 @@ impl App {
             if let Some(page) = page {
                 page.hang_up(again);
             }
+            self.tabs[*number].hung_up.set(true);
         }
         self.processes_ended(&ended);
     }
