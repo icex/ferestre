@@ -1400,7 +1400,8 @@ impl ChatRoom {
             ChatPhase::SignedOut => self.hole.append(&message(
                 "account",
                 "This Player signed out",
-                "The chat has ended, and its sign-ins are removed from this computer.",
+                "The chat has ended, and its sign-ins are removed from this computer. \
+                 The next game that you start can have one again.",
                 None,
             )),
             ChatPhase::TurnedOff => self.hole.append(&message(

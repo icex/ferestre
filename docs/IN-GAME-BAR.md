@@ -97,7 +97,7 @@ each Player that only you can read. Signing out of an account in Ferestre
 deletes its lists and all of the pictures. If you signed out with the client in
 a terminal, they go when Ferestre's window next looks at your accounts. During a
 sign-out the bar asks nothing for that account. If the sign-out fails, its lists
-are back a moment later.
+are back a moment later. The chat is there again in the next game you start.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
 
