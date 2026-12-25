@@ -384,14 +384,15 @@ class SessionProcessTests(unittest.TestCase):
         none."""
         native = dict(WAYLAND, FERESTRE_NATIVE_WAYLAND='1')
         scaled = dict(WAYLAND, FERESTRE_GAMESCOPE_RESOLUTION='1280x720')
+        x11 = dict(FERESTRE_GAMESCOPE_RESOLUTION='1280x720', XDG_SESSION_TYPE='x11', DISPLAY=':fixture')
         cases = {
             'native': (native, True, True),
             'native, with a runtime that cannot': (native, False, False),
             'compatibility': (WAYLAND, True, False),
             'in Gamescope': (scaled, True, True),
             'in Gamescope, which does not start': (dict(scaled, BROKEN='1'), True, False),
-            'in Gamescope on X11': (dict(FERESTRE_GAMESCOPE_RESOLUTION='1280x720', XDG_SESSION_TYPE='x11',
-                                         DISPLAY=':fixture'), True, False),
+            'in Gamescope on X11': (x11, True, False),
+            'in Gamescope on X11, where Wayland is asked for': (dict(x11, FERESTRE_NATIVE_WAYLAND='1'), True, False),
         }
         for case, (display, driver, expected) in cases.items():
             with self.subTest(case), tempfile.TemporaryDirectory(prefix='ferestre-bar-session-') as directory:

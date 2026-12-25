@@ -212,7 +212,8 @@ def selection(env, runtime, screen, gamescope_available):
     # with this game. In particular, global Proton flags reach every title.
     # Only a tested recipe or a deliberate Ferestre opt-in selects native
     # Wayland; automatic launches retain XWayland.
-    opted_in = env.get('FERESTRE_NATIVE_WAYLAND') == '1'
+    # The screen can also come from xrandr, on a desktop without Wayland.
+    opted_in = env.get('FERESTRE_NATIVE_WAYLAND') == '1' and bool(env.get('WAYLAND_DISPLAY'))
     native = opted_in and screen is not None and driver is not None
     # Older drivers use Wine's DPI for the Wayland viewport. On a scaled
     # desktop this enlarges/crops child rendering surfaces. Preserve XWayland
