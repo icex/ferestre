@@ -21,6 +21,8 @@ use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use x11_dl::{xinput2, xlib};
 
+use crate::watchdog::Watchdog;
+
 /// Who had the input focus: a window, and what X11 does when it goes away.
 pub type Focus = (xlib::Window, c_int);
 
@@ -31,6 +33,7 @@ pub struct Grabber {
     /// moves in the window, and XWayland keeps the pointer locked for a game
     /// that hid it until some cursor shows.
     arrow: Cell<xlib::Cursor>,
+    pub watchdog: Watchdog,
 }
 
 /// The arrow in the standard cursor font.
@@ -73,6 +76,7 @@ impl Grabber {
             xlib: xlib::Xlib::open().ok()?,
             xi: xinput2::XInput2::open().ok()?,
             arrow: Cell::new(0),
+            watchdog: Watchdog::start(),
         })
     }
 

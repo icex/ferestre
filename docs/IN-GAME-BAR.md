@@ -272,8 +272,9 @@ as the key of a row, never as a text. To try it without an account see
 ## If something is wrong
 
 The bar cannot stop a game from starting. If it crashes, it is started again up
-to twice while the game goes on. Its messages are in
-`~/.local/state/ferestre/overlay.log`.
+to twice while the game goes on. On an X11 session no other program gets the
+keyboard and mouse while it is open, so it ends itself if it hangs for ten
+seconds. Its messages are in `~/.local/state/ferestre/overlay.log`.
 
 The bar stays for about ten seconds after the last game. It runs as a user
 service (`app-io.github.icex.ferestre@….service`), apart from the game, so

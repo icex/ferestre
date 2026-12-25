@@ -1266,6 +1266,33 @@ def in_use(rig):
     rig.overlay.wait('focus')
 
 
+def hung(rig):
+    """The bar's main loop hangs while it has the input of an X11 session. No
+    other program gets a key or a click until it is gone."""
+    if rig.args.session != 'x11':
+        return
+    import ctypes
+    layout(rig)
+    rig.start()
+    rig.open()
+    rig.check('the open bar has the input', not can_take(rig))
+    child = rig.overlay.child
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+    # PTRACE_SEIZE and PTRACE_INTERRUPT hold the main thread, and only that.
+    for request in 0x4206, 0x4207:
+        if libc.ptrace(request, child.pid, None, None):
+            raise OSError(ctypes.get_errno(), 'ptrace')
+    os.waitpid(child.pid, 0)
+    time.sleep(6)
+    rig.check('one that may only be slow goes on', child.poll() is None and not can_take(rig), child.returncode)
+    rig.check('one that hangs is ended', soon(lambda: child.poll() is not None, 12), child.returncode)
+    rig.check('and others have the input again', can_take(rig))
+    child.kill()
+    child.wait()
+    rig.overlay = None
+
+
 GREEN = 0, 170, 0
 
 
@@ -2513,7 +2540,7 @@ def signed_out(rig):
 
 # The last ones end the picture that stands for the game.
 CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, resized,
-          lists, chat, again, leaving, microphone, kept_out, players, in_use, locking, unlocking, lockers, locked_calls,
+          lists, chat, again, leaving, microphone, kept_out, players, in_use, hung, locking, unlocking, lockers, locked_calls,
           service, workers, kept, sound, launched, minimizing, minimizing_call, desktops, two_players, next_game,
           signed_out)
 

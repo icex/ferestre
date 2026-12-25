@@ -50,6 +50,7 @@ mod state;
 mod sway;
 mod theme;
 mod ui;
+mod watchdog;
 mod widgets;
 mod x11;
 

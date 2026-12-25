@@ -2009,11 +2009,13 @@ impl Bar {
         held.pointer =
             held.pointer || (pointer && has_keyboard && grabber.grab_pointer(&self.window));
         self.grabbed.set(held);
+        grabber.watchdog.mind(held != Grabs::default());
         has_keyboard && (held.pointer || !pointer)
     }
 
     fn drop_grabs(&self, grabber: &Grabber) {
         grabber.ungrab(&self.window);
+        grabber.watchdog.mind(false);
         self.grabbed.take();
     }
 
