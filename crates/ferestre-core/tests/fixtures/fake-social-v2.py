@@ -36,7 +36,7 @@ import time
 
 ANNA, BEN = 'ab' * 16, 'cd' * 16
 ONE_PERSON = {'person', 'conversation', 'accept', 'decline', 'remove-friend', 'favorite', 'unfavorite',
-              'block', 'unblock'}
+              'block', 'unblock', 'send-message'}
 WRITES = ONE_PERSON - {'person', 'conversation'} | {'mark-read'}
 READS = {'friends', 'requests', 'person', 'parties', 'party-invites', 'conversations', 'conversation'}
 PAGE = 20
@@ -173,6 +173,14 @@ def read(me, command, asked):
 
 
 def write(me, command, asked):
+    if command == 'send-message':
+        chat = next((c for c in me['chats'] if c['people'] == [asked['xuid']]), None)
+        if chat is None:
+            chat = dict(id=f"c0000000-0000-4000-8000-{len(me['chats'])+100:012}", type='OneToOne',
+                        people=[asked['xuid']], muted=False, read_to=None, messages=[])
+            me['chats'].append(chat)
+        chat['messages'].append(message(600 + len(chat['messages']), asked['text'], minute=59))
+        return {}
     if command == 'mark-read':
         for chat in me['chats']:
             if chat['id'] == asked['conversation_id']:

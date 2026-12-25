@@ -12,6 +12,7 @@ name = "ferestre-gui"
 path = "src/main.rs"
 
 [dependencies]
+ferestre-composer = { path = "../ferestre-composer" }
 # The GUI links ferestre-core for the decisions -- same workspace, same MIT licence,
 # and it means the window and the CLI cannot disagree about what a recipe says.
 # It never links Xodus: that stays a child process, for the licence and because

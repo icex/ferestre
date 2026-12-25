@@ -19,7 +19,7 @@
 //! drops all of it at once, also the answers and the presses still on their
 //! way.
 //!
-//! The client can write no message and join no party. Those items open Xbox's
+//! Party actions open Xbox's
 //! own page, see [`super::super::xbox_page`], and their words say so.
 //!
 //! No ID gets into a log, an error, an argument or a text to show: the types
@@ -541,6 +541,14 @@ pub struct View {
     pub in_party: Option<bool>,
     pub invites: Listing<Invite>,
     pub chat: Option<Chat>,
+    #[serde(skip)]
+    pub messaging: bool,
+    #[serde(skip)]
+    pub sending: bool,
+    #[serde(skip)]
+    pub sent: u64,
+    #[serde(skip)]
+    pub attempt: u64,
     pub card: Option<Card>,
     /// Something is being done with them, and nothing else is until that is
     /// over. [`View::menu`] leaves it out already.
@@ -652,10 +660,52 @@ pub enum Part {
     Invites,
 }
 
-/// What a view asks for. Whatever changes something with a person is an
-/// [`Item`] and goes to [`People::press`].
+/// A single submission bound to the Player and recipient who were on screen.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Draft {
+    epoch: u64,
+    attempt: u64,
+    peer: PersonId,
+    text: String,
+}
+
+impl fmt::Debug for Draft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Draft")
+    }
+}
+
+impl View {
+    pub fn can_write(&self, id: &PersonId) -> bool {
+        self.messaging && id.0 != "0" && self.person(id).and_then(|p| p.blocked) != Some(true)
+    }
+
+    pub fn send_text(&self, id: &PersonId, text: &str) -> Option<Command> {
+        if self.sending
+            || self.busy.contains(id)
+            || self.support != Support::Ready
+            || !self.can_write(id)
+            || self.chat.as_ref()?.person != *id
+            || text.trim().is_empty()
+            || text.chars().count() > 256
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return None;
+        }
+        Some(Command::SendText(Draft {
+            epoch: self.epoch,
+            attempt: self.attempt,
+            peer: id.clone(),
+            text: text.to_owned(),
+        }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    SendText(Draft),
     /// All that is on the screen now. Nothing: the view is hidden.
     Show(Vec<Part>),
     /// "Try again". A wait that Xbox asked for goes on.

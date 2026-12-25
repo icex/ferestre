@@ -32,7 +32,10 @@ impl Client {
             "/tests/fixtures/fake-social-client.sh"
         );
         std::os::unix::fs::symlink(program, client.path("client")).unwrap();
-        client.set("capabilities", r#""friends-v1","social-v2""#);
+        client.set(
+            "capabilities",
+            r#""friends-v1","social-v2","send-message-v1""#,
+        );
         let profile = |id, name| json!({"id": id, "label": name}).to_string();
         let profiles = [profile(ANNA, "Anna"), profile(BEN, "Ben")];
         client.set("profiles", &profiles.join(","));
@@ -311,22 +314,14 @@ fn a_menu_has_what_can_be_done_in_order() {
         words(&view.menu(&id(AMBER))),
         [
             vec!["Join party on Xbox.com"],
-            vec![
-                "View chat",
-                "Message on Xbox.com",
-                "Invite to new party on Xbox.com"
-            ],
+            vec!["View chat", "Invite to new party on Xbox.com"],
             vec!["Favorite", "View profile"],
         ]
     );
     assert_eq!(
         words(&view.card_menu(&id(MAPLE))),
         [
-            vec![
-                "View chat",
-                "Message on Xbox.com",
-                "Invite to new party on Xbox.com"
-            ],
+            vec!["View chat", "Invite to new party on Xbox.com"],
             vec!["Unfavorite", "Open profile on Xbox.com"],
             vec!["Remove friend", "Block"],
         ]
@@ -341,11 +336,7 @@ fn a_menu_has_what_can_be_done_in_order() {
     assert_eq!(
         words(&view.menu(&id("77"))),
         [
-            vec![
-                "View chat",
-                "Message on Xbox.com",
-                "Invite to new party on Xbox.com"
-            ],
+            vec!["View chat", "Invite to new party on Xbox.com"],
             vec!["View profile"],
         ]
     );
@@ -368,7 +359,7 @@ fn a_menu_has_what_can_be_done_in_order() {
     (entry.blocked, entry.friend) = (Some(true), Some(false));
     let who = entry.id.clone();
     assert_eq!(words(&blocked.menu(&who)), [["Unblock", "View profile"]]);
-    assert_eq!(blocked.message_button(&who), None);
+    assert!(!blocked.can_write(&who));
 
     let mut busy = View::clone(&view);
     busy.busy.insert(id(KITE));
@@ -1040,7 +1031,12 @@ fn xboxs_page_opens_for_the_player_and_explains_itself_first() {
     let client = Client::new();
     let session = client.start();
     let view = session.lists();
-    let item = view.message_button(&id(CAT)).unwrap();
+    let item = view
+        .card_menu(&id(CAT))
+        .concat()
+        .into_iter()
+        .find(|item| item.label == "Open profile on Xbox.com")
+        .unwrap();
     let question = item.question.as_ref().unwrap();
     assert!(question.text.contains("sign-in of its own"));
     assert!(question.text.contains("as Anna"));
@@ -1052,7 +1048,15 @@ fn xboxs_page_opens_for_the_player_and_explains_itself_first() {
     // Known from now on, for this Player.
     session.people.send(Command::OpenCard(id(CAT)));
     let view = session.view("known", |view| view.page_known && view.card.is_some());
-    assert_eq!(view.message_button(&id(CAT)).unwrap().question, None);
+    assert_eq!(
+        view.card_menu(&id(CAT))
+            .concat()
+            .into_iter()
+            .find(|item| item.label == "Open profile on Xbox.com")
+            .unwrap()
+            .question,
+        None
+    );
     session.people.press(&view.page_button());
     session.notice();
     let opened = std::fs::read_to_string(client.path("state/opened")).unwrap();
@@ -1060,4 +1064,65 @@ fn xboxs_page_opens_for_the_player_and_explains_itself_first() {
     session.people.set_player(Some(BEN.into()));
     let view = session.view("Ben", |view| view.player.as_deref() == Some("Ben"));
     assert!(view.page_button().question.is_some());
+}
+
+#[test]
+fn send_once_and_read_back_from_the_same_player() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(MAPLE)));
+    session.show(&[Part::Chat, Part::Chats]);
+    let view = session.view("open", |v| v.chat.is_some());
+    assert!(view.send_text(&id(CAT), "wrong chat").is_none());
+    assert!(view.send_text(&id(MAPLE), "  ").is_none());
+    assert!(view.send_text(&id(MAPLE), &"a".repeat(257)).is_none());
+    let command = view.send_text(&id(MAPLE), "Salut 👋").unwrap();
+    assert!(!format!("{command:?}").contains("Salut"));
+    session.people.send(command.clone());
+    session.people.send(command);
+    session.view("sent", |v| {
+        v.chat.as_ref().is_some_and(|c| {
+            c.messages
+                .items
+                .iter()
+                .any(|m| m.mine && m.words() == "Salut 👋")
+        })
+    });
+    assert_eq!(client.count(ANNA, "send-message"), 1);
+    assert!(!files_with(&client.path("cache"), "Salut"));
+}
+
+#[test]
+fn an_uncertain_send_is_not_replayed_or_carried_to_another_player() {
+    let client = Client::new();
+    client.rules(json!({"send-message":{"code":"network","done":true}}));
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(AMBER)));
+    session.show(&[Part::Chat]);
+    let view = session.view("open", |v| v.chat.is_some());
+    let command = view.send_text(&id(AMBER), "Only for Amber").unwrap();
+    session.people.send(command.clone());
+    let notice = session.notice();
+    assert!(!notice.good && notice.text.contains("uncertain"));
+    session.view("read back", |v| {
+        v.chat.as_ref().is_some_and(|chat| {
+            chat.messages
+                .items
+                .iter()
+                .any(|m| m.words() == "Only for Amber")
+        })
+    });
+    session.people.send(command.clone());
+    session.people.set_player(Some(BEN.into()));
+    session.people.send(Command::OpenChat(id(AMBER)));
+    session.view("Ben", |v| {
+        v.player.as_deref() == Some("Ben") && v.chat.is_some()
+    });
+    session.people.send(command);
+    session.people.send(Command::CloseChat);
+    session.view("closed", |v| v.chat.is_none());
+    assert_eq!(client.count(ANNA, "send-message"), 1);
+    assert_eq!(client.count(BEN, "send-message"), 0);
 }

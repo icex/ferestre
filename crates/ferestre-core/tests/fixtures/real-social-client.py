@@ -151,6 +151,8 @@ class Services:
             return {'items': [{'Seen': i['seen'], 'MarkedRead': False, 'OtherActionCount': 0, 'Actions': [
                 {'Actor': {'Id': i['xuid'], 'UniqueModernGamertag': i['gamertag']}, 'ActionTime': i['at'],
                  'LaunchInfo': {'mpsdHandleId': i['id'], 'expirationTime': i['expires']}}]} for i in me['invites']]}
+        if path == '/privacy/users/me/permission/validate':
+            return {'isAllowed': True}
         if path.startswith('/messages/'):
             return self.messages(me, method, path[len('/messages'):], query, body, named)
         if path == f'/social/users/me/people/friends/v2/xuid({named})':
@@ -178,6 +180,9 @@ class Services:
             return fake.write(me, 'mark-read', {'conversation_id': asked['conversationId'], 'message_id': asked['horizon']})
         if path != f'/conversations/users/xuid({named})':
             return None
+        if method == 'POST':
+            fake.write(me, 'send-message', {'xuid': named, 'text': body['parts'][0]['text']})
+            return {'messageId': '123'}
         chat = next((c for c in chats if c['type'] == 'OneToOne' and c['people'] == [named]), None)
         if chat is None:
             return {'messages': [], 'folder': 'Unspecified'}

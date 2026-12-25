@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ferestre-core", "crates/ferestre-cli", "crates/ferestre-gui", "crates/ferestre-overlay", "crates/ferestre-trigger"]
+members = ["crates/ferestre-composer", "crates/ferestre-core", "crates/ferestre-cli", "crates/ferestre-gui", "crates/ferestre-overlay", "crates/ferestre-trigger"]
 
 [workspace.package]
 version = "0.1.37"

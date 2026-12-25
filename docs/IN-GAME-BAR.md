@@ -118,9 +118,11 @@ beside it.
   button at the top of the bar closes it, and Ctrl+M or the mouse moves it.
 - A friend's menu has their profile, favorites, and invites to a party. Removing
   and blocking are on the profile, and ask first.
-- **Reading** a chat works here, back to its first message. Ferestre cannot write
-  in one: **Message on Xbox.com** opens [Xbox's page](#xboxs-page) for that. So do
-  the party buttons. The bar closes when the page opens.
+- In a one-to-one chat, type up to 256 characters in **Message** and press
+  **Enter** or **Send**. The bar uses the Player's Xbox sign-in. With a
+  controller, press **A** on the field to open the on-screen keyboard.
+- A failed send keeps the text in the field. If delivery is uncertain, check
+  the conversation before sending again. Ferestre never retries a send.
 - A chat counts as read once its newest message was on the screen.
 - A pinned Friends widget shows the friends alone, never a chat.
 - **New messages and invites are not announced while you play.** To know of them
@@ -172,9 +174,8 @@ How it works, and what the site may do, is in [CHAT.md](CHAT.md).
 
 ## Xbox's page
 
-Ferestre can read your Xbox chats but not write in them, and it cannot take part
-in a party. What needs that, such as **Message on Xbox.com**, opens Xbox's own
-page, `play.xbox.com`, in a window of your browser.
+Party actions and external profiles open `play.xbox.com` in your browser.
+The bar closes when the page opens. One-to-one messages stay in Ferestre.
 
 - **It has a sign-in of its own**, once for each Player, apart from Ferestre's and
   from your browser's. Sign in there as the Player you play with. Ferestre says so
@@ -208,9 +209,11 @@ short:
   order: `sections(search)`, `Person::{name, suffix, line, badge}`, `chat_name`,
   `party_name`, `Conversation::preview`, `nothing(part)`. `News::Notice` is a
   sentence to show for a moment.
-- `View::{menu, card_menu, request_buttons, message_button, invite_button,
+- `View::{menu, card_menu, request_buttons, invite_button,
   page_button}` give `Item`s. Draw their `label`s in their order. If an item has a
   `question`, ask it first. Then `People::press(&item)`.
+- `View::send_text` binds a draft to the current Player and open chat. The client
+  advertises `send-message-v1` and reads the recipient and text from stdin.
 - `Command::Show` names what is on the screen. Only that is read again.
 - `People::set_player` for another Player, `People::signed_out` when one signs out.
 - The main window draws it in `friends_ui.rs` and `friends_ui/` of `ferestre-gui`.

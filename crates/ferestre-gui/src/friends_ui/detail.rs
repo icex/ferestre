@@ -76,9 +76,9 @@ pub(super) struct ChatPage {
     messages: gtk::Box,
     drawn: RefCell<Vec<Bubble>>,
     blank: Rc<BlankView>,
-    write: gtk::Button,
+    pub composer: Rc<ferestre_composer::Composer>,
     why: gtk::Label,
-    item: RefCell<Option<Item>>,
+
     of: RefCell<Option<PersonId>>,
     /// Stays at the newest message, until somebody scrolls up.
     at_end: Cell<bool>,
@@ -150,12 +150,14 @@ impl ChatPage {
             messages,
             drawn: RefCell::default(),
             blank: BlankView::new(ask),
-            write: gtk::Button::builder()
-                .css_classes(["suggested-action", "friend-write"])
-                .halign(gtk::Align::Center)
-                .build(),
+            composer: {
+                let ask = ask.clone();
+                let composer = ferestre_composer::Composer::new();
+                composer.send.connect_clicked(move |_| ask(Wish::SendText));
+                composer.send.add_css_class("suggested-action");
+                composer
+            },
             why: text(&["caption", "dim-label"]),
-            item: RefCell::default(),
             of: RefCell::default(),
             at_end: Cell::new(true),
         });
@@ -175,7 +177,7 @@ impl ChatPage {
             .spacing(6)
             .css_classes(["friend-foot"])
             .build();
-        foot.append(&page.write);
+        foot.append(&page.composer.root);
         foot.append(&page.why);
         page.root.append(&head);
         page.root.append(&page.old);
@@ -183,13 +185,6 @@ impl ChatPage {
         page.root.append(&page.blank.root);
         page.root.append(&foot);
 
-        let (weak, asked) = (Rc::downgrade(&page), ask.clone());
-        page.write.connect_clicked(move |_| {
-            let item = weak.upgrade().and_then(|page| page.item.borrow().clone());
-            if let Some(item) = item {
-                asked(Wish::Go(Go::Do(item)));
-            }
-        });
         let (weak, asked) = (Rc::downgrade(&page), ask.clone());
         page.profile.connect_clicked(move |_| {
             let of = weak.upgrade().and_then(|page| page.of.borrow().clone());
@@ -272,17 +267,17 @@ impl ChatPage {
         say(&self.aside, &person.map(rows::aside).unwrap_or_default());
         let line = person.filter(|person| person.friend == Some(true));
         say(&self.line, line.map_or("", Person::line));
-        let item = view.message_button(id);
-        if let Some(item) = &item {
-            self.write.set_label(item.label);
-        }
-        self.write.set_visible(item.is_some());
-        let why = match &item {
-            Some(_) => "Xbox lets you write only on its own page, which opens in your browser.",
-            None => "This person is blocked. Unblock them to write again.",
-        };
-        say(&self.why, why);
-        self.item.replace(item);
+        self.composer.draw(view, Some(id));
+        say(
+            &self.why,
+            if !view.messaging {
+                "Update the Xbox client to send messages."
+            } else if view.can_write(id) {
+                ""
+            } else {
+                "Messaging is unavailable for this person."
+            },
+        );
 
         let now = glib::DateTime::now_local().ok();
         let chat = view.chat.as_ref().filter(|chat| chat.person == *id);
@@ -367,12 +362,12 @@ impl ChatPage {
     }
 
     pub fn focus(&self) -> bool {
-        self.write.grab_focus() || self.profile.grab_focus()
+        self.composer.entry.grab_focus_without_selecting() || self.profile.grab_focus()
     }
 
-    /// Up and Down on the button below the messages read them first.
+    /// Up and Down in the composer read them first.
     pub fn turn(&self, focus: &gtk::Widget, down: bool) -> bool {
-        focus == self.write.upcast_ref::<gtk::Widget>()
+        focus.is_ancestor(&self.composer.root)
             && self.scroll.is_visible()
             && turn(&self.scroll, down)
     }

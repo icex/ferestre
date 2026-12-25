@@ -460,6 +460,7 @@ impl Page {
         }
         self.view.replace(Arc::default());
         self.open.borrow_mut().clear();
+        self.chat.composer.reset();
         self.chat_told.replace(None);
         self.card_told.replace(None);
         self.read_told.replace(None);
@@ -516,6 +517,11 @@ impl Page {
             Wish::Menu(person, at) => self.open_menu(person, &at),
             Wish::Back => {
                 self.back();
+            }
+            Wish::SendText => {
+                if let Some(command) = self.chat.composer.submit(&self.view()) {
+                    self.send(command);
+                }
             }
             Wish::Scrolled => self.scrolled(false),
             Wish::Listed => self.tell_names(),

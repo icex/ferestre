@@ -89,7 +89,7 @@ class Fixture:
         (home / "titles").mkdir()
         (home / "run").mkdir(mode=0o700)
 
-    def profiles(self, *signed_out, capabilities=("store-player-accounts", "social-v2"), default=ANNA):
+    def profiles(self, *signed_out, capabilities=("store-player-accounts", "social-v2", "send-message-v1"), default=ANNA):
         everyone = [{"id": id, "label": label, "signed_in": label not in signed_out, "legacy_saves": id == ANNA,
                      "save_namespace": id[:2] * 32} for id, label in ((ANNA, "Anna"), (BEN, "Ben"))]
         write(self.home / "profiles.json", json.dumps({"schema": 1, "capabilities": list(capabilities),
@@ -255,14 +255,19 @@ def check_reading_and_changing(f):
     window.shows("QuietMaple: Ready in five?")
     window.shows("You: Up for a round later?")
     window.wait(lambda r: f.asked(ANNA, "mark-read"), "a chat that was seen to be marked as read")
-    s.check(not window.nodes(role="text", name_contains="essage"), "there is no field to write in")
+    window.on("Message")
+    for letter in "hello":
+        window.key(ord(letter))
+    window.key(ENTER)
+    window.shows("You: hello")
+    s.check(len(f.asked(ANNA, "send-message")) == 1 and not f.opened(), "sent once without a browser")
     window.click("View profile")
     window.shows("12 of 40 achievements")
     window.shows("1\u202f002 gamerscore")
 
     # Favourites go up in the list, and the focus goes with the person.
     window.click(OTTER)
-    window.on("Message on Xbox.com")
+    window.on("Message")
     window.key(ESCAPE)
     window.on(OTTER)
     s.check(window.rows().index(COMET) < window.rows().index(OTTER), "Zinc Otter is last")
@@ -293,6 +298,27 @@ def check_reading_and_changing(f):
     window.close()
 
 
+def check_send_failure(f):
+    f.faults(**{"send-message": {"code": "forbidden", "outcome": "not-done"}})
+    window = f.start()
+    window.open()
+    window.click(OTTER)
+    window.on("Message")
+    for letter in "draft":
+        window.key(ord(letter))
+    window.click("Send")
+    window.shows("Message not sent")
+    field = window.nodes(role="text", name="Message")[0]
+    s.check(s.Atspi.Text.get_text(field, 0, -1) == "draft", "a refused message stays editable")
+    window.key(ESCAPE)
+    window.click(MAPLE)
+    window.on("Message")
+    field = window.nodes(role="text", name="Message")[0]
+    s.check(not s.Atspi.Text.get_text(field, 0, -1), "a draft stays out of another chat")
+    s.check(len(f.asked(ANNA, "send-message")) == 1, "no automatic retry")
+    window.close()
+
+
 def check_reads_only_what_is_seen(f):
     window = f.start()
     window.open()
@@ -309,10 +335,11 @@ def check_reads_only_what_is_seen(f):
 
 
 def check_xbox_page(f):
-    window = f.start()
+    window = f.start(XDG_DATA_DIRS=str(f.home / "data"))
     window.open()
     window.click(MAPLE)
-    window.click("Message on Xbox.com")
+    window.click("View profile")
+    window.click("Open profile on Xbox.com")
     window.shows("Open Xbox's page?")
     window.shows("Sign in there as Anna.")
     window.click("Open")
@@ -320,11 +347,11 @@ def check_xbox_page(f):
     # One that dies at once has not opened anything, and it is the first time still.
     write(f.home / "bin/chromium", "#!/bin/sh\nsleep .5\nexit 1\n", True)
     f.browser(False)
-    window.click("Message on Xbox.com")
+    window.click("Open profile on Xbox.com")
     window.click("Open")
     window.shows("Chromium closed again right away.")
     f.browser()
-    window.click("Message on Xbox.com")
+    window.click("Open profile on Xbox.com")
     window.shows("Sign in there as Anna.")
     window.click("Open")
     window.wait(lambda r: f.opened(), "Xbox's page in the browser")
@@ -366,7 +393,7 @@ def check_nothing_by_accident(f):
     row = window.wait(lambda r: next((n for n in window.nodes(role="button") if "River Glass" in n.get_name()), None),
                       "the stranger's chat")
     s.click(row)
-    window.on("Message on Xbox.com")
+    window.on("Message")
     window.key(ESCAPE)
     window.key(MENU)
     window.on("View chat")
@@ -379,7 +406,7 @@ def check_nothing_by_accident(f):
     later(lambda: not window.nodes(role="button", name="Accept friend request"), "the request leaves the menu")
     window.on("View chat")
     window.key(ENTER)
-    window.on("Message on Xbox.com")
+    window.on("Message")
 
     # The menu of somebody who asks, and their card.
     window.click("Friends tab")
@@ -447,7 +474,8 @@ def check_switching(f):
     s.check({a[1] for a in f.asked()[before:]} == {BEN}, "only Ben is asked about from then on")
     window.click("Tin Whistle")
     window.shows("Only for Ben")
-    window.click("Message on Xbox.com")
+    window.click("View profile")
+    window.click("Open profile on Xbox.com")
     window.shows("Sign in there as Ben.")
     window.click("Open")
     window.wait(lambda r: any(BEN in line for line in f.opened()), "Ben's page")
@@ -455,7 +483,6 @@ def check_switching(f):
     # Once that browser has stayed, its buttons ask no more: they are drawn anew.
     time.sleep(2)
     # A question that is open says a name: it goes too.
-    window.click("View profile")
     window.shows("gamerscore")
     window.click("Remove friend")
     window.shows("Remove Tin Whistle from your friends list?")
@@ -647,7 +674,7 @@ def check_many(f):
     window.open()
     window.shows("Offline (500)")
     window.click("Friend 000")
-    window.on("Message on Xbox.com")
+    window.on("Message")
     window.key(ESCAPE)
     window.on("Friend 000")
     # A busy machine takes some of the keys late.
@@ -666,7 +693,7 @@ def check_narrow(f):
     window = f.start()
     window.open()
     window.click(FOX)
-    window.shows("Message on Xbox.com")
+    window.shows("Message")
     s.check(MAPLE not in window.rows(), "an open chat takes the place of the list")
     window.click("View profile")
     window.shows("Recent games")
@@ -721,10 +748,10 @@ def check_controller(f):
     go(MORE, "Join party on Xbox.com")
     go(B, FOX)
     go(up, MAPLE)
-    go(A, "Message on Xbox.com")
+    go(A, "Message")
     go(up, "View profile")
     go(A, "View chat")
-    go(B, "Message on Xbox.com")
+    go(B, "Message")
     go(B, MAPLE)
     go(left, "Friends")
     go(right, MAPLE)
@@ -754,7 +781,7 @@ def main():
     elif args.sign_out:
         checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out, check_window_that_dies]
     else:
-        checks = [check_reading_and_changing, check_reads_only_what_is_seen, check_xbox_page, check_switching,
+        checks = [check_reading_and_changing, check_send_failure, check_reads_only_what_is_seen, check_xbox_page, check_switching,
                   check_troubles, check_many]
     s.Atspi.init()
     manager = start_window_manager()

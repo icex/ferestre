@@ -12,6 +12,7 @@ name = "ferestre-overlay"
 path = "src/main.rs"
 
 [dependencies]
+ferestre-composer = { path = "../ferestre-composer" }
 anyhow.workspace = true
 ferestre-core = { path = "../ferestre-core" }
 ferestre-trigger = { path = "../ferestre-trigger" }

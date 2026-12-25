@@ -10,6 +10,7 @@ const GAP: i32 = 2;
 
 /// What a row asks of the page.
 pub(super) enum Wish {
+    SendText,
     Go(Go),
     /// The menu of a person, at the widget.
     Menu(PersonId, gtk::Widget),

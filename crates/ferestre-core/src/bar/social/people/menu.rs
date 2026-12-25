@@ -212,12 +212,6 @@ impl View {
             .collect()
     }
 
-    /// For the open chat, which has no field to write in.
-    pub fn message_button(&self, id: &PersonId) -> Option<Item> {
-        let is_blocked = self.person(id).and_then(|person| person.blocked) == Some(true);
-        (!is_blocked).then(|| self.on_xbox(Some(id), "Message on Xbox.com"))
-    }
-
     pub fn invite_button(&self, invite: &Invite) -> Item {
         self.on_xbox(Some(&invite.person), "Join party on Xbox.com")
     }
@@ -263,11 +257,7 @@ impl View {
             vec![
                 vec![change(Change::Accept), change(Change::Decline)],
                 vec![join.flatten()],
-                vec![
-                    own(Act::ViewChat, "View chat"),
-                    page("Message on Xbox.com"),
-                    invite.flatten(),
-                ],
+                vec![own(Act::ViewChat, "View chat"), invite.flatten()],
                 vec![change(favorite), profile],
                 vec![
                     change(Change::RemoveFriend).filter(|_| on_card),

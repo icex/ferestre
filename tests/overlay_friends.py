@@ -34,7 +34,7 @@ class Friends:
                  player=ANNA, change=None):
         self.rig, self.tree, self.name = rig, Tree(), name
         self.client = Client(rig.runtime / f'client-{name}')
-        self.client.knows('friends-v1', 'achievements-v1', 'social-v2')
+        self.client.knows('friends-v1', 'achievements-v1', 'social-v2', 'send-message-v1')
         subprocess.run([str((self.client.dir / 'xodus-cli').resolve().with_name('fake-social-v2.py')),
                         str(self.client.dir), '--init'], check=True)
         self.root = rig.runtime / name
@@ -247,7 +247,15 @@ def friends_pages(rig):
     page = Friends(rig, 'friends-pages')
     pad, tree = rig.pad, page.tree
     page.open()
+    # A compact bar starts with only Session visible. Load the lists before
+    # testing initial focus, since new arrivals preserve the focused row.
+    compact = 'Friends' not in rig.opened['widgets']
+    if compact:
+        page.enter()
     page.sees('Ștefan')
+    page.sees('Amber Fox, invited you to a party')
+    if compact:
+        pad.press('lb')
     page.enter()
     rig.check('the invite is first', 'Amber Fox, invited you to a party' == page.focus(), page.focus())
     names = tree.names()
@@ -263,7 +271,7 @@ def friends_pages(rig):
     rig.check('A on a friend opens the chat', page.sees('Ready in five?') and page.sees('10:15'), tree.names())
     rig.check('with what is not text in words', 'QuietMaple, Picture, 10:15' in tree.names()
               or page.sees('Picture'), tree.names())
-    rig.check('the button for a message has the focus', page.focus() == 'Message on Xbox.com', page.focus())
+    rig.check('the field for a message has the focus', page.focus() == 'Message', page.focus())
     rig.check('the chat is read once it was seen', soon(lambda: page.asked('mark-read')), page.asked())
     pad.press('up')
     rig.check('up goes to the newest message', 'Picture' in page.focus(), page.focus())
@@ -381,7 +389,7 @@ def friends_hands(rig):
         rig.session.move(*row)
         rest(.1)
         rig.press_button()
-        rig.check('a click opens the chat', soon(lambda: 'Message on Xbox.com' in tree.names()
+        rig.check('a click opens the chat', soon(lambda: 'Message' in tree.names()
                                                  or 'No messages yet' in tree.names()), tree.names())
     page.close()
     page.end()
@@ -497,7 +505,7 @@ def friends_players(rig):
     page.sees('Ready in five?')
     page.close()
     rig.check('the pinned widget has the friends alone', page.sees('QuietMaple') and page.misses('Ready in five?')
-              and 'Message on Xbox.com' not in tree.names(), tree.names())
+              and 'Message' not in tree.names(), tree.names())
     end_game(rig)
     page.rules(friends={'wait': 3})
     page.play(next(NUMBERS), BEN)
@@ -722,6 +730,29 @@ def friends_quiet(rig):
     page.end()
 
 
+def friends_send(rig):
+    page = Friends(rig, 'friends-send', browser=False)
+    page.open()
+    page.sees('QuietMaple')
+    page.enter()
+    page.go('QuietMaple')
+    rig.pad.press('a')
+    page.sees('Ready in five?')
+    for key in ('a', 'm', 'b', 'enter'):
+        rig.key(key)
+    rig.check('a native message appears in the chat', page.sees('amb'), page.tree.names())
+    rig.check('one send and no browser', len(page.asked('send-message')) == 1 and not page.opened_pages(), page.asked())
+    rig.pad.press('a')
+    rig.check('the field opens the on-screen keyboard', soon(lambda: page.focus() == 'q'), page.focus())
+    rig.pad.press('a', 'menu')
+    rig.pad.press('right')
+    rig.check('the controller can reach Send', soon(lambda: page.focus() == 'Send'), page.focus())
+    rig.pad.press('a')
+    rig.check('controller sends the new draft once', soon(lambda: len(page.asked('send-message')) == 2)
+              and page.asked('send-message')[-1][3]['text'] == 'q', page.asked('send-message'))
+    page.end()
+
+
 def friends_web(rig):
     """Xbox's own page, in a browser that is a script."""
     page = Friends(rig, 'friends-web', browser=False)
@@ -730,8 +761,10 @@ def friends_web(rig):
     page.sees('QuietMaple')
     page.enter()
     page.go('QuietMaple')
+    rig.pad.press('menu')
+    page.go('View profile')
     rig.pad.press('a')
-    soon(lambda: page.focus() == 'Message on Xbox.com')
+    page.go('Open profile on Xbox.com')
     rig.pad.press('a')
     rig.check('the first time there is a word about its own sign-in', page.sees('Sign in there as Cobalt Heron'),
               page.tree.names())
@@ -760,12 +793,12 @@ def friends_web(rig):
               and f'--user-data-dir={page.root}/state/ferestre/xbox-page/{ANNA}' in opened_[0], opened_)
     rest(2.5)
     page.open()
-    soon(lambda: page.focus() == 'Message on Xbox.com', 3)
     page.enter()
+    page.go('Open profile on Xbox.com')
     rig.pad.press('a')
     rig.check('the next time it opens at once', soon(lambda: len(page.opened_pages()) == 2, 15), page.opened_pages())
     page.end()
 
 
 CHECKS = (friends_pages, friends_hands, friends_staying, friends_trouble, friends_older, friends_many, friends_players,
-          friends_leaving, friends_by_accident, friends_own_games, friends_quiet, friends_web)
+          friends_leaving, friends_by_accident, friends_own_games, friends_quiet, friends_send, friends_web)

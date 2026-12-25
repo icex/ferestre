@@ -855,7 +855,7 @@ pub struct People {
     list: gtk::Box,
     shown: RefCell<Vec<Shown>>,
     foot: gtk::Box,
-    write: gtk::Button,
+    composer: Rc<ferestre_composer::Composer>,
     /// Rows a list shows before it says how many more there are.
     most: Cell<usize>,
     layer: gtk::Box,
@@ -875,7 +875,7 @@ pub struct People {
     grows_up: Cell<bool>,
     /// The entry with the focus has to be on the screen after the next layout.
     follow: Cell<bool>,
-    /// The keyboard on the screen types into the search.
+    /// The on-screen keyboard is editing a Friends text field.
     typing: Cell<bool>,
 }
 
@@ -992,11 +992,11 @@ impl People {
         body.append(&scroll);
         let foot = column(0);
         foot.add_css_class("foot");
-        let write = gtk::Button::builder()
-            .label("Message on Xbox.com")
-            .css_classes(["action", "main"])
-            .build();
-        foot.append(&write);
+        let composer = ferestre_composer::Composer::new();
+        composer.send.add_css_class("action");
+        composer.send.add_css_class("main");
+        composer.entry.add_css_class("field");
+        foot.append(&composer.root);
         body.append(&foot);
 
         let layer = column(0);
@@ -1042,7 +1042,7 @@ impl People {
             list,
             shown: RefCell::default(),
             foot,
-            write,
+            composer,
             most: Cell::new(MAX_ROWS),
             layer,
             over: RefCell::default(),
@@ -1083,12 +1083,9 @@ impl People {
         self.on(&self.more, |people| {
             people.open_menu();
         });
-        self.on(&self.write, |people| {
-            let Page::Chat(id) = people.page() else {
-                return;
-            };
-            if let Some(item) = people.view().message_button(&id) {
-                people.take(&item);
+        self.on(&self.composer.send, |people| {
+            if let Some(command) = people.composer.submit(&people.view()) {
+                people.send(command);
             }
         });
         let own = self.own.clone();
@@ -1155,6 +1152,7 @@ impl People {
 
     /// For another Player, or another game: nothing of the last one stays.
     pub fn reset(&self) {
+        self.composer.reset();
         self.view.take();
         self.stack.replace(vec![Page::Friends.into()]);
         {
@@ -1391,13 +1389,9 @@ impl People {
         }
         let has_menu = person.is_some_and(|id| !self.menu_of(view, id).is_empty());
         self.more.set_visible(has_menu);
-        let write = person.and_then(|id| view.message_button(id));
-        self.foot.set_visible(is_open && write.is_some());
-        if let Some(item) = write {
-            if self.write.label().as_deref() != Some(item.label) {
-                self.write.set_label(item.label);
-            }
-        }
+        self.composer.draw(view, person);
+        self.foot
+            .set_visible(is_open && self.composer.root.get_visible());
         if had_focus && self.focus().is_none_or(|focus| !focus.is_mapped()) {
             self.back.grab_focus();
         }
@@ -2023,7 +2017,7 @@ impl People {
     }
 
     fn is_searching(&self) -> bool {
-        let has_focus = || self.focus().is_some_and(|focus| self.is_search(&focus));
+        let has_focus = || self.focus().is_some_and(|focus| self.is_text_field(&focus));
         self.page() == Page::Friends && (!self.search.text().is_empty() || has_focus())
     }
 
@@ -2047,7 +2041,10 @@ impl People {
         if self.over_root().is_some() && self.enter_over() {
             return;
         }
-        if self.is_chat() && self.foot.is_visible() && self.write.grab_focus() {
+        if self.is_chat()
+            && self.foot.is_visible()
+            && self.composer.entry.grab_focus_without_selecting()
+        {
             return;
         }
         let first = {
@@ -2098,8 +2095,8 @@ impl People {
         self.search.grab_focus();
     }
 
-    pub fn is_search(&self, focus: &gtk::Widget) -> bool {
-        focus.is_ancestor(&self.search)
+    pub fn is_text_field(&self, focus: &gtk::Widget) -> bool {
+        focus.is_ancestor(&self.search) || focus.is_ancestor(&self.composer.entry)
     }
 
     pub fn set_typing(&self, on: bool) {
@@ -2110,14 +2107,22 @@ impl People {
 
     /// From the keyboard on the screen.
     pub fn type_text(&self, text: &str) {
-        let mut now = self.search.text().to_string();
+        let field = if self.is_chat() {
+            &self.composer.entry
+        } else {
+            &self.search
+        };
+        if !field.is_editable() {
+            return;
+        }
+        let mut now = field.text().to_string();
         if text == ERASE {
             now.pop();
         } else {
             now.push_str(text);
         }
-        self.search.set_text(&now);
-        self.search.set_position(-1);
+        field.set_text(&now);
+        field.set_position(-1);
     }
 
     /// Whom the focus is on.

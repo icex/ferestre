@@ -1700,6 +1700,10 @@ impl Ui {
     /// To the search of Friends. A controller gets the keyboard for it.
     fn search(&self) {
         self.people.start_search();
+        self.edit_field();
+    }
+
+    fn edit_field(&self) {
         if matches!(self.hand.get(), Hand::Pad(_)) && !self.searching.replace(true) {
             self.people.set_typing(true);
             self.show_keyboard();
@@ -1818,8 +1822,8 @@ impl Ui {
                 self.show_focus();
                 self.people.open_menu()
             }
-            // In the text of the search.
-            gdk::Key::Left | gdk::Key::Right if self.in_search() => false,
+            // Move the caret in the focused field.
+            gdk::Key::Left | gdk::Key::Right if self.in_text_field() => false,
             _ => match Way::of_key(key) {
                 Some(way) => {
                     self.go(way);
@@ -1869,8 +1873,8 @@ impl Ui {
         self.show_focus();
         match press {
             Press::A => {
-                if self.in_search() {
-                    self.search();
+                if self.in_text_field() {
+                    self.edit_field();
                 } else if let Some(focus) = self.focus().filter(|focus| focus.is_mapped()) {
                     // A button would first show itself pressed for a while.
                     match focus.downcast_ref::<gtk::Button>() {
@@ -1920,11 +1924,11 @@ impl Ui {
         }
     }
 
-    fn in_search(&self) -> bool {
+    fn in_text_field(&self) -> bool {
         self.has_people()
             && self
                 .focus()
-                .is_some_and(|focus| self.people.is_search(&focus))
+                .is_some_and(|focus| self.people.is_text_field(&focus))
     }
 
     fn press_in_chat(&self, press: Press) {

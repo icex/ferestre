@@ -61,6 +61,7 @@ pub(super) enum What {
     Answer(Lane, Option<PersonId>, Result<Value, Failed>),
     Changed(PersonId, Result<Value, Refusal>),
     Marked(Id, bool),
+    Sent(PersonId, Result<(), Refusal>),
     Page(Result<String, String>),
     Picture(String, u32, Result<PathBuf, Miss>),
 }
@@ -232,6 +233,7 @@ struct Own {
     chat: Option<Chat>,
     chat_id: Option<Id>,
     chat_open: bool,
+    send_after: Option<Instant>,
     /// Gets the page before the first one.
     older: Option<String>,
     /// The message that Xbox was told of as the last one read, and the one
@@ -572,6 +574,39 @@ impl Worker {
             What::Probed(result) => self.probed(result),
             What::Answer(lane, about, result) => self.answered(lane, about, result),
             What::Changed(id, result) => self.changed(&id, result),
+            What::Sent(id, result) => {
+                if !self.own.view.sending {
+                    return;
+                }
+                self.own.view.sending = false;
+                if !matches!(&result, Err(e) if !e.unknown) {
+                    self.pace(Lane::Chats).again();
+                    if self.own.chat.as_ref().is_some_and(|c| c.person == id) {
+                        self.pace(Lane::Chat).again();
+                    }
+                }
+                match result {
+                    Ok(()) => self.own.view.sent += 1,
+                    Err(error) => {
+                        if let Some(wait) = asked_wait(error.failed) {
+                            self.own.send_after =
+                                Some(Instant::now() + self.tools.timing.seconds(wait));
+                        }
+                        let text = if error.unknown {
+                            "Delivery uncertain. Check the chat before sending again.".into()
+                        } else if error.failed.failure == Failure::Forbidden {
+                            "Message not sent. Xbox does not allow text chat with this person."
+                                .into()
+                        } else {
+                            format!(
+                                "Message not sent. {}.",
+                                error.failed.failure.message().trim_end_matches('.')
+                            )
+                        };
+                        self.notice(Some(&id), false, text);
+                    }
+                }
+            }
             What::Marked(id, done) => self.marked(&id, done),
             What::Page(result) => {
                 self.own.opening = false;
@@ -620,6 +655,46 @@ impl Worker {
             }
             Command::CloseChat => self.own.chat_open = false,
             Command::OlderMessages => self.ask_older(),
+            Command::SendText(draft) => {
+                let view = &mut self.own.view;
+                if view.sending || view.epoch != draft.epoch || view.attempt != draft.attempt {
+                    return;
+                }
+                // Acknowledge even a draft invalidated while it was queued.
+                view.attempt += 1;
+                if self.own.leaving
+                    || !self.own.chat_open
+                    || view.support != Support::Ready
+                    || !view.can_write(&draft.peer)
+                    || self.own.pending.contains_key(&draft.peer)
+                    || self
+                        .own
+                        .chat
+                        .as_ref()
+                        .is_none_or(|c| c.person != draft.peer)
+                {
+                    return;
+                }
+                let wait = seconds_until(self.own.send_after, self.tools.timing);
+                if wait > 0 {
+                    self.notice(
+                        Some(&draft.peer),
+                        false,
+                        format!("Xbox asked to wait {wait} seconds before sending again."),
+                    );
+                    return;
+                }
+                view.sending = true;
+                let input = json!({"xuid":draft.peer.0,"text":draft.text}).to_string();
+                let (program, limit) = (self.command("send-message"), self.tools.timing.answer);
+                self.spawn(move || {
+                    let result = output(program, Some(input), limit, &AtomicBool::new(false));
+                    What::Sent(
+                        draft.peer,
+                        written(result, "social send-message").map(|_| ()),
+                    )
+                });
+            }
             Command::MarkRead => self.mark_read(),
             Command::OpenCard(id) => {
                 self.own.card_open = true;
@@ -720,6 +795,8 @@ impl Worker {
         let failure = match result {
             Ok(client) => {
                 self.own.probe_failures = 0;
+                self.own.view.messaging =
+                    client.capabilities.iter().any(|c| c == "send-message-v1");
                 self.own.view.player = client.name.or(self.own.view.player.take());
                 if client.capabilities.iter().any(|c| c == CAPABILITY) {
                     self.own.view.support = Support::Ready;
