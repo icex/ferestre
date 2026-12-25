@@ -68,6 +68,11 @@ pub fn create(bar_dir: &Path) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// How many folders down [`allowed`] looks for an anti-cheat. `executable` may
+/// only start the game, which then has the layer too: Unreal games are in
+/// `Game/Binaries/WinGDK`, with their anti-cheat beside them.
+const LEVELS: u32 = 4;
+
 /// Whether the layer may be loaded into the game in `game_dir`, started
 /// through `executable` (as [`anticheat::detect`] takes them).
 ///
@@ -90,9 +95,9 @@ pub fn allowed(
     let readable = |dir: &Path| {
         std::fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok()))
     };
-    readable(game_dir)
-        && beside.is_some_and(|dir| readable(&dir))
+    beside.is_some_and(|dir| readable(&dir))
         && anticheat::detect(game_dir, executable).is_empty()
+        && anticheat::is_within(game_dir, LEVELS).is_ok_and(|found| !found)
         && !anticheat::ALL
             .iter()
             .any(|runtime| anticheat::needed(runtime, game_dir, executable))
@@ -581,13 +586,25 @@ mod tests {
         let allowed = |executable: &str| allowed(game.path(), executable, |_| None);
         assert!(allowed("game.exe"));
         assert!(allowed(r"bin\x64\game.exe"));
-        // In the game's folder, then only beside the executable.
+        // In the game's folder, then only beside one of the two.
         std::fs::create_dir(game.path().join("EasyAntiCheat")).unwrap();
         assert!(!allowed("game.exe"));
         std::fs::remove_dir(game.path().join("EasyAntiCheat")).unwrap();
         std::fs::write(bin.join("BEService_x64.exe"), b"").unwrap();
-        assert!(allowed("game.exe"));
+        assert!(!allowed("game.exe"));
         assert!(!allowed(r"bin\x64\game.exe"));
+    }
+
+    #[test]
+    fn a_game_that_another_program_starts_is_looked_at_too() {
+        let game = tempfile::tempdir().unwrap();
+        let bin = game.path().join("Game/Binaries/WinGDK");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A link that leads back up does not keep it looking for ever.
+        std::os::unix::fs::symlink(game.path(), bin.join("up")).unwrap();
+        assert!(allowed(game.path(), "Game.exe", |_| None));
+        std::fs::create_dir(bin.join("EasyAntiCheat")).unwrap();
+        assert!(!allowed(game.path(), "Game.exe", |_| None));
     }
 
     #[test]

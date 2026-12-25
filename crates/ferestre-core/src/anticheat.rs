@@ -279,6 +279,25 @@ pub fn detect(game_dir: &Path, executable: &str) -> Vec<Detection> {
         .collect()
 }
 
+/// Whether anything in `dir`, or in the folders in it down to this many levels,
+/// is named as an anti-cheat's files are. Links are not followed. Fails if one
+/// of the folders cannot be read.
+pub fn is_within(dir: &Path, levels: u32) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let is_sign = SIGNATURES.iter().any(|signature| {
+            let mut patterns = signature.files.iter().chain(signature.dirs);
+            patterns.any(|pattern| matches(pattern, &name))
+        });
+        let is_dir = levels > 0 && entry.file_type()?.is_dir();
+        if is_sign || is_dir && is_within(&entry.path(), levels - 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// One line for the CLI and the GUI saying which anti-cheat files were found.
 /// It states evidence, not a verdict. `None` when nothing was found.
 pub fn describe(found: &[Detection]) -> Option<String> {
