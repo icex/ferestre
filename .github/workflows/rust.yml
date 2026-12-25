@@ -61,6 +61,7 @@ on:
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
       - 'tests/gui_in_game_bar.py'
+      - 'tests/gui_friends.py'
       - 'tests/fake_shortcuts_portal.py'
       - 'tests/gui_client_deps.py'
       - 'tests/gui_updater.py'
@@ -148,6 +149,7 @@ on:
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
       - 'tests/gui_in_game_bar.py'
+      - 'tests/gui_friends.py'
       - 'tests/fake_shortcuts_portal.py'
       - 'tests/gui_client_deps.py'
       - 'tests/gui_updater.py'
@@ -510,7 +512,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: ubuntu-24.04
-          workspaces: third_party/xodus-cli -> target
+          workspaces: |
+            third_party/xodus-cli -> target
+            . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Fixture script syntax
@@ -537,6 +541,17 @@ jobs:
           cargo test --locked -p xodus-service -p msixvc -p xodus-cli
           cargo test --locked -p xodus -- profile api::xbox::auth device_response_ licensing::store_ticket
           cargo test --locked -p xodus --features key-chain-file --test key_chain_file
+
+      # Everywhere else these tests have a script in the client's place. The
+      # same crates as above, so that nothing is built again.
+      - name: Test the friends and chats against the pinned client
+        run: |
+          set -euo pipefail
+          program=$(cd third_party/xodus-cli &&
+            cargo test --locked -p xodus-service -p msixvc -p xodus-cli --no-run --message-format=json |
+            jq -r 'select(.profile.test and .target.name == "xodus-cli").executable')
+          test -x "$program"
+          FERESTRE_TEST_XODUS=$program cargo test --locked -p ferestre-core --lib social::people
 
       - name: Runtime refresh correction unit tests
         run: |

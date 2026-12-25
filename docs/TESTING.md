@@ -490,7 +490,7 @@ checks formatting:
 | `msrv` | hosted | when `crates/`, `Cargo.toml` or `Cargo.lock` change; `cargo +1.88 check --all-targets` instead of the full test run |
 | `gui-build`, then `gui` ×4 | hosted | when the crates, `titles/`, `tests/fixtures/`, the GUI tests, their drivers, `run_gui_ci.py` or `gui_ci.json` change; built once, tested in four shards at once |
 | `bar` | hosted | when the chat's crate, `native/`, `packaging/layer-shell/` or the frame counter's tests change: the chat's clippy and tests and its check with Rust 1.88, the frame counter for 64 and 32 bits against its stand-in driver, and the layer-shell libraries |
-| `sources` | hosted | when `sources.lock.json`, `.gitmodules`, `third_party/`, `scripts/check-sources.sh`, `scripts/source-pins.py` or the license fixtures change |
+| `sources` | hosted | when `sources.lock.json`, `.gitmodules`, `third_party/`, `scripts/check-sources.sh`, `scripts/source-pins.py`, the license fixtures or the core's `bar/social` change: the client's own tests, and the core's friends and chats against it |
 | `ci-ok` | hosted | always, last: fails unless `preflight` and `test` passed and every other job passed or was skipped; the one check to require |
 
 The workflow and `.github/scripts/ci-*.sh` switch all of them on. A newer push
@@ -630,7 +630,7 @@ FERESTRE_TEST_XODUS=/path/to/xodus_cli-... cargo test -p ferestre-core --lib soc
 ```
 
 `gui_friends.py` and `overlay_friends.py` take the variable too. After a change to
-either side run all three. CI does not.
+either side run all three. CI runs the first, in the `sources` job.
 
 The tests of `bar/xbox_page.rs` use scripts for browsers. One test is left out
 unless it is asked for, because it opens the real browser of the machine. Run it in

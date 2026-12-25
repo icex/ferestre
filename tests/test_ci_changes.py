@@ -81,6 +81,15 @@ class CiChangesTests(unittest.TestCase):
                              'scripts/check-sources.sh']:
             self.assertEqual(decide('pull_request', [path])['sources'], 'true', path)
 
+    def test_what_is_tested_against_the_client_switches_the_sources_job_on(self):
+        core = REPO / 'crates/ferestre-core'
+        files = [p for p in core.rglob('*.*') if 'social' in str(p.relative_to(core)) and p.is_file()]
+        self.assertIn(core / 'src/bar/social/people/work.rs', files)
+        self.assertIn(core / 'tests/fixtures/real-social-client.py', files)
+        for path in files:
+            path = str(path.relative_to(REPO))
+            self.assertEqual(decide('pull_request', [path])['sources'], 'true', path)
+
     def test_every_file_the_bar_job_builds_or_runs_switches_it_on(self):
         job = yaml.safe_load(RUST.read_text())['jobs']['bar']
         text = '\n'.join(s.get('run', '') for s in job['steps'])

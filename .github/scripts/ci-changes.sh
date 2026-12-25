@@ -50,9 +50,11 @@ while IFS= read -r path; do
             bar=true ;;
     esac
     case "$path" in
-        # The source lock, the pinned forks, the scripts that check them and
-        # the fixtures the client's offline tests use.
+        # The source lock, the pinned forks, the scripts that check them, the
+        # fixtures the client's offline tests use, and what is tested against
+        # the client.
         sources.lock.json|.gitmodules|third_party/*|scripts/check-sources.sh|\
+        crates/ferestre-core/src/bar/social*|crates/ferestre-core/tests/fixtures/*social*|\
         scripts/source-pins.py|tests/run-tests.sh|tests/build-license-service-fixture.sh|\
         tests/license_token_fixture.py|tests/related_license_fixture.py)
             sources=true ;;

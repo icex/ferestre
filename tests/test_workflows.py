@@ -556,6 +556,9 @@ class WorkflowTests(unittest.TestCase):
         for crate in ('-p xodus-service', '-p msixvc', '-p xodus-cli',
                       '--features key-chain-file --test key_chain_file'):
             self.assertIn(crate, text)
+        # Without the program the tests would take the stand-in, and pass.
+        self.assertRegex(text, r'test -x "\$program"\n *FERESTRE_TEST_XODUS=\$program cargo test --locked '
+                               r'-p ferestre-core --lib social::people')
 
 
 class PackagingTests(unittest.TestCase):

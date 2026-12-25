@@ -25,7 +25,9 @@ from controller_driver import Driver, focus, start_window_manager
 from gui_controller import SDL
 
 REPO = Path(__file__).resolve().parent.parent
-SOCIAL = REPO / "crates/ferestre-core/tests/fixtures/fake-social-v2.py"
+FAKE = REPO / "crates/ferestre-core/tests/fixtures/fake-social-v2.py"
+# Or the client's own code, see docs/TESTING.md.
+SOCIAL = FAKE.with_name("real-social-client.py") if os.environ.get("FERESTRE_TEST_XODUS") else FAKE
 ANNA, BEN = "ab" * 16, "cd" * 16
 
 CLIENT = r'''#!/usr/bin/env python3
@@ -78,7 +80,7 @@ class Fixture:
         self.home, self.binary = home, Path(binary).resolve()
         self.windows = []
         (home / "social").mkdir()
-        subprocess.run([SOCIAL, home / "social", "--init"], check=True)
+        subprocess.run([FAKE, home / "social", "--init"], check=True)
         self.profiles()
         write(home / "client/xodus-cli", CLIENT, True)
         write(home / "client/xodus-service", "#!/bin/sh\nexit 1\n", True)
