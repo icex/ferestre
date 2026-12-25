@@ -410,6 +410,38 @@ pub struct AppliedAppImage {
     pub previous_sha256: String,
 }
 
+/// Where application updates are downloaded before they are installed.
+pub fn downloads_dir(paths: &crate::paths::Paths) -> PathBuf {
+    paths.cache_dir().join("application-updates")
+}
+
+/// Remove the AppImages earlier updates left in `downloads`.
+///
+/// An update installs a copy, so a download is of no use afterwards; versions
+/// up to 0.1.37 kept every one. Only Ferestre's own AppImages and unfinished
+/// downloads of them are removed, and only once they are a day old: a newer
+/// one may belong to an update that is still running or about to be retried.
+pub fn remove_stale_downloads(downloads: &Path) {
+    const RECENT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(downloads).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| {
+            (name.starts_with("ferestre-") && name.ends_with(".AppImage"))
+                || (name.starts_with(".ferestre-") && name.ends_with(".part"))
+        });
+        // A date in the future says nothing about age, and the file stays.
+        let old = entry.metadata().is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= RECENT))
+        });
+        if ours && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Restore the exact previous image when restart could not be executed.
 /// Refuse if either file was changed by another updater or the user.
 pub fn rollback(update: &AppliedAppImage) -> Result<()> {
@@ -963,6 +995,32 @@ mod tests {
         staged.copy_verified(source).unwrap();
         staged.expected_checksum = Some(sha256_file(source).unwrap());
         staged
+    }
+
+    #[test]
+    fn only_old_ferestre_downloads_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let now = std::time::SystemTime::now();
+        let old = now - day * 2;
+        for (name, modified, stays) in [
+            ("ferestre-0.1.19-x86_64.AppImage", old, false),
+            (".ferestre-0.1.20-x86_64.AppImage.4242-0.part", old, false),
+            ("ferestre-0.1.36-x86_64.AppImage", now, true),
+            (".ferestre-0.1.37-x86_64.AppImage.4243-0.part", now, true),
+            ("ferestre-0.1.38-x86_64.AppImage", now + day * 2, true),
+            ("other.AppImage", old, true),
+            ("ferestre-notes.txt", old, true),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"image").unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+            remove_stale_downloads(dir.path());
+            assert_eq!(path.exists(), stays, "{name}");
+        }
+        // Nobody has updated yet: there is no such directory.
+        remove_stale_downloads(&dir.path().join("missing"));
     }
 
     #[test]
