@@ -1286,11 +1286,34 @@ def hung(rig):
     os.waitpid(child.pid, 0)
     time.sleep(6)
     rig.check('one that may only be slow goes on', child.poll() is None and not can_take(rig), child.returncode)
-    rig.check('one that hangs is ended', soon(lambda: child.poll() is not None, 12), child.returncode)
+    # An exit would tell the launch that this desktop cannot show a bar.
+    rig.check('one that hangs ends as by a crash, so that the launch starts it again',
+              soon(lambda: child.poll() is not None, 12) and child.returncode == -signal.SIGKILL, child.returncode)
     rig.check('and others have the input again', can_take(rig))
     child.kill()
     child.wait()
     rig.overlay = None
+
+
+def rested(rig):
+    """Nobody has used the keyboard or mouse for a while, and the player comes
+    back from the chat with the controller."""
+    if rig.args.session != 'x11':
+        return
+    layout(rig)
+    rig.start()
+    to_chat(rig)
+    time.sleep(33)
+    rig.check('a locker can take the input while the player is in the chat', can_take(rig))
+    rig.pad.press('b')
+    rig.check('the controller brings the player back', soon(lambda: told(rig)[-1] == {'cmd': 'focus', 'on': False}, 3),
+              told(rig)[-2:])
+    rig.check('and a locker can still take the input', soon(lambda: can_take(rig), 3))
+    # As long as a bar that hangs with the input would get.
+    time.sleep(13)
+    rig.check('the bar stays', rig.overlay.child.poll() is None and not rig.overlay.is_closed(),
+              (rig.overlay.child.returncode, rig.overlay.seen[-2:]))
+    rig.close()
 
 
 GREEN = 0, 170, 0
@@ -2540,7 +2563,7 @@ def signed_out(rig):
 
 # The last ones end the picture that stands for the game.
 CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, resized,
-          lists, chat, again, leaving, microphone, kept_out, players, in_use, hung, locking, unlocking, lockers, locked_calls,
+          lists, chat, again, leaving, microphone, kept_out, players, in_use, hung, rested, locking, unlocking, lockers, locked_calls,
           service, workers, kept, sound, launched, minimizing, minimizing_call, desktops, two_players, next_game,
           signed_out)
 

@@ -1,8 +1,9 @@
 //! Ends a bar that hangs with the X11 grabs.
 //!
 //! No other program gets a key or a click while it has them, and only the end
-//! of the process takes them from one that hangs. The launch then starts the
-//! bar again, as after a crash.
+//! of the process takes them from one that hangs. It ends by a signal, as in a
+//! crash, after which the launch starts the bar again. An exit would say that
+//! this desktop cannot show it.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -27,7 +28,7 @@ impl Watchdog {
             let why = "the in-game bar hangs with the keyboard and mouse: ending it\n";
             unsafe {
                 libc::write(libc::STDERR_FILENO, why.as_ptr().cast(), why.len());
-                libc::_exit(1);
+                libc::kill(libc::getpid(), libc::SIGKILL);
             }
         })
     }

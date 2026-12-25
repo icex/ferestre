@@ -2074,8 +2074,11 @@ impl Bar {
     /// timer needs them now, also while the player has a controller: that needs
     /// no grab, and the X server does not count it.
     fn rest(self: &Rc<Self>, grabber: &Grabber) {
-        if !self.resting.replace(true) {
+        // Coming back from the chat with a controller takes them once more.
+        if self.grabbed.get() != Grabs::default() {
             self.drop_grabs(grabber);
+        }
+        if !self.resting.replace(true) {
             self.chat.borrow_mut().pointer = false;
             self.refused.set(0);
             if let (true, Some(game)) = (self.keep_focus.get(), &*self.game.borrow()) {

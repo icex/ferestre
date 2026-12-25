@@ -342,7 +342,9 @@ minute with a controller alone, also with its stick stuck. `resized` starts a
 game in a small window that then takes the whole screen. On X11
 `unanswered` checks that the bar is painted although the compositor never says
 that a frame is on screen, which GNOME forgets at times, and `hung` holds the main
-thread of the open bar, which then has to end and give the input back.
+thread of the open bar, which then has to end as in a crash and give the input
+back. In `rested` the player comes back from the chat with the controller after
+half a minute: a screen locker has to get the input then, and the bar stays.
 `idle` measures processor time and wake-ups of the closed bar for half a
 minute each: with nothing pinned, with the counter, after opening the bar many
 times, and of the login's bar in a game, which waits for the controller's
