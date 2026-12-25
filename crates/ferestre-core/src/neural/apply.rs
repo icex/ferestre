@@ -485,7 +485,7 @@ fn validated(exe_dir: &Path, allowed: &BTreeSet<String>) -> Result<Option<Backup
         .map(|s| &s.path)
         .chain(manifest.absent.iter())
     {
-        check_name(name, allowed).map_err(&refuse)?;
+        check_name(name, allowed).map_err(refuse)?;
         if !seen.insert(name) {
             return Err(refuse(format!("{name:?} is listed more than once")));
         }
@@ -712,8 +712,9 @@ fn install(
     if ini_is_ours && !kept_before && std::fs::symlink_metadata(&ini).is_ok_and(|m| m.is_file()) {
         std::fs::copy(&ini, &kept).with_context(|| format!("cannot keep {}", ini.display()))?;
     }
-    set_inis_aside(exe_dir, &log);
-    // `install.sh` deletes these folders whole, so without this it must not run.
+    // `install.sh` replaces these files and deletes these folders whole, so
+    // without this it must not run.
+    set_inis_aside(exe_dir)?;
     set_added_aside(exe_dir, before.as_ref(), package_dir, &files, entry.route)?;
     let installed = run_install(package_dir, exe_dir, entry.route, entry.model, &log);
     // Whether or not it worked: a failed run removed the ini with the rest.
@@ -961,7 +962,7 @@ fn unfinished(exe_dir: &Path) -> bool {
 }
 
 /// Copy the [`HOST_INIS`] of an earlier install to where they wait.
-fn set_inis_aside(exe_dir: &Path, log: &Path) {
+fn set_inis_aside(exe_dir: &Path) -> Result<()> {
     let listed = installed_names(exe_dir);
     for name in HOST_INIS {
         let copy = waiting(exe_dir, name);
@@ -973,10 +974,9 @@ fn set_inis_aside(exe_dir: &Path, log: &Path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         };
-        if let Err(e) = kept {
-            note(log, &format!("{name} could not be kept: {e:#}"));
-        }
+        kept.with_context(|| format!("cannot keep your {name}"))?;
     }
+    Ok(())
 }
 
 /// Bring the person's changes from the waiting [`HOST_INIS`] into the fresh
@@ -1124,9 +1124,16 @@ fn files_for(package_dir: &Path, entry: &Entry) -> Result<Vec<RouteFile>> {
 }
 
 /// Every name restore may touch for a route, whichever DLL name OptiScaler
-/// was installed as.
-fn allowed_names(package_dir: &Path, route: Route) -> Result<BTreeSet<String>> {
+/// was installed as. An update adds to the backup of the package before, so the
+/// names of every package that is still there count.
+fn allowed_names(ctx: &Context, package_dir: &Path, route: Route) -> Result<BTreeSet<String>> {
     let mut allowed = names(&package::route_files(package_dir, route)?);
+    for dir in package::all_unpacked(&ctx.root) {
+        // Not every package has every route.
+        if let Ok(files) = package::route_files(&dir, route) {
+            allowed.extend(names(&files));
+        }
+    }
     if route == Route::Optiscaler {
         allowed.extend(package::PROXIES.iter().map(|p| format!("{p}.dll")));
     }
@@ -1482,7 +1489,7 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
         install_dir: dir.clone(),
         proxy: state::proxy(&ctx.config_dir, req.key)?.filter(|_| route == Route::Optiscaler),
     };
-    let allowed = allowed_names(&package_dir, route)?;
+    let allowed = allowed_names(ctx, &package_dir, route)?;
     let undo = |error: anyhow::Error| -> anyhow::Error {
         if !fresh {
             return error.context(format!(
@@ -1567,7 +1574,7 @@ fn take_out(ctx: &Context, key: &str, dir: &Path, entry: Option<&Entry>) -> Resu
                 dir.display()
             )
         })?;
-    let allowed = allowed_names(&package_dir, route)?;
+    let allowed = allowed_names(ctx, &package_dir, route)?;
     // Checked whole before `install.sh remove` deletes anything.
     let backup = validated(dir, &allowed)?;
     if dir.join(INSTALL_MANIFEST).exists() {
@@ -2489,6 +2496,22 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
     }
 
     #[test]
+    fn a_file_that_only_the_package_before_had_comes_out_too() {
+        let w = World::new();
+        w.pin(
+            "0.0.9",
+            &[("reshade/theirs.dll", "ours"), ("reshade/new.dll", "ours")],
+        );
+        write(&w.game.join("theirs.dll"), THEIRS);
+        w.enable(Route::ReshadeFeeder);
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+        assert_eq!(listing(&w.game), vec!["Game.exe", "theirs.dll"]);
+        assert_eq!(read(&w.game.join("theirs.dll")), THEIRS);
+    }
+
+    #[test]
     fn a_moved_executable_takes_the_old_install_out_first() {
         let w = World::new();
         write(&w.game.join("dxgi.dll"), THEIRS);
@@ -3158,6 +3181,22 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         w.update();
         assert_eq!(read(&shaders.join("4.fx")), b"4");
         assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+    }
+
+    #[test]
+    fn settings_that_cannot_be_kept_stop_the_update() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let ini = w.game.join("ReShade.ini");
+        std::fs::remove_file(&ini).unwrap();
+        // Not a file that can be read.
+        write(&ini.join("mine"), b"mine");
+        w.pin("0.0.9.1", &[]);
+        match w.ensure(&[]) {
+            Ensured::Skipped(why) => assert!(why.contains("cannot keep your ReShade.ini"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(read(&ini.join("mine")), b"mine");
     }
 
     #[test]

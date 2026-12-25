@@ -164,6 +164,15 @@ pub fn unpacked(root: &Path, version: &str, arch: Arch) -> Option<PathBuf> {
     complete(&dir).then_some(dir)
 }
 
+/// The directories of all packages that are unpacked, of any version.
+pub fn all_unpacked(root: &Path) -> Vec<PathBuf> {
+    let dirs = std::fs::read_dir(root.join("packages"));
+    let dirs = dirs.into_iter().flatten().flatten();
+    dirs.map(|dir| dir.path())
+        .filter(|dir| complete(dir))
+        .collect()
+}
+
 /// The package's directory, downloading and unpacking it first if needed.
 pub fn ensure(root: &Path, package: &Package) -> Result<PathBuf> {
     if !plain_version(&package.version) {
