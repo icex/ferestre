@@ -147,6 +147,20 @@ impl Client {
             .count()
     }
 
+    /// What it was asked, once nothing more comes.
+    fn at_rest(&self) -> usize {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let before = self.asked().len();
+            // One that was just started may take long to say so.
+            std::thread::sleep(Duration::from_millis(2500));
+            if self.asked().len() == before {
+                return before;
+            }
+            assert!(Instant::now() < end, "it does not end");
+        }
+    }
+
     /// How often it was started for this, with an input or without.
     fn started(&self, command: &str) -> usize {
         let calls = std::fs::read_to_string(self.path("calls")).unwrap_or_default();
@@ -455,12 +469,12 @@ fn only_what_is_shown_is_read_again() {
     wait_for("the third read", || client.count(ANNA, "friends") >= 3);
     assert!(started.elapsed() >= Duration::from_millis(700), "too soon");
     session.show(&[]);
-    a_while();
-    let before = client.asked().len();
+    let most = 2 + started.elapsed().as_millis() / 300;
+    let before = client.at_rest();
     a_while();
     assert_eq!(client.asked().len(), before, "read while hidden");
     // Not below 30 of these seconds, whatever the client says.
-    assert!(client.count(ANNA, "requests") <= 5);
+    assert!(client.count(ANNA, "requests") as u128 <= most);
 }
 
 #[test]
@@ -1604,12 +1618,13 @@ fn an_answer_from_before_a_change_does_not_undo_it_in_a_search() {
     let view = session.lists();
     session.search(&view, "leaf");
     let view = session.found("leaf");
-    client.rules(json!({"search": {"wait": 0.7}}));
+    client.rules(json!({"search": {"until": "go"}}));
     session.search(&view, "maple");
     wait_for("the slow search", || client.count(ANNA, "search") == 2);
     // Its answer is the one of before, whenever the service made it.
     session.press(&view.menu(&id(MAPLE)).concat(), "Unfavorite");
     assert!(session.notice().good);
+    client.set("go", "");
     let view = session.view("the second answer", |view| {
         let search = view.search.as_ref();
         search.is_some_and(|search| search.found.items.len() == 4)
@@ -1840,7 +1855,7 @@ fn a_search_does_not_overrule_the_lists_or_a_profile() {
     // Neither is read again meanwhile, which would bring the changes too.
     session.show(&[]);
     session.people.send(Command::CloseCard);
-    a_while();
+    client.at_rest();
     client.now(MAPLE, json!({"friend": false}));
     client.now(KITE, json!({"request_received": false}));
     client.now(SYRUP, json!({"request_sent": false}));

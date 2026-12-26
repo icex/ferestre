@@ -14,6 +14,7 @@ FOLDER/social.json, if it is there, says what goes wrong, by command and for all
 or for one account ("friends", or "friends cdcd..."; the second wins):
 
     {"friends": {"wait": 2.5},                      a slow answer
+     "search": {"until": "go"},                     one that waits for FOLDER/go
      "accept": {"code": "timeout"},                 a failure, see below
      "decline": {"changed": true},                  nothing to decline any more
      "conversations": {"code": "throttled", "retry_after": 90},
@@ -252,6 +253,11 @@ def main():
     if rule.get('wait'):
         fcntl.flock(lock, fcntl.LOCK_UN)
         time.sleep(rule['wait'])
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    if rule.get('until'):
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        while not (root / rule['until']).exists():
+            time.sleep(.01)
         fcntl.flock(lock, fcntl.LOCK_EX)
     if 'raw' in rule:
         print(rule['raw'])
