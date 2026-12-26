@@ -73,7 +73,9 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 ## What is in it
 
 - **Session**: the game, the Player, the time played, and Stop, which asks the
-  game to close and never ends it by force.
+  game to close and never ends it by force. With [Suspend games](SUSPEND-GAMES.md)
+  turned on there is also Suspend. The bar closes, and is back when the game goes
+  on.
 - **Games**: what you played last, as in the sidebar of Ferestre's window. A game
   that runs comes to the front. For any other one the bar first asks whether to
   close this game: save first, as what is not saved may be lost. If you say yes,
@@ -82,7 +84,8 @@ bar's own settings. The line at the bottom names the keys for what you are doing
   question, such as about an update. If the game stays open, nothing is started,
   and the widget says so, or a notification if you closed the bar meanwhile. A
   game that Ferestre is downloading an update for, or that your account cannot
-  play, cannot be chosen.
+  play, cannot be chosen. Where this game can be suspended, the bar also offers
+  that instead of closing it. A suspended game on the list goes on where it was.
 - **Audio**: the volume of the game alone.
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says

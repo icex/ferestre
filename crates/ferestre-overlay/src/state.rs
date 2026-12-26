@@ -221,10 +221,14 @@ pub enum Request {
     #[serde(serialize_with = "in_words")]
     Press(Item),
     Stop,
-    /// Close the game and play this one, as the player confirmed.
+    /// Suspend the game, once the bar has closed.
+    Suspend,
+    /// Close the game, or suspend it once the bar has closed, and play this
+    /// one, as the player confirmed.
     PlayInstead {
         product_id: String,
         name: String,
+        suspend: bool,
     },
 }
 

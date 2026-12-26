@@ -28,6 +28,9 @@ fn main() -> anyhow::Result<()> {
         player: None,
         capabilities: Vec::new(),
         can_stop: false,
+        can_suspend: false,
+        suspend_refusal: None,
+        away: 0,
     };
     let audio = Audio::start(&launch, Path::new(folder), |state| {
         println!("{}", serde_json::to_string(&state).unwrap_or_default());

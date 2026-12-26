@@ -267,7 +267,7 @@ impl Ui {
             .build();
         name(&menu_button, "Menu");
         send(&menu_button, Act::Menu);
-        let (resume, _) = icon_button("Resume", "play", 22);
+        let (resume, _) = icon_button("Back to game", "play", 22);
         send(&resume, Act::Close("resume"));
         home.append(&menu_button);
         home.append(&resume);
@@ -319,6 +319,8 @@ impl Ui {
             .orientation(gtk::Orientation::Horizontal)
             .spacing(16)
             .css_classes(["hints"])
+            // Over a small game they cover a card's last button.
+            .can_target(false)
             .build();
         let typed = acts.clone();
         let keyboard = Keyboard::new(move |text| {
@@ -811,11 +813,16 @@ impl Ui {
             .collect()
     }
 
+    /// Session's Suspend, while it is on screen.
+    pub fn suspend_button(&self) -> Option<gtk::Widget> {
+        self.session.suspend_button().cloned().map(Cast::upcast)
+    }
+
     /// The bar itself, and the buttons on it by name.
     pub fn home(&self) -> (gtk::Widget, Vec<(&'static str, gtk::Widget)>) {
         let mut buttons = vec![
             ("Menu", self.menu_button.clone().upcast()),
-            ("Resume", self.resume.clone().upcast()),
+            ("Back to game", self.resume.clone().upcast()),
         ];
         for (tab, button) in &self.tabs {
             buttons.push((tab.title(), button.clone().upcast()));
@@ -1190,7 +1197,8 @@ impl Ui {
     fn show_time(&self, state: &State) {
         let played = state.played_s.map(Duration::from_secs).or_else(|| {
             let launch = state.launch.as_ref()?;
-            running_for(launch.start_time)
+            let away = Duration::from_secs(launch.away);
+            Some(running_for(launch.start_time)?.saturating_sub(away))
         });
         self.session.show_time(played);
     }
@@ -1408,7 +1416,7 @@ impl Ui {
             .launch
             .as_ref()
             .is_some_and(|launch| launch.can_stop);
-        let mut items = vec![("Resume", Act::Close("resume"))];
+        let mut items = vec![("Back to game", Act::Close("resume"))];
         if stop {
             items.push(("Stop game…", Act::AskStop));
         }

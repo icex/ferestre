@@ -16,6 +16,9 @@ dir = "minecraft-dungeons-ii"
 # Keep the package bootstrap: it offers the bundled Visual C++ redistributable
 # on a fresh prefix before launching the WinGDK shipping executable.
 executable = "Dungeons.exe"
+# It went on after pauses of up to 55 seconds, and ended itself about 2 seconds
+# after each of five pauses of 62 to 65 seconds (2026-12-26).
+suspend-problem = "Minecraft Dungeons II ends itself when it goes on after more than about a minute, so it cannot be suspended."
 
 [runtime]
 requires = [

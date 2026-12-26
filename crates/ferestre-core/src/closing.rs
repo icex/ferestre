@@ -280,7 +280,10 @@ pub fn wine_beside(server: &Path) -> Option<PathBuf> {
 /// processes in the caller's own namespaces, and a request through the
 /// launch's `channel` to the image view, if one is listening, for those in
 /// its namespaces. Blocking; returns whether anything was asked.
+///
+/// A suspended title goes on first: it could not hear.
 pub fn ask_to_close(server: &Path, prefix: &Path, channel: Option<&Channel>) -> bool {
+    crate::suspend::wake(prefix);
     let Some(wine) = wine_beside(server) else {
         return false;
     };

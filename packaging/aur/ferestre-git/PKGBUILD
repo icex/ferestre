@@ -173,6 +173,7 @@ package() {
   install -Dm644 docs/DESKTOP-INTEGRATION.md "$pkgdir/usr/share/doc/ferestre/DESKTOP-INTEGRATION.md"
   install -Dm644 docs/IN-GAME-BAR.md "$pkgdir/usr/share/doc/ferestre/IN-GAME-BAR.md"
   install -Dm644 docs/CHAT.md     "$pkgdir/usr/share/doc/ferestre/CHAT.md"
+  install -Dm644 docs/SUSPEND-GAMES.md "$pkgdir/usr/share/doc/ferestre/SUSPEND-GAMES.md"
 
   install -Dm644 LICENSE            "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 LICENSE.LGPL-2.1   "$pkgdir/usr/share/licenses/$pkgname/LICENSE.LGPL-2.1"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Input -> Home -> selected game Resume -> Stop/Cancel, with real game windows."""
+"""Input -> Home -> selected game Return to game -> Stop/Cancel, with real game windows."""
 import argparse
 import os
 from pathlib import Path
@@ -45,9 +45,9 @@ def main():
             for kind,label in [(4,'PS4'),(7,'PS5'),(2,'Xbox'),(0,'generic')]:
                 driver.kind=kind
                 driver.press(5,lambda _:active_pid()==process.pid,label+' Home brings Ferestre back')
-                driver.seek('Launch Game 0 · Resume')
-                driver.press(0,lambda _:active_pid()==game_pids[0],label+' Resume activates the selected existing game')
-                s.check((home/('launch-'+ids[0])).read_text()==launch_pids[0],label+' Resume never launches a second copy')
+                driver.seek('Launch Game 0 · Return to game')
+                driver.press(0,lambda _:active_pid()==game_pids[0],label+' Return to game activates the selected existing game')
+                s.check((home/('launch-'+ids[0])).read_text()==launch_pids[0],label+' Return to game never launches a second copy')
                 s.check(Path('/proc',str(game_pids[1])).exists(),'another game remains running')
             driver.press(5,lambda _:active_pid()==process.pid,'Home returns for Stop')
             driver.seek('Launch Game 0 · Stop')

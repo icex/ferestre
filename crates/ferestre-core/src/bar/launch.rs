@@ -28,6 +28,8 @@ const LONGEST_RETRY: Duration = Duration::from_secs(1);
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
 /// How long making the folder may wait for other launches making theirs.
 const LOCK_WAIT: Duration = Duration::from_millis(500);
+/// How long the bar may take to close, before the game is suspended.
+const BAR_CLOSES: Duration = Duration::from_secs(2);
 
 /// What the launch scripts run in the prefix before the game. While there is
 /// nothing else, the game is still starting. The image view keeps the same
@@ -42,6 +44,9 @@ pub struct Game {
     pub title_id: Option<String>,
     pub player: Option<String>,
     pub capabilities: Vec<String>,
+    /// See [`Launch::can_suspend`].
+    pub can_suspend: bool,
+    pub suspend_refusal: Option<String>,
 }
 
 /// Where a launch's game runs, for asking it to close.
@@ -116,6 +121,9 @@ impl Folder {
             player: game.player,
             capabilities: game.capabilities,
             can_stop: closing::wine_beside(&prefix.wineserver).is_some(),
+            can_suspend: game.can_suspend,
+            suspend_refusal: game.suspend_refusal,
+            away: 0,
         }
         .cleaned();
         let shared = Arc::new(Shared {
@@ -126,6 +134,7 @@ impl Folder {
             state: Mutex::default(),
             ending: Condvar::new(),
             view: Mutex::default(),
+            suspend: Mutex::default(),
         });
         let views = self.view.try_clone()?;
         let session = Session {
@@ -156,6 +165,34 @@ pub struct Session {
 }
 
 impl Session {
+    /// What the bar's Suspend does. Called on a thread of its own.
+    pub fn on_suspend(&self, suspend: impl Fn() + Send + Sync + 'static) {
+        *self
+            .shared
+            .suspend
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(suspend));
+    }
+
+    /// The game was suspended: the overlay has no entry for it until
+    /// [`Session::resumed`].
+    pub fn suspended(&self) {
+        let mut state = self.shared.lock();
+        state.suspended = true;
+        if let Some(stream) = state.stream.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// The game goes on, after `away` seconds in all.
+    pub fn resumed(&self, away: u64) {
+        let mut state = self.shared.lock();
+        state.suspended = false;
+        state.away = away;
+        drop(state);
+        self.shared.ending.notify_all();
+    }
+
     /// A view of the session for a thread that must not keep it alive.
     pub(super) fn watch(&self) -> Watch {
         Watch(Arc::clone(&self.shared))
@@ -184,6 +221,11 @@ impl Watch {
     /// Whether an overlay has the launch now.
     pub(super) fn registered(&self) -> bool {
         self.0.lock().registered
+    }
+
+    /// Whether the game is suspended, and needs no overlay.
+    pub(super) fn is_suspended(&self) -> bool {
+        self.0.lock().suspended
     }
 
     /// Wait this long. Returns early, with `true`, when the launch ends.
@@ -248,6 +290,8 @@ struct State {
     registered: bool,
     /// That one can be shown over a Wayland window.
     wayland_windows: bool,
+    suspended: bool,
+    away: u64,
     /// The connection to the overlay, to end it from another thread.
     stream: Option<UnixStream>,
 }
@@ -261,7 +305,10 @@ struct Shared {
     ending: Condvar,
     /// The launch's image view, once it has connected.
     view: Mutex<Option<Arc<Channel>>>,
+    suspend: Mutex<Option<Suspend>>,
 }
+
+type Suspend = Arc<dyn Fn() + Send + Sync>;
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -293,6 +340,10 @@ impl Shared {
                 .ending
                 .wait_timeout_while(state, wait, |state| !state.ended)
                 .unwrap_or_else(|e| e.into_inner());
+            let state = self
+                .ending
+                .wait_while(state, |state| state.suspended && !state.ended)
+                .unwrap_or_else(|e| e.into_inner());
             if state.ended {
                 return;
             }
@@ -313,7 +364,7 @@ impl Shared {
             let Ok(to_end) = stream.try_clone() else {
                 return Ended::NoOverlay;
             };
-            if state.ended {
+            if state.ended || state.suspended {
                 return Ended::NoOverlay;
             }
             state.stream = Some(to_end);
@@ -330,7 +381,10 @@ impl Shared {
     fn speak(&self, stream: &UnixStream) -> Ended {
         let register = FromLaunch::Register {
             version: VERSION,
-            launch: self.launch.clone(),
+            launch: Launch {
+                away: self.lock().away,
+                ..self.launch.clone()
+            },
         };
         if send(stream, &register).is_err() {
             return Ended::NoOverlay;
@@ -355,10 +409,27 @@ impl Shared {
                         break;
                     }
                 }
-                Ok(FromOverlay::Stop { .. }) | Err(_) => {}
+                Ok(FromOverlay::Suspend { id }) if id == self.launch.id => self.suspend(),
+                Ok(FromOverlay::Stop { .. } | FromOverlay::Suspend { .. }) | Err(_) => {}
             }
         }
         ended
+    }
+
+    /// Suspend the game as soon as the bar has let go of the controllers.
+    fn suspend(&self) {
+        let suspend = self.suspend.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(suspend) = suspend.clone() else {
+            return;
+        };
+        let input = self.folder.join(INPUT_FILE);
+        let _ = spawn("bar-suspend", move || {
+            let deadline = Instant::now() + BAR_CLOSES;
+            while is_paused(&input) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            suspend();
+        });
     }
 
     /// Ask the game to close, once, and leave it at that.
@@ -639,6 +710,58 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(1));
             assert!(!path.exists());
         }
+    }
+
+    /// The bar asks, the launch suspends once the bar has let go of the
+    /// controllers, and the entry is gone until the game goes on.
+    #[test]
+    fn a_suspended_game_has_no_entry_until_it_goes_on() {
+        let run = tempfile::tempdir().unwrap();
+        let folder = Folder::create(run.path()).unwrap();
+        let input = folder.path().join(INPUT_FILE);
+        let listener = UnixListener::bind(root(run.path()).join(OVERLAY_SOCKET)).unwrap();
+        let prefix = Prefix {
+            wineserver: run.path().join("none/wineserver"),
+            path: run.path().join("pfx"),
+        };
+        let mut game = game();
+        game.can_suspend = true;
+        let session = Arc::new(folder.register(game, prefix).unwrap());
+        let (told, asked) = std::sync::mpsc::channel();
+        session.on_suspend(move || told.send(is_paused(&input)).unwrap());
+        let register = |stream: &UnixStream| {
+            let line = Lines::new(stream).next(Some(Instant::now() + Duration::from_secs(5)));
+            let Ok(FromLaunch::Register { launch, .. }) = serde_json::from_slice(&line.unwrap())
+            else {
+                panic!("it did not register");
+            };
+            launch
+        };
+        let (stream, _) = listener.accept().unwrap();
+        let launch = register(&stream);
+        assert!(launch.can_suspend && launch.away == 0);
+        let ask = |id: &str| send(&stream, &FromOverlay::Suspend { id: id.into() }).unwrap();
+        ask("another");
+        ask(&launch.id);
+        assert_eq!(asked.recv_timeout(Duration::from_secs(5)), Ok(false));
+        assert!(asked.recv_timeout(Duration::from_millis(100)).is_err());
+
+        session.suspended();
+        assert!(Lines::new(&stream)
+            .next(Some(Instant::now() + Duration::from_secs(5)))
+            .is_none());
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(listener.accept().is_err(), "it registered while suspended");
+        session.resumed(90);
+        wait_for("it registers again", || match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                assert_eq!(register(&stream).away, 90);
+                true
+            }
+            Err(_) => false,
+        });
     }
 
     #[test]

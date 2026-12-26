@@ -5,7 +5,8 @@
 //! never holds such a URL), and `[dlssnr] menu-key`, the key that opens
 //! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled = false`
 //! turns the in-game bar off; it is on until then. `[in-game-bar] shortcut`
-//! and `button` say what opens it.
+//! and `button` say what opens it. `[suspend-games] enabled = true` lets games
+//! be suspended.
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
@@ -24,6 +25,7 @@ const DLL_URL: &str = "dll-url";
 const MENU_KEY: &str = "menu-key";
 const BAR: &str = "in-game-bar";
 const ENABLED: &str = "enabled";
+const SUSPEND: &str = "suspend-games";
 const SHORTCUT: &str = "shortcut";
 const BUTTON: &str = "button";
 /// NR Control's key when none is set. Upstream's End is missing from many
@@ -114,16 +116,31 @@ pub fn dlssnr_menu_key(config_dir: &Path) -> Result<String> {
 /// `[in-game-bar] enabled`: whether games are started with the in-game bar.
 /// On unless the file says `false`.
 pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
-    let table = read(config_dir)?;
-    match table.get(BAR).and_then(|t| t.get(ENABLED)) {
-        None => Ok(true),
+    enabled(config_dir, BAR, true)
+}
+
+fn enabled(config_dir: &Path, table: &str, default: bool) -> Result<bool> {
+    match read(config_dir)?.get(table).and_then(|t| t.get(ENABLED)) {
+        None => Ok(default),
         Some(value) => value.as_bool().ok_or_else(|| {
             anyhow!(
-                "{}: [{BAR}] {ENABLED} is not true or false",
+                "{}: [{table}] {ENABLED} is not true or false",
                 file(config_dir).display()
             )
         }),
     }
+}
+
+/// `[suspend-games] enabled`: whether games are started so that they can be
+/// suspended. Off unless the file says `true`.
+pub fn suspend_games(config_dir: &Path) -> Result<bool> {
+    enabled(config_dir, SUSPEND, false)
+}
+
+/// For the games started from now on. Off is the default, so it removes the
+/// key.
+pub fn set_suspend_games(config_dir: &Path, on: bool) -> Result<()> {
+    set(config_dir, SUSPEND, ENABLED, on.then_some(true))
 }
 
 /// Turn the in-game bar on or off for the games started from now on. On is the
@@ -351,6 +368,21 @@ mod tests {
         ] {
             assert!(error.to_string().contains("[in-game-bar]"), "{error}");
         }
+    }
+
+    #[test]
+    fn games_are_suspended_only_once_that_is_turned_on() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert!(!suspend_games(c).unwrap(), "off by default");
+        set_in_game_bar(c, false).unwrap();
+        set_suspend_games(c, true).unwrap();
+        assert!(suspend_games(c).unwrap());
+        assert!(!in_game_bar(c).unwrap());
+        set_suspend_games(c, false).unwrap();
+        assert!(!suspend_games(c).unwrap());
+        std::fs::write(c.join(FILE), "[suspend-games]\nenabled = 1\n").unwrap();
+        assert!(suspend_games(c).is_err());
     }
 
     #[test]

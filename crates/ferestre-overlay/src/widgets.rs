@@ -197,8 +197,9 @@ pub struct Session {
     game: gtk::Label,
     time: gtk::Label,
     player: gtk::Label,
-    buttons: gtk::Box,
+    buttons: gtk::Grid,
     resume: gtk::Button,
+    suspend: gtk::Button,
     stop: gtk::Button,
     confirm: gtk::Box,
     keep: gtk::Button,
@@ -222,15 +223,32 @@ impl Session {
             facts.append(&part);
         }
         let note = wrapped("", "quiet");
-        let buttons = row(8);
-        buttons.set_homogeneous(true);
-        let resume = action("Resume", acts, Act::Close("resume"));
-        buttons.append(&resume);
+        let buttons = gtk::Grid::builder()
+            .column_spacing(8)
+            .row_spacing(8)
+            .column_homogeneous(true)
+            .build();
+        let resume = action("Back to game", acts, Act::Close("resume"));
+        buttons.attach(&resume, 0, 0, 1, 1);
+        let suspend = gtk::Button::builder()
+            .label("Suspend")
+            .css_classes(["action"])
+            .build();
+        // Three do not fit beside each other.
+        buttons.attach(&suspend, 0, 1, 2, 1);
+        // The bar closes, and the game is suspended once it has.
+        suspend.connect_clicked({
+            let acts = acts.clone();
+            move |_| {
+                acts(Act::Request(Request::Suspend));
+                acts(Act::Close("suspend"));
+            }
+        });
         let stop = gtk::Button::builder()
             .label("Stop game")
             .css_classes(["action"])
             .build();
-        buttons.append(&stop);
+        buttons.attach(&stop, 1, 0, 1, 1);
         let confirm = column(8);
         confirm.append(&wrapped(
             "Ask the game to close? What it has not saved may be lost.",
@@ -268,6 +286,7 @@ impl Session {
             player,
             buttons,
             resume,
+            suspend,
             stop,
             confirm,
             keep,
@@ -360,10 +379,27 @@ impl Session {
             Some(Stop::NoAnswer) => ("No answer yet. The game may still close.", true),
             Some(Stop::Ended) => ("The game has ended.", false),
         };
+        self.suspend
+            .set_visible(launch.can_suspend || launch.suspend_refusal.is_some());
+        if !launch.can_suspend && self.suspend.is_focus() {
+            self.resume.grab_focus();
+        }
+        self.suspend.set_sensitive(launch.can_suspend);
+        let text = match &launch.suspend_refusal {
+            _ if !text.is_empty() => text,
+            Some(why) => why,
+            None if launch.can_suspend => "Suspending the game disconnects online play.",
+            None => "",
+        };
         self.note.set_label(text);
         self.note
             .set_visible(!text.is_empty() && !self.confirm.is_visible());
         self.set_can_stop(can);
+    }
+
+    /// Suspend, while it is on screen.
+    pub fn suspend_button(&self) -> Option<&gtk::Button> {
+        Some(&self.suspend).filter(|button| button.is_mapped())
     }
 
     pub fn show_time(&self, played: Option<Duration>) {

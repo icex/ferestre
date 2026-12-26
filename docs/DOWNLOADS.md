@@ -59,8 +59,8 @@ individually as it arrives; cached covers are reused across pages and restarts.
 
 A game's whole card is dimmed under a centered animated spinner and Starting…
 while its launcher prepares it. Once the executable from that specific launch is
-observed, the overlay shows Running with separate Resume and Stop controls.
-Resume focuses that existing game's window without launching another copy.
+observed, the overlay shows Running with separate Return to game and Stop controls.
+Return to game focuses that existing game's window without launching another copy.
 Stop opens a confirmation dialog with Cancel selected first; D-pad/stick and
 A/cross select the response, while B/circle cancels. Stop also works during
 startup, and force stop during shutdown requires another confirmation. Failed launches and game

@@ -248,22 +248,22 @@ impl Workers {
     }
 
     /// One at a time: two would start two games.
-    fn play_instead(&self, launch: &Launch, product: String, other: String) {
-        let (id, game) = (launch.id.clone(), launch.name.clone());
+    fn play_instead(&self, launch: &Launch, product: String, other: String, suspend: bool) {
+        let launch = launch.clone();
         let (overlay, send) = (self.overlay.clone(), self.send.clone());
         let changing = self.changing.clone();
         let change = std::thread::spawn(move || {
             let changed = if changing.swap(true, Ordering::SeqCst) {
                 Err(games::Stays::Busy)
             } else {
-                let changed = games::change(&overlay, &id, &product);
+                let changed = games::change(&overlay, &launch, &product, suspend);
                 changing.store(false, Ordering::SeqCst);
                 changed
             };
             if let Err(stays) = changed {
                 let _ = send.unbounded_send(Control::News(News::Stays(games::Outcome {
-                    launch: id,
-                    game,
+                    launch: launch.id,
+                    game: launch.name,
                     other,
                     stays,
                 })));
@@ -829,9 +829,18 @@ impl Sources for Workers {
                 }
             }
             Request::Stop => self.stop(),
-            Request::PlayInstead { product_id, name } => {
+            Request::Suspend => {
+                if let Some(id) = &*self.current.borrow() {
+                    self.overlay.request_suspend(id);
+                }
+            }
+            Request::PlayInstead {
+                product_id,
+                name,
+                suspend,
+            } => {
                 if let Some(game) = game {
-                    self.play_instead(&game.launch, product_id, name);
+                    self.play_instead(&game.launch, product_id, name, suspend);
                 }
             }
         }

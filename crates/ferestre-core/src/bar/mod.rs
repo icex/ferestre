@@ -212,6 +212,15 @@ pub struct Launch {
     /// Whether the launch can ask its game to close.
     #[serde(default)]
     pub can_stop: bool,
+    /// Whether the launch can suspend its game, or else why not. Neither
+    /// where games are not started so that they can be suspended.
+    #[serde(default)]
+    pub can_suspend: bool,
+    #[serde(default)]
+    pub suspend_refusal: Option<String>,
+    /// Seconds the game was suspended so far, which are not played time.
+    #[serde(default)]
+    pub away: u64,
 }
 
 impl Launch {
@@ -231,6 +240,7 @@ impl Launch {
         self.player = self
             .player
             .filter(|id| crate::accounts::valid_profile_id(id));
+        self.suspend_refusal = self.suspend_refusal.map(|why| plain(&why));
         self.capabilities.retain(|c| valid_capability(c));
         self.capabilities.truncate(MAX_CAPABILITIES);
         self
@@ -260,6 +270,13 @@ impl Launch {
             .is_some_and(|id| !crate::accounts::valid_profile_id(id))
         {
             return Err("Player");
+        }
+        if self
+            .suspend_refusal
+            .as_deref()
+            .is_some_and(|why| plain(why) != why)
+        {
+            return Err("refusal");
         }
         if self.capabilities.len() > MAX_CAPABILITIES
             || !self.capabilities.iter().all(|c| valid_capability(c))
@@ -331,6 +348,9 @@ enum FromOverlay {
     Refused { version: u32, reason: String },
     /// Ask launch `id`'s game to close.
     Stop { request: u64, id: String },
+    /// Suspend launch `id`'s game, once the bar has closed. The entry ends
+    /// when it is; the launch tells the player if it could not be.
+    Suspend { id: String },
 }
 
 /// The version of a first message, read before the rest of it, which another
@@ -542,6 +562,9 @@ mod tests {
             player: Some("0123456789abcdef0123456789abcdef".into()),
             capabilities: vec![PAD_CAPABILITY.into()],
             can_stop: true,
+            can_suspend: true,
+            suspend_refusal: None,
+            away: 0,
         }
     }
 

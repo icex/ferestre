@@ -22,6 +22,12 @@ pub enum Main {
     /// Back to the running game.
     Return(String, String),
     Stop(String, String),
+    /// Or why not.
+    Suspend(String, String, Option<String>),
+    /// Let a suspended game go on.
+    Wake(String, String),
+    /// End a suspended game.
+    End(String, String),
 }
 
 impl Main {
@@ -40,6 +46,15 @@ impl Main {
                     Main::Uninstall(row.product_id.clone(), row.name.clone()),
                 ];
             }
+            Action::Suspended => {
+                let model = ui.model.borrow();
+                let game = suspend_ui::of_row(&model, row);
+                let id = game.map_or(id, |game| game.record.product_id.clone());
+                return vec![
+                    Main::Wake(id.clone(), row.name.clone()),
+                    Main::End(id, row.name.clone()),
+                ];
+            }
             Action::Stop => {
                 // A bundle row runs its child, under the child's id.
                 let running = ui.running.borrow();
@@ -54,6 +69,9 @@ impl Main {
                 let mut all = Vec::new();
                 if ready {
                     all.push(Main::Return(id.clone(), row.name.clone()));
+                    if let Some(why) = suspend_ui::offer(ui, &id) {
+                        all.push(Main::Suspend(id.clone(), row.name.clone(), why));
+                    }
                 }
                 all.push(Main::Stop(id, row.name.clone()));
                 return all;
@@ -101,14 +119,20 @@ impl Main {
             Main::Update(..) => "Update",
             Main::SetUp(..) => "Set up",
             Main::Blocked(..) => "Launch",
-            Main::Return(..) => "Resume",
+            Main::Return(..) => "Return to game",
+            Main::Suspend(..) => "Suspend",
+            Main::Wake(..) => "Resume",
+            Main::End(..) => "End game",
             Main::Stop(..) => "Stop",
         }
     }
 
     fn button(&self, ui: &Ui, dialog: &adw::Dialog) -> gtk::Button {
         let (icons, class, name) = match self {
-            Main::Launch(_, name) | Main::Blocked(_, name, ..) | Main::Return(_, name) => (
+            Main::Launch(_, name)
+            | Main::Blocked(_, name, ..)
+            | Main::Return(_, name)
+            | Main::Wake(_, name) => (
                 [
                     "media-playback-start-symbolic",
                     "media-playback-start-symbolic",
@@ -134,7 +158,15 @@ impl Main {
                 "suggested-action",
                 name,
             ),
-            Main::Stop(_, name) => (
+            Main::Suspend(_, name, _) => (
+                [
+                    "media-playback-pause-symbolic",
+                    "media-playback-pause-symbolic",
+                ],
+                "details-move",
+                name,
+            ),
+            Main::Stop(_, name) | Main::End(_, name) => (
                 ["media-playback-stop-symbolic", "process-stop-symbolic"],
                 "destructive-action",
                 name,
@@ -166,6 +198,10 @@ impl Main {
             "{} {name}",
             self.label()
         ))]);
+        if let Main::Suspend(_, _, Some(why)) = self {
+            button.set_sensitive(false);
+            button.update_property(&[gtk::accessible::Property::Description(why)]);
+        }
         let (ui, dialog, main) = (ui.clone(), dialog.downgrade(), self.clone());
         button.connect_clicked(move |_| {
             if let Some(dialog) = dialog.upgrade() {
@@ -185,6 +221,9 @@ impl Main {
                 }
                 Main::Return(id, name) => window_activation::resume(&ui, id, name),
                 Main::Stop(id, name) => confirm_stop_title(&ui, id, name),
+                Main::Suspend(id, name, _) => suspend_ui::suspend_title(&ui, id, name),
+                Main::Wake(id, _) => suspend_ui::resume_title(&ui, id),
+                Main::End(id, name) => suspend_ui::confirm_end(&ui, id, name),
             }
         });
         button
@@ -312,7 +351,11 @@ pub fn open(
             if index == 0
                 && !matches!(
                     what,
-                    Main::Uninstall(..) | Main::Forget(..) | Main::Stop(..) | Main::Move(..)
+                    Main::Uninstall(..)
+                        | Main::Forget(..)
+                        | Main::Stop(..)
+                        | Main::Move(..)
+                        | Main::End(..)
                 )
             {
                 dialog.set_default_widget(Some(&button));
@@ -320,6 +363,19 @@ pub fn open(
             }
         }
         view.add_bottom_bar(&bar);
+        let suspend = main.iter().find_map(|what| match what {
+            Main::Suspend(_, _, why) => Some(why.as_deref().unwrap_or(suspend_ui::NOTE)),
+            _ => None,
+        });
+        if let Some(text) = suspend {
+            let note = label(text, &["caption", "dim-label"]);
+            note.set_justify(gtk::Justification::Center);
+            note.set_halign(gtk::Align::Center);
+            note.set_margin_start(14);
+            note.set_margin_end(14);
+            note.set_margin_bottom(12);
+            view.add_bottom_bar(&note);
+        }
     }
     if let Some(parts) = &page_parts {
         parts.wait();

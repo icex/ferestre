@@ -10,6 +10,7 @@ use crate::catalog::{Cache, Product};
 use crate::install;
 use crate::paths::Paths;
 use crate::recipe::{Recipe, TitleState};
+use crate::suspend::Games;
 use crate::transfers::{Queue, Status};
 use crate::{accounts, gamepass, library, local, running, updates};
 use anyhow::{Context, Result};
@@ -42,6 +43,7 @@ pub enum State {
     Starting,
     Running,
     Stopping,
+    Suspended,
     /// The percentage, where that is known.
     Downloading(Option<u32>),
     Paused,
@@ -62,6 +64,7 @@ pub struct Known {
     pub transfer: Option<State>,
     pub update: bool,
     pub running: bool,
+    pub suspended: bool,
     pub unavailable: bool,
     /// How well it is known to run.
     pub tested: Option<TitleState>,
@@ -74,6 +77,7 @@ impl State {
             return state;
         }
         match known.tested {
+            _ if known.suspended => State::Suspended,
             _ if known.update => State::Update,
             _ if known.running => State::Running,
             _ if known.unavailable => State::Unavailable,
@@ -92,6 +96,7 @@ impl State {
             State::Starting => "Starting",
             State::Running => "Running",
             State::Stopping => "Stopping",
+            State::Suspended => "Suspended",
             State::Paused => "Paused",
             State::Queued => "Queued",
             // Not the cards' "Update available" badge: one name, one badge.
@@ -176,6 +181,11 @@ pub fn recent(paths: &Paths, running: &[String], limit: usize) -> Result<Vec<Rec
     }
     let in_use = running::prefixes_in_use(Path::new("/proc"), running::own_uid());
     let files = Files::load(paths);
+    let suspended: BTreeSet<String> = Games::of(paths)
+        .suspended()
+        .into_iter()
+        .map(|game| game.record.product_id.to_ascii_uppercase())
+        .collect();
     let titles = ids
         .into_iter()
         .filter_map(|id| {
@@ -204,6 +214,7 @@ pub fn recent(paths: &Paths, running: &[String], limit: usize) -> Result<Vec<Rec
                 transfer: shared.transfer(&id),
                 update: files.has_update(&id, &shared.private_state),
                 running: runs,
+                suspended: suspended.contains(&id),
                 unavailable: shared.no_access.contains(&id),
                 tested: files.tested(&id),
             }),
@@ -522,6 +533,7 @@ mod tests {
             transfer: Some(State::Downloading(Some(40))),
             update: true,
             running: true,
+            suspended: true,
             unavailable: true,
             tested: Some(TitleState::Broken),
         };
@@ -530,6 +542,7 @@ mod tests {
         for less in [
             |k: &mut Known| k.launch = None,
             |k: &mut Known| k.transfer = None,
+            |k: &mut Known| k.suspended = false,
             |k: &mut Known| k.update = false,
             |k: &mut Known| k.running = false,
             |k: &mut Known| k.unavailable = false,
@@ -544,6 +557,7 @@ mod tests {
             [
                 "Stopping",
                 "Downloading 40%",
+                "Suspended",
                 "Update ready",
                 "Running",
                 "Unavailable to this account",

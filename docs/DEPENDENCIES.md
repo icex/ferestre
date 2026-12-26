@@ -191,6 +191,14 @@ addresses of their source. To use another file, name it in
 | Arch / CachyOS | `gtk4-layer-shell gtk-layer-shell` | `libpulse` | `gst-plugins-good gst-plugins-bad libnice` |
 | openSUSE Tumbleweed | `libgtk4-layer-shell0 libgtk-layer-shell0` | `pulseaudio-utils` | |
 
+## systemd to suspend games (optional)
+
+[Suspend games](SUSPEND-GAMES.md) needs KDE Plasma on Wayland, a login managed by
+systemd, with `systemd-run` and `systemctl`, and cgroup v2, which current
+distributions have. There is nothing to install. Where one of them is missing,
+games start as always, and Suspend says why it cannot be used. `ferestre doctor`
+does not check this.
+
 ## SDL2 for PlayStation controllers
 
 Ferestre hands DualShock 4 and DualSense pads to Wine through SDL, because a

@@ -383,6 +383,9 @@ impl Bar {
                 player: None,
                 capabilities: options.capabilities.clone(),
                 can_stop: false,
+                can_suspend: false,
+                suspend_refusal: None,
+                away: 0,
             };
             bar.enter(dir, launch);
         }
@@ -1084,6 +1087,7 @@ impl Bar {
             "panel": place(&home),
             "buttons": buttons,
             "widgets": widgets,
+            "suspend": self.ui.suspend_button().map(|button| place(&button)),
         }));
     }
 
@@ -2531,6 +2535,11 @@ impl Bar {
             // The game's connection to X11 is another one than GTK's.
             WidgetExt::display(&self.window).sync();
             self.offer_focus(game.id);
+        }
+        // The launch minimises the game now. To ask for it again would bring it
+        // back in the middle of that, and it would not be suspended.
+        if reason == "suspend" {
+            return;
         }
         // Xbox's page is about to come up and has the focus then.
         let wait = if reason == "page" {

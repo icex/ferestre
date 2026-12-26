@@ -36,7 +36,9 @@ fn shape(state: Now) -> &'static str {
         Now::Downloading(_) | Now::Update => "update",
         Now::Unavailable => "lock",
         Now::Issues | Now::NotPlayable => "warning",
-        Now::Ready | Now::Starting | Now::Stopping | Now::Paused | Now::Queued => "waiting",
+        Now::Ready | Now::Starting | Now::Stopping | Now::Suspended | Now::Paused | Now::Queued => {
+            "waiting"
+        }
     }
 }
 
@@ -68,6 +70,8 @@ pub enum Stays {
     Unclear,
     /// It was asked and did not close.
     Open,
+    /// It was to be suspended, and was not. Its launch says why.
+    NotSuspended,
     /// Another game has been asked to make room already.
     Busy,
     /// The other game runs and has no window that is known.
@@ -90,6 +94,10 @@ impl Stays {
             Stays::Open => (
                 open,
                 format!("It did not close, so {other} was not started. It may be asking you something: close the bar to see."),
+            ),
+            Stays::NotSuspended => (
+                format!("{game} is still running"),
+                format!("It was not suspended, so {other} was not started."),
             ),
             Stays::Busy => (
                 "Another game is about to start".into(),
@@ -260,11 +268,12 @@ impl Games {
         if runs(game.state) {
             return (self.acts)(Act::GoTo(game.product_id.clone()));
         }
-        let can_stop = {
+        let can_leave = {
             let shown = self.shown.borrow();
-            shown.front.as_ref().is_some_and(|launch| launch.can_stop)
+            let mut front = shown.front.iter();
+            front.any(|launch| launch.can_stop || launch.can_suspend)
         };
-        if can_stop {
+        if can_leave {
             self.asked.set(Some(Instant::now()));
             self.turn(Page::Ask(game.clone()));
         } else {
@@ -274,16 +283,24 @@ impl Games {
         }
     }
 
-    fn confirm(self: &Rc<Self>, game: &Game) {
+    fn confirm(self: &Rc<Self>, game: &Game, suspend: bool) {
         let asked = self.asked.get();
         if asked.is_some_and(|asked| asked.elapsed() < DOUBLE_CLICK) {
             return;
         }
-        self.turn(Page::Wait(game.clone()));
+        // Nobody sees the page of a bar that closes.
+        self.turn(match suspend {
+            true => Page::List,
+            false => Page::Wait(game.clone()),
+        });
         (self.acts)(Act::Request(Request::PlayInstead {
             product_id: game.product_id.clone(),
             name: game.name.clone(),
+            suspend,
         }));
+        if suspend {
+            (self.acts)(Act::Close("suspend"));
+        }
     }
 
     fn focus_on(&self, product: &str) -> bool {
@@ -477,15 +494,28 @@ impl Games {
     /// The question, and its harmless answer.
     fn question(self: &Rc<Self>, game: &Game) -> (gtk::Box, gtk::Widget) {
         let front = self.front_name();
+        let (can_stop, can_suspend) = {
+            let shown = self.shown.borrow();
+            let launch = shown.front.as_ref();
+            launch.map_or((true, false), |l| (l.can_stop, l.can_suspend))
+        };
+        let (ask, about) = if can_suspend {
+            (
+                format!("Play {} instead of {front}?", game.name),
+                format!("Suspend {front} to go on with it later, or close it. Save first: it may be lost either way."),
+            )
+        } else {
+            (
+                format!("Close {front} and play {}?", game.name),
+                format!("What {front} has not saved may be lost."),
+            )
+        };
         let page = column(10);
         page.add_css_class("body");
         page.set_valign(gtk::Align::Center);
         page.set_vexpand(true);
         page.append(&self.art(game));
-        for (text, class) in [
-            (format!("Close {front} and play {}?", game.name), "strong"),
-            (format!("What {front} has not saved may be lost."), "quiet"),
-        ] {
+        for (text, class) in [(ask, "strong"), (about, "quiet")] {
             let line = wrapped(&text, class);
             line.set_justify(gtk::Justification::Center);
             line.set_xalign(0.5);
@@ -503,14 +533,24 @@ impl Games {
                     act(&games, &game);
                 }
             });
-            choice.append(&button);
             button
         };
         let keep = answer("Keep playing", &["action"], |games, _| {
             games.back();
         });
-        answer("Close and play", &["action", "danger"], Games::confirm);
+        choice.append(&keep);
+        if can_stop {
+            let close = &["action", "danger"];
+            choice.append(&answer("Close and play", close, |games, game| {
+                games.confirm(game, false)
+            }));
+        }
         page.append(&choice);
+        if can_suspend {
+            page.append(&answer("Suspend and play", &["action"], |games, game| {
+                games.confirm(game, true)
+            }));
+        }
         (page, keep.upcast())
     }
 }
@@ -531,14 +571,22 @@ pub fn read(running: &[Launch]) -> Played {
 
 /// Plays another game in place of this launch's, as the player confirmed. The
 /// error is why this one goes on.
-pub fn change(overlay: &Overlay, launch: &str, product: &str) -> Result<(), Stays> {
-    overlay
-        .make_room(launch, next::MAKE_ROOM)
-        .map_err(|no_room| match no_room {
-            NoRoom::NotAsked => Stays::NotAsked,
-            NoRoom::Unavailable => Stays::Unclear,
-            NoRoom::StillOpen => Stays::Open,
-        })?;
+pub fn change(
+    overlay: &Overlay,
+    launch: &Launch,
+    product: &str,
+    suspend: bool,
+) -> Result<(), Stays> {
+    let room = match suspend {
+        true => overlay.set_aside(launch, next::SET_ASIDE),
+        false => overlay.make_room(&launch.id, next::MAKE_ROOM),
+    };
+    room.map_err(|no_room| match no_room {
+        NoRoom::NotSuspended => Stays::NotSuspended,
+        NoRoom::NotAsked => Stays::NotAsked,
+        NoRoom::Unavailable => Stays::Unclear,
+        NoRoom::StillOpen => Stays::Open,
+    })?;
     let asked = Paths::from_env().and_then(|paths| Ok(next::play(&paths, product)?));
     if let Err(error) = asked {
         eprintln!("ferestre-overlay: playing {product}: {error:#}");
@@ -581,9 +629,14 @@ mod tests {
 
     #[test]
     fn what_did_not_work_names_both_games() {
-        for stays in [Stays::NotAsked, Stays::Unclear, Stays::Open] {
+        for (stays, does) in [
+            (Stays::NotAsked, "open"),
+            (Stays::Unclear, "open"),
+            (Stays::Open, "open"),
+            (Stays::NotSuspended, "running"),
+        ] {
             let (title, text) = stays.text("Harbour Lights", "Tin Rockets");
-            assert_eq!(title, "Harbour Lights is still open");
+            assert_eq!(title, format!("Harbour Lights is still {does}"));
             assert!(text.contains("Tin Rockets was not started"), "{text}");
         }
     }

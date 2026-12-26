@@ -119,7 +119,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_presence.py` | "Show me online" while a game runs |
 | `gui_friends.py` (also `--narrow`, `--controller`, `--by-accident`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, a search for other players and a friend request to one, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, messages that are there at once and once, also with an older client, 500 friends, one page at a time, a controller only, presses at the moment when what has the focus goes, which answer no request, and a slow, a failing and an early sign-out during which nothing of the account is read or kept and the in-game bar can see who leaves |
 | `gui_in_game_bar.py` | Settings, "In-game bar": on by default, one notification about it with a button that leads there, no question about the shortcut until the player asks for one, that on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off is kept and ends a call in a bar that runs (a stand-in for the bar) |
-| `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
+| `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Return to game and Stop |
 | `gui_play.py` | `ferestre bar play`, by which the in-game bar has the window play a title: with no window open, with one open (there stays one), with one from before the action (the desktop says why not), with one that is about to close, a title that is not installed, and accounts that load late |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
 | `gui_notifications.py` | notifications stack: three fired together are all on screen at once in a 1280x900 window, newest at the bottom; Dismiss notification, a failed launch replacing its own "Starting", and F6 then Escape from the keyboard |
@@ -239,7 +239,7 @@ SLOW=2 tests/run-overlay-sessions.sh             # on a busy machine
 The game is `tests/overlay/game.c`: it hides and confines the pointer, and logs
 window messages, raw input and polled state. `tests/overlay_session.py` sends
 input through each compositor and checks after every step what the panel and
-the game got. The four plain runs do 20 open and close cycles (Esc, Resume with
+the game got. The four plain runs do 20 open and close cycles (Esc, Back to game with
 the mouse and with Enter, a click outside), and watch that the controller's
 heartbeat never gets old while the panel is open. Then come a key held while
 opening, a quick close and open, a crash and a hang of the overlay, switching to
@@ -479,6 +479,54 @@ The other tests here look at the bar itself more closely. This one is for what
 packaging can get wrong. On a very busy machine the bar can close again at
 first, because it gives itself five seconds to appear; the test then opens it
 once more.
+
+### Suspend games
+
+**`tests/suspend_session.py`** starts a stand-in game with the real `ferestre
+run`, and suspends, resumes and ends it with the real commands. The game is a
+small GTK window, on X11 and on Wayland, that counts, holds 200 MB with a
+checksum and saves when it is asked to close.
+
+```sh
+cargo build --workspace
+python3 tests/suspend_session.py                              # the game and the commands
+python3 tests/suspend_session.py --window /var/tmp/shots      # the window's buttons, with screenshots
+python3 tests/suspend_session.py --keep /var/tmp/logs         # keep the logs
+python3 tests/suspend_session.py --only two_come_back_in_any_order   # some of its tests, by name
+```
+
+It checks that the game's scope holds the game and nothing of Ferestre, that it
+stands still with its window minimised and most of its memory out, that what is
+held for it goes and comes back, and that bringing its window back wakes it. It
+is refused with anti-cheat, on another desktop, without enough memory, with
+something else in its prefix or another program's window in its scope. Then come
+the ways it can end or lose something: with and without a save, `ferestre run`,
+its script or the game itself killed, a state folder that cannot be written, a
+record that is gone, closed from the taskbar, and a sign-out: KWin closing its
+windows, the session's target stopped, and KWin gone while the login's systemd
+stays. The stand-in also takes on what real games were seen to do: one that brings
+its window back when it loses the focus (Stardew Valley), one that closes only
+while its window is shown (Minecraft for Windows), and one that ends itself after a
+pause (Minecraft Dungeons II). Two games are suspended and resumed in both orders.
+The bar's Suspend is sent to a real launch through a socket held by the test, and
+clicked in the real bar, if `ferestre-overlay` is built. Where there is Gamescope
+and a graphics card, a game is also suspended in the Gamescope that Ferestre
+starts for it. `ferestre suspend` is also killed just after the freeze, a game that
+is slow to save is suspended as it closes, and one is told to end several times
+just after it was resumed. It takes about four minutes.
+
+`--window` (`tests/suspend_window.py`) does it with the window's buttons, and
+closes the window meanwhile. It also suspends a game just as it is being stopped,
+starts another while one is still saving, lets one end itself after a pause, kills
+its launch, and tries to sign its account out.
+
+Everything runs in one unit of your login's systemd, `ferestre-suspend-test-<pid>`,
+with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,
+and KWin on a virtual display. Nothing outside of that unit is frozen. The
+memory really goes to whatever this machine swaps to, about 250 MB at a time.
+Without KWin 6, or in a container without systemd, it exits with status 77; CI
+does not run it. It says nothing about a graphics card's memory or a slow swap;
+for real games there is `tools/headless-suspend.py`, below.
 
 ### README screenshots
 
@@ -748,6 +796,39 @@ would, to check what a title does on a normal quit: with `focus Stardew`,
 `wait 1000`, `close` at `INPUT_AT=60`, Stardew Valley's launch log ends in
 `=== exited rc=255, this title's normal exit ===` (see `normal-exit-codes` in
 `titles/SCHEMA.md`). The script header says how to build the bot.
+
+**`tools/headless-suspend.py start|do|stop DIR`** suspends real, installed
+titles off-screen. It makes a private KWin session on the graphics card, with
+its own D-Bus, systemd user manager, `/tmp` and a silent PipeWire sink, and
+works on copies (reflinks) of the titles, their prefixes and Ferestre's state,
+so no save or setting of yours is touched. Only the client's programs get the
+real session bus, for the sign-in: it refuses to start unless a keyring is
+unlocked there, because a client on a private bus makes a wallet ask for its
+password. Friends see the title being played. It ends its games when somebody
+starts a game or Ferestre, or when less than 8 GB of memory are free. PlayFab
+saves (Forza Horizon) upload when the game closes, also from a copy: do not use
+it for those. `DIR` is created for you alone. One that exists already is refused,
+by every verb, if it is a link, not yours or open to other users, and so are
+`home`, `games`, `client` and `shots` in it: anybody can make a folder in
+`/var/tmp`, and what is in this one is run. `chmod 700` those of an earlier
+version, if you made them.
+
+```sh
+tools/headless-suspend.py start /var/tmp/suspend --client CLIENT_DIR &   # "ready"
+tools/headless-suspend.py do /var/tmp/suspend add 9MWR1NC6VQ6L
+tools/headless-suspend.py do /var/tmp/suspend launch 9MWR1NC6VQ6L
+tools/headless-suspend.py do /var/tmp/suspend cycle 9MWR1NC6VQ6L 10 5    # times, memory
+tools/headless-suspend.py do /var/tmp/suspend shot after                 # look at it
+tools/headless-suspend.py do /var/tmp/suspend end 9MWR1NC6VQ6L
+tools/headless-suspend.py stop /var/tmp/suspend
+```
+
+`CLIENT_DIR` holds `xodus-cli` and `xodus-service`, as in an extracted AppImage
+(`usr/lib/ferestre/client`). Suspend a title for a few seconds, for 65 seconds
+and for more than five minutes: Minecraft Dungeons II goes on after 55 seconds,
+and ends itself after 62, which its recipe says (`suspend-problem` in
+`titles/SCHEMA.md`). To suspend it all the same, put a recipe without that line in
+`DIR/home/.config/ferestre/titles`. The script's own help lists the other verbs.
 
 **`tools/wait-for-install.sh`** blocks until the install queue finishes
 another title, then prints `installed: <ID>.json`, or `queue empty`. Run it

@@ -280,7 +280,8 @@ summary = "Private fixture"
         self.assertEqual(message, {"type": "register", "version": 1, "launch": {
             "id": launch["id"], "pid": run.pid, "start_time": start_time(run.pid),
             "name": NAME, "product_id": PRODUCT, "title_id": None, "player": None,
-            "capabilities": ["input.bar-suppress"], "can_stop": True}})
+            "capabilities": ["input.bar-suppress"], "can_stop": True,
+            "can_suspend": False, "suspend_refusal": None, "away": 0}})
         self.assertEqual(overlay.peer, (run.pid, os.getuid(), os.getgid()))
         overlay.send(type="registered", version=1)
 

@@ -85,6 +85,13 @@ pub(crate) fn install(ui: &Ui) {
 }
 
 fn play(ui: &Ui, id: &str) {
+    // The bar may have suspended a game for this one a moment ago.
+    suspend_ui::refresh(ui);
+    // There is nothing to ask, and the window would come up over the game.
+    if !*ui.closing.borrow() && suspend_ui::suspended(&ui.model.borrow(), id).is_some() {
+        suspend_ui::resume_title(ui, id);
+        return;
+    }
     window_activation::present(ui);
     if *ui.closing.borrow() {
         report_busy(ui);

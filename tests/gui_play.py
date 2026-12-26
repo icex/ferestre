@@ -117,7 +117,7 @@ if sys.argv[1:2]!=['run']:"""), True)
             for id in ids[:2]:
                 (h / f'ready-{id}').touch()
                 (h / f'end-{id}').touch()
-            wait_until(lambda: len(s.find_all(frame, name_contains='· Resume')) == 0, 'the games have ended')
+            wait_until(lambda: len(s.find_all(frame, name_contains='· Return to game')) == 0, 'the games have ended')
 
             # A window that is to close once it has removed a game.
             app = s.find_app(first.pid, deadline())

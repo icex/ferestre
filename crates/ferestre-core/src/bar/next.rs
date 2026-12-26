@@ -10,11 +10,14 @@ use super::start::Program;
 use super::*;
 use crate::paths::Paths;
 use crate::recipe::is_store_product_id;
+use crate::suspend::{Games, State};
 use crate::{deadline, detached, local, running, steam};
 use std::ffi::{OsStr, OsString};
 
 /// How long a game gets to save and close before nothing is started.
 pub const MAKE_ROOM: Duration = Duration::from_secs(30);
+/// How long the running game may take to be suspended, after its bar has closed.
+pub const SET_ASIDE: Duration = Duration::from_secs(20);
 /// How long the service manager may take to start the window.
 const MANAGER_ANSWER: Duration = Duration::from_secs(5);
 
@@ -26,12 +29,21 @@ pub enum NoRoom {
     /// It did not take the request: it is still starting, has no window, or
     /// its launch is not connected.
     NotAsked,
+    /// It was not suspended. Its launch tells the player why.
+    NotSuspended,
     /// It was asked and is still there. It may be asking the player something,
     /// and may yet close.
     StillOpen,
 }
 
 impl Overlay {
+    /// The same by suspending this launch's game, once the bar has closed.
+    pub fn set_aside(&self, launch: &Launch, limit: Duration) -> Result<(), NoRoom> {
+        let paths = Paths::from_env().map_err(|_| NoRoom::NotSuspended)?;
+        self.request_suspend(&launch.id);
+        wait_until_aside(&Games::of(&paths), &launch.product_id, limit)
+    }
+
     /// Make room for the next game: ask launch `id`'s game to close, and wait
     /// up to `limit` ([`MAKE_ROOM`]) until it has. Blocking. It is never ended
     /// for staying open.
@@ -55,6 +67,21 @@ impl Overlay {
                 _ => std::thread::sleep(Duration::from_millis(50)),
             }
         }
+    }
+}
+
+/// Until the game is suspended, or has ended.
+fn wait_until_aside(games: &Games, product_id: &str, limit: Duration) -> Result<(), NoRoom> {
+    let by = Instant::now() + limit;
+    loop {
+        let game = games.find(product_id);
+        if game.is_none_or(|game| game.state == State::Suspended) {
+            return Ok(());
+        }
+        if Instant::now() >= by {
+            return Err(NoRoom::NotSuspended);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -251,6 +278,30 @@ time.sleep(float(sys.argv[5]))
         game.kill().unwrap();
         game.wait().unwrap();
         assert_eq!(overlay.make_room(ID, limit), Ok(()));
+    }
+
+    /// The launch would tell why, and nothing else is started.
+    #[test]
+    fn a_game_that_is_not_suspended_makes_no_room() {
+        let run = tempfile::tempdir().unwrap();
+        let env = crate::paths::Env::from_map([
+            ("HOME", "/nonexistent"),
+            ("XDG_STATE_HOME", run.path().to_str().unwrap()),
+        ]);
+        let games = Games::of(&Paths::resolve(&env).unwrap());
+        let limit = Duration::from_millis(200);
+        let id = "LOCAL-FIXTURE";
+        assert_eq!(wait_until_aside(&games, id, limit), Ok(()));
+        let details = crate::suspend::Details {
+            product_id: id.into(),
+            name: "Fixture".into(),
+            prefix: run.path().join("pfx"),
+            player: None,
+            refused: Some("It runs.".into()),
+        };
+        let _running = crate::suspend::Launch::begin(games.clone(), details).unwrap();
+        let waited = wait_until_aside(&games, id, limit);
+        assert_eq!(waited, Err(NoRoom::NotSuspended));
     }
 
     #[test]
