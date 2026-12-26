@@ -16,6 +16,8 @@ const KITE: &str = "2500000000000020";
 const BOAT: &str = "2500000000000021";
 const GLASS: &str = "2500000000000030";
 const LANTERN: &str = "2500000000000041";
+/// For what has to come. A busy machine takes its time.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 fn id(number: &str) -> PersonId {
     PersonId::try_from(number.to_string()).unwrap()
@@ -187,7 +189,7 @@ struct Session {
 
 impl Session {
     fn wait<T>(&self, what: &str, mut pick: impl FnMut(News) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + PATIENCE;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let Ok(update) = self.updates.recv_timeout(left) else {
@@ -229,6 +231,21 @@ impl Session {
         let item = items.iter().find(|item| item.label == label);
         self.people.press(item.expect(label));
     }
+
+    /// Ends the worker, and waits for it: it may be saving a list.
+    fn finish(self) {
+        drop(self.people);
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.updates.recv_timeout(left) {
+                Ok(_) => {}
+                // The other end went with the worker.
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("never came: the end"),
+            }
+        }
+    }
 }
 
 fn words(groups: &[Vec<Item>]) -> Vec<Vec<&'static str>> {
@@ -239,7 +256,7 @@ fn words(groups: &[Vec<Item>]) -> Vec<Vec<&'static str>> {
 }
 
 fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < end, "never came: {what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -697,7 +714,9 @@ fn nothing_of_one_account_shows_up_at_the_other() {
     // A press on what is still on the screen of hers.
     session.press(&old.request_buttons(&id(BOAT)), "Accept friend request");
 
-    let end = Instant::now() + Duration::from_secs(2);
+    // Long enough for the answers about her, and until his lists are there.
+    let hers_are_in = Instant::now() + Duration::from_secs(2);
+    let mut end = hers_are_in + PATIENCE;
     let mut last = None;
     while let Ok(update) = session
         .updates
@@ -705,6 +724,9 @@ fn nothing_of_one_account_shows_up_at_the_other() {
     {
         match session.people.take(update) {
             Some(News::View(view)) => {
+                if view.friends.status == Status::Ready && view.requests.status == Status::Ready {
+                    end = hers_are_in;
+                }
                 assert!(view.chat.is_none() && view.card.is_none());
                 assert!(view.busy.is_empty());
                 assert_ne!(view.player.as_deref(), Some("Anna"));
@@ -840,7 +862,7 @@ fn saved_lists_come_at_once_and_chats_are_not_saved() {
                 .as_ref()
                 .is_some_and(|c| c.messages.items.len() == 3)
     });
-    drop(session);
+    session.finish();
     assert_eq!(client.saved(ANNA).len(), 2);
     for private in ["Ready in five", "Up for a round", "stranger", "0a1b2c3d"] {
         assert!(!files_with(&client.path("cache"), private), "{private}");

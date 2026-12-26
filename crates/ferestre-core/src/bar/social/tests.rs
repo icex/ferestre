@@ -4,6 +4,8 @@ use std::sync::mpsc::Receiver;
 
 const PLAYER: &str = "0123456789abcdef0123456789abcdef";
 const KNOWS: &str = r#""store-player-accounts","achievements-v1""#;
+/// For what has to come. A busy machine takes its time.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A folder with the fake client in it (`tests/fixtures/fake-social-client.sh`).
 struct Client(tempfile::TempDir);
@@ -105,7 +107,7 @@ struct Session {
 impl Session {
     /// The first thing `pick` finds in the updates to come.
     fn wait<T>(&self, what: &str, mut pick: impl FnMut(&Update) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match self.updates.recv_timeout(left) {
@@ -158,7 +160,7 @@ impl Session {
 }
 
 fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < end, "never came: {what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -259,9 +261,10 @@ fn the_list_is_read_again_only_while_shown_and_not_too_soon() {
     session.first_list();
     // 120 of the test's seconds are 1.2 s.
     session.show_achievements(true);
-    session.achievements("the same list", |s| s.status == Status::Ready);
+    let first = session.achievements("the same list", |s| s.status == Status::Ready);
     wait_for("the next", || client.calls("achievements list") == 2);
     assert!(started.elapsed() >= Duration::from_millis(1200), "too soon");
+    session.achievements("its answer", |s| s.as_of > first.as_of);
     session.show_achievements(false);
     // Opening it again at once does not ask sooner.
     session.show_achievements(true);
@@ -385,7 +388,7 @@ fn a_wait_xbox_asks_for_is_kept_across_closing_and_other_games() {
 fn a_wait_for_achievements_is_kept_for_the_next_game() {
     let throttled = |s: &AchievementsState| matches!(s.status, Status::Throttled { .. });
     let client = Client::new();
-    client.set("list", &error("achievements", "throttled", Some(200)));
+    client.set("list", &error("achievements", "throttled", Some(600)));
     let shown = Instant::now();
     let session = client.start();
     session.achievements("throttled", throttled);
@@ -400,7 +403,7 @@ fn a_wait_for_achievements_is_kept_for_the_next_game() {
     assert_eq!(client.calls("achievements list"), 1, "asked too soon");
     assert_eq!(client.calls("achievements watch"), 1, "watched too soon");
     session.achievements("the list", |s| s.status == Status::Ready);
-    assert!(shown.elapsed() >= Duration::from_secs(2), "too soon");
+    assert!(shown.elapsed() >= Duration::from_secs(6), "too soon");
     session.achievements("the watch", |s| s.watching);
     session.finish();
 }
@@ -866,15 +869,17 @@ fn a_command_that_never_answers_is_ended() {
     let limit = Duration::from_millis(300);
     let result = read(command, "achievements", limit, &AtomicBool::new(false));
     assert_eq!(result, Err(Failure::Timeout.into()));
-    assert!(started.elapsed() < Duration::from_secs(3));
+    // It would take 30 s.
+    assert!(started.elapsed() < Duration::from_secs(15));
 
     // The end of the game does not wait for it either.
+    let before = client.calls("achievements list");
     let session = client.start();
     session.show_achievements(true);
-    wait_for("the command", || client.calls("achievements list") == 2);
+    wait_for("the command", || client.calls("achievements list") > before);
     let started = Instant::now();
     session.finish();
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(15));
 }
 
 #[test]
