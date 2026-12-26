@@ -305,6 +305,7 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
                     ui.model.borrow_mut().reload();
                     window.close();
                     render(&ui);
+                    friends_ui::follow(&ui, true);
                     refresh_account(&ui);
                     // Running games keep the Player they started with, and so
                     // do their runners. The badge follows the new Player.
@@ -374,9 +375,9 @@ fn confirm_logout(ui: &Ui, parent: &adw::Window, id: String, label: &str) {
     let dialog = adw::AlertDialog::new(
         Some(&format!("Sign out {label}?")),
         Some(
-            "This removes this account's sign-in from this computer. Downloaded games \
-             and local saves stay on disk. Sign in again before using this account \
-             to launch games.",
+            "This removes this account's sign-in from this computer, and its sign-ins to \
+             Discord in the in-game bar and to Xbox's page. Downloaded games and local \
+             saves stay on disk. Sign in again before using this account to launch games.",
         ),
     );
     dialog.set_heading_use_markup(false);
@@ -408,19 +409,21 @@ fn logout(ui: &Ui, id: String) {
     let worker_id = id.clone();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
+        let signing_out = bar_ui::forget_player(&ui, &client, Some(id.clone())).await;
         // A Player's runners need its token to tell Xbox goodbye.
         presence_ui::stop_for(&ui, Some(&id)).await;
-        let result = gio::spawn_blocking(move || {
-            deadline::status(
-                std::process::Command::new(&client)
-                    .args(["--profile", &worker_id, "logout"])
-                    .stdout(std::process::Stdio::null()),
-                deadline::CLIENT_QUESTION,
-            )
-        })
-        .await;
+        let mut client = std::process::Command::new(&client);
+        client
+            .args(["--profile", &worker_id, "logout"])
+            .stdout(std::process::Stdio::null());
+        signing_out.share(&mut client);
+        let result =
+            gio::spawn_blocking(move || deadline::status(&mut client, deadline::CLIENT_QUESTION))
+                .await;
+        let is_out = matches!(result,Ok(Ok(status)) if status.success());
+        bar_ui::sign_out_ended(&ui, signing_out, is_out).await;
         finish(&ui);
-        if matches!(result,Ok(Ok(status)) if status.success()) {
+        if is_out {
             // Clear the in-memory Store account explicitly: `Model::reload`
             // keeps it while the Store selection is unchanged.
             let mut model = ui.model.borrow_mut();
@@ -469,5 +472,6 @@ fn logout(ui: &Ui, id: String) {
             ));
         }
         render(&ui);
+        friends_ui::follow(&ui, true);
     });
 }

@@ -15,8 +15,8 @@ accept the risk (see [Anti-cheat](#anti-cheat)).
   the option stays off: Ferestre refuses to enable it, the GUI's Enable
   button is greyed out with the reason, and a game that already has it on
   (say an eGPU was unplugged) launches without it, with your own files put
-  back, and gets it again on its next launch on an RX 9000. A machine with an
-  integrated GPU beside an RX 9000 qualifies.
+  back, and gets it again, with your settings, on its next launch on an RX
+  9000. A machine with an integrated GPU beside an RX 9000 qualifies.
 - Mesa 26.2 or newer. Ferestre warns when it finds an older one, or cannot
   tell, but does not stop you.
 - Your own copy of `nvngx_dlssnr.dll`, version 310.9.16 or 310.8.0. Ferestre
@@ -32,6 +32,12 @@ commit (`scripts/build-dlssnr.sh`) and published as a Ferestre release asset,
 checked by its SHA-256 (the `dlssnr-0.0.9` release). To use a package you
 built yourself instead, set `FERESTRE_DLSSNR_PACKAGE_DIR` to the output folder
 of a local `scripts/build-dlssnr.sh` run.
+
+A package has a number of its own, which `ferestre neural status` shows.
+Package 0.0.9.1 holds DLSSNR-AMD 0.0.9 and the two programs that load it into a
+game: OptiScaler nightly-20261224 and ReShade 6.9.1 with add-on support. Two
+small patches of Ferestre's (`scripts/dlssnr-patches`) make DLSSNR-AMD fit these
+versions.
 
 ## Setting it up
 
@@ -174,8 +180,13 @@ in the prefix, the mod also loads when you start the game from Steam itself.
 
 The check runs again before every launch. If a game update brings in an
 anti-cheat that forbids the mod, Ferestre takes the mod out, puts your files
-back and turns neural rendering off for the game. If it cannot take it out,
-the launch stops.
+back and turns neural rendering off for the game. What you changed in the mod or
+added to it moves out of the game folder, to
+`~/.local/state/ferestre/dlssnr/kept/<PRODUCT ID>` (with a number after it when
+there is one already); the launch and `ferestre neural status <title>` say
+where. Ferestre never deletes it and does not bring it back: when you turn
+neural rendering on again, copy from there what you want. If Ferestre cannot
+take the mod out, the launch stops.
 
 ## What is changed in the game folder, and how it comes back
 
@@ -185,13 +196,36 @@ is already there (another mod's `dxgi.dll`, a `ReShade.ini`, a
 executable, and lists it in `.ferestre-dlssnr-backup/manifest.json`. Then it
 runs DLSSNR-AMD's own `install.sh`.
 
-`ferestre neural disable <title>` runs `install.sh remove` and puts every
-backed-up file back as it was. Removing a local game in Ferestre does the same
-first; removing an Xbox title removes its folder anyway.
+`ferestre neural disable <title>` runs `install.sh remove`, puts every backed-up
+file back as it was, and **deletes what you changed in the mod or added to
+it**: keep a copy. Removing a local game in Ferestre does the same first;
+removing an Xbox title removes its folder anyway.
 
-If a game update or file check removes the mod's files, the next launch
-installs it again and keeps your `dlssnr-amd.ini`. A launch with `--dry-run`
-only shows what it would add.
+If a game update or file check removes the mod's files, or Ferestre brings a
+newer package, the next launch installs it again. Your settings stay:
+`dlssnr-amd.ini`, what you changed in `OptiScaler.ini` (also under a name the
+new version no longer lists), and a `ReShade.ini` or `ReShadePreset.ini` you
+changed. Where that is not possible, the game gets a fresh file, and the log
+says why and where yours is. Only `[Plugins] LoadAsiPlugins` is always set
+again, because OptiScaler loads the mod through it.
+
+What you added to the mod's folders stays too: shaders in `reshade-shaders`,
+upscalers in `OptiScaler/custom`, other plugins in `OptiScaler/plugins`, a
+language in `dlssnr-amd/lang`. If the package has a file of the same name, or
+you replaced one of its files (OptiScaler's `dxgi.dll`, say) or put a `dxgi.dll`
+beside OptiScaler under another DLL name, the package's is used and yours is
+moved to `.ferestre-dlssnr-kept/added.old/`, beside the executable; the log
+names each one. If the older package is no longer on this PC, Ferestre cannot
+tell its files from yours, and moves every file there that is not the new one's.
+
+The same goes for a launch that takes the mod out for a while or puts it
+elsewhere: no supported card, another DLL name for OptiScaler, or an executable
+that an update moved to another folder. Until the mod is in again, what is yours
+waits in `.ferestre-dlssnr-kept/`; `ferestre neural status <title>` shows it.
+If the new folder is on another drive, it stays beside the old one, and the log
+says so. A game that waits like this keeps its route: to choose another, turn
+neural rendering off first. A launch with `--dry-run` only shows what it would
+add.
 
 If the backup manifest has been edited so that it names something outside the
 route's files, Ferestre refuses to restore and deletes nothing; restore by hand

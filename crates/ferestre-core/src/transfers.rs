@@ -218,9 +218,10 @@ pub struct Queue {
     pub jobs: Vec<Job>,
 }
 impl Queue {
-    pub fn load(state: &Path) -> Result<Self> {
+    /// The queue as it was saved: what a window that is open does with it.
+    pub fn read(state: &Path) -> Result<Self> {
         let path = state.join("install-queue.json");
-        let mut queue = match private_read(&path, LIMIT)? {
+        let queue = match private_read(&path, LIMIT)? {
             None => Self::default(),
             Some(bytes) => {
                 serde_json::from_slice::<Self>(&bytes).context("Reading install queue")?
@@ -236,6 +237,10 @@ impl Queue {
         if queue.jobs.iter().any(|j| !ids.insert(j.product_id.clone())) {
             bail!("Duplicate install queue entry");
         }
+        Ok(queue)
+    }
+    pub fn load(state: &Path) -> Result<Self> {
+        let mut queue = Self::read(state)?;
         // A new window never starts a network transfer on its own. Even queued
         // work waits for Resume after a restart or an unexpected process exit.
         for job in &mut queue.jobs {

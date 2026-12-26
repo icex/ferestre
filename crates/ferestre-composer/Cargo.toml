@@ -1,0 +1,10 @@
+[package]
+name = "ferestre-composer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ferestre-core = { path = "../ferestre-core" }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_10"] }

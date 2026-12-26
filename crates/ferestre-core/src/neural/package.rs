@@ -10,6 +10,7 @@
 use super::{Arch, Expect, Route};
 use crate::paths::Paths;
 use anyhow::{anyhow, bail, Context, Result};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -161,6 +162,15 @@ pub fn unpacked(root: &Path, version: &str, arch: Arch) -> Option<PathBuf> {
     }
     let dir = root.join("packages").join(format!("{version}-{arch}"));
     complete(&dir).then_some(dir)
+}
+
+/// The directories of all packages that are unpacked, of any version.
+pub fn all_unpacked(root: &Path) -> Vec<PathBuf> {
+    let dirs = std::fs::read_dir(root.join("packages"));
+    let dirs = dirs.into_iter().flatten().flatten();
+    dirs.map(|dir| dir.path())
+        .filter(|dir| complete(dir))
+        .collect()
 }
 
 /// The package's directory, downloading and unpacking it first if needed.
@@ -372,6 +382,74 @@ pub fn route_files(package_dir: &Path, route: Route) -> Result<Vec<RouteFile>> {
         }
     }
     Ok(files)
+}
+
+/// Every file `install.sh` (at the pin) copies into the folders of `route`: its
+/// path in the game's folder, in lower case because Windows names count without
+/// their case, and the package file it is a copy of.
+pub fn folder_files(package_dir: &Path, route: Route) -> Result<BTreeMap<String, PathBuf>> {
+    let mut files = BTreeMap::new();
+    for file in route_files(package_dir, route)? {
+        if let Some(source) = file.source.filter(|_| file.dir) {
+            add_tree(&source, &file.name, &mut files)?;
+        }
+    }
+    add_tree(
+        &package_dir.join("int4/dlssnr-amd"),
+        "dlssnr-amd",
+        &mut files,
+    )?;
+    if route == Route::Optiscaler {
+        let optiscaler = package_dir.join("optiscaler");
+        add_tree(
+            &optiscaler.join("release/Licenses"),
+            "OptiScaler/Licenses",
+            &mut files,
+        )?;
+        for (source, name) in [
+            (
+                "OptiScaler_LICENSE.txt",
+                "OptiScaler/Licenses/OptiScaler_LICENSE.txt",
+            ),
+            ("asi/dlssnr-amd.asi", "OptiScaler/plugins/dlssnr-amd.asi"),
+            (
+                "asi/nr_present_probe.exe",
+                "dlssnr-amd/nr_present_probe.exe",
+            ),
+        ] {
+            files.insert(name.to_ascii_lowercase(), optiscaler.join(source));
+        }
+    }
+    Ok(files)
+}
+
+fn add_tree(from: &Path, to: &str, files: &mut BTreeMap<String, PathBuf>) -> Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    for (name, path) in entries(from)? {
+        let to = format!("{to}/{name}");
+        if path.is_dir() {
+            add_tree(&path, &to, files)?;
+        } else {
+            files.insert(to.to_ascii_lowercase(), path);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a path as in [`folder_files`] is one `install.sh` or the mod makes
+/// on this machine: the networks, the settings the install wrote, and the
+/// caches of compiled shaders.
+pub fn made_here(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("dlssnr-amd/") else {
+        return false;
+    };
+    let name = rest.rsplit('/').next().unwrap_or(rest);
+    rest == "dlssnr-amd.default.ini"
+        || (rest == name && name.starts_with("cc_") && name.ends_with(".bin"))
+        || name.starts_with("pipeline.cache")
+        || rest.split('/').any(|part| part == "pipeline-binaries")
 }
 
 /// The names OptiScaler loads as (its own list), `dxgi` the default. A game

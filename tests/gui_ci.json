@@ -12,6 +12,7 @@
     {"name": "controller", "script": "tests/gui_controller.py", "screen": "1280x900", "weight": 8},
     {"name": "launch", "script": "tests/gui_launch.py", "screen": "1280x720", "weight": 21},
     {"name": "running", "script": "tests/gui_running.py", "screen": "1280x720", "weight": 16},
+    {"name": "play", "script": "tests/gui_play.py", "screen": "1280x720", "weight": 6},
     {"name": "already-running", "script": "tests/gui_already_running.py", "screen": "1280x900", "weight": 22},
     {"name": "notifications", "script": "tests/gui_notifications.py", "screen": "1280x900", "weight": 7},
     {"name": "controller-install", "script": "tests/gui_controller_install.py", "screen": "1280x720", "weight": 57},
@@ -24,6 +25,12 @@
     {"name": "library-error", "script": "tests/gui_library_error.py", "screen": "1280x720", "weight": 6},
     {"name": "controller-focus", "script": "tests/gui_controller_focus.py", "screen": "1280x720", "weight": 15},
     {"name": "transfers", "script": "tests/gui_transfers.py", "screen": "1280x900", "weight": 13},
-    {"name": "client-deps", "script": "tests/gui_client_deps.py", "screen": "1280x900", "weight": 2}
+    {"name": "client-deps", "script": "tests/gui_client_deps.py", "screen": "1280x900", "weight": 2},
+    {"name": "in-game-bar", "script": "tests/gui_in_game_bar.py", "screen": "1280x900", "weight": 20},
+    {"name": "friends", "script": "tests/gui_friends.py", "screen": "1280x900", "weight": 200},
+    {"name": "friends-narrow", "script": "tests/gui_friends.py", "args": ["--narrow"], "screen": "640x800", "weight": 10},
+    {"name": "friends-sign-out", "script": "tests/gui_friends.py", "args": ["--sign-out"], "screen": "1280x900", "weight": 60},
+    {"name": "friends-controller", "script": "tests/gui_friends.py", "args": ["--controller"], "screen": "1280x720", "weight": 15},
+    {"name": "friends-by-accident", "script": "tests/gui_friends.py", "args": ["--by-accident"], "screen": "1280x900", "weight": 130}
   ]
 }

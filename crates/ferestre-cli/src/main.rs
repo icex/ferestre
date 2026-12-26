@@ -21,6 +21,7 @@
 //!     output here must be safe to paste into a bug report unedited, which is
 //!     the rule `tools/xsts_probe.py` already follows.
 
+mod bar;
 mod cancel;
 mod desktop;
 mod presence;
@@ -38,11 +39,14 @@ use ferestre_core::accounts;
 use ferestre_core::autofix;
 use ferestre_core::capability;
 use ferestre_core::catalog;
+use ferestre_core::closing::Asking;
+use ferestre_core::detached;
 use ferestre_core::http;
 use ferestre_core::install;
 use ferestre_core::launch;
 use ferestre_core::library;
 use ferestre_core::neural;
+use ferestre_core::notify;
 use ferestre_core::paths::Paths;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::running;
@@ -271,6 +275,13 @@ enum Cmd {
     #[command(hide = true)]
     KeepAwakeWatch,
 
+    /// The in-game bar.
+    #[command(hide = true)]
+    Bar {
+        #[command(subcommand)]
+        command: BarCmd,
+    },
+
     /// Open a GitHub report for a game, filled in, in the browser: the
     /// game, Ferestre's version, the system and the end of the last run's
     /// log, with the user name, home folder, gamertag, XUID, e-mail
@@ -335,6 +346,20 @@ enum Cmd {
 
     /// Print the version.
     Version,
+}
+
+#[derive(Subcommand, Debug)]
+enum BarCmd {
+    /// Open the bar over the running game, or close it: for a keyboard
+    /// shortcut set by hand in the desktop's settings.
+    Toggle,
+    /// Run the bar itself. `run` starts it through this.
+    #[command(hide = true)]
+    Overlay { file: Option<PathBuf> },
+    /// Have Ferestre's window play a title, as its Play button does. The bar
+    /// starts it, for the next game.
+    #[command(hide = true)]
+    Play { product_id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -521,6 +546,11 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
             ferestre_core::game_watch::run_in_background()?;
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Bar { command } => match command {
+            BarCmd::Toggle => bar::cmd_toggle(),
+            BarCmd::Overlay { file } => bar::cmd_overlay(file.clone()),
+            BarCmd::Play { product_id } => bar::cmd_play(product_id),
+        },
         Cmd::Report {
             product_id,
             playable,
@@ -847,6 +877,17 @@ fn neural_disable(
     Ok(ExitCode::SUCCESS)
 }
 
+/// When a game is removed: where the person's files went that an anti-cheat took
+/// out with the mod. They stay, and nothing else would name them.
+fn neural_kept(paths: &Paths, product_id: &str) {
+    for dir in neural::apply::kept(&neural::Context::from_paths(paths), product_id, None) {
+        eprintln!(
+            "-- what you changed in its neural rendering is still in {}",
+            dir.display()
+        );
+    }
+}
+
 fn api_name(api: neural::detect::Api) -> &'static str {
     use neural::detect::Api;
     match api {
@@ -939,6 +980,10 @@ fn neural_status(
             Some(Ok(())) => json!({"ok": true}),
             Some(Err(e)) => json!({"ok": false, "error": e}),
         },
+        "kept": neural::apply::kept(ctx, &product_id, o.entry.as_ref())
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>(),
         "models": models_json(&o.models),
         "package_ready": o.package_ready,
         "hardware": hardware_json(&o.hardware),
@@ -994,6 +1039,12 @@ fn render_neural_status(doc: &Value) -> String {
             installed if installed["ok"] == true => {
                 let _ = writeln!(out, "  install: whole");
             }
+            _ if doc["hardware"]["supported"] == false => {
+                let _ = writeln!(
+                    out,
+                    "  install: paused; the next launch on a supported GPU installs it again"
+                );
+            }
             installed => {
                 let _ = writeln!(
                     out,
@@ -1001,6 +1052,14 @@ fn render_neural_status(doc: &Value) -> String {
                     text(&installed["error"])
                 );
             }
+        }
+        for dir in doc["kept"].as_array().into_iter().flatten().map(text) {
+            let until = if dir.ends_with(neural::apply::KEPT_DIR) {
+                " (until you turn neural rendering off)"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "  kept for you: {dir}{until}");
         }
         let detected = &doc["detected"];
         let route = detected["route"].as_str().unwrap_or("none; pass --route");
@@ -2103,8 +2162,14 @@ fn launch_prepared_with(
             running::refusal(&recipe.title.name, &images),
         ));
     }
+    // Before anything runs Wine in the prefix: the first process of a session
+    // decides which folder its input driver watches.
+    let bar = bar::prepare(paths, &options, &runtime, || {
+        session_ended(&prefix.join("pfx"), LEFTOVER_WAIT)
+    });
+    let bar_dir = bar.as_ref().map(|bar| bar.path().to_path_buf());
     if let Some(registry) = registry.as_ref().filter(|_| !local) {
-        register_winrt_classes(&prefix, registry, &runtime);
+        register_winrt_classes(&prefix, registry, &runtime, bar_dir.as_deref());
     }
     run_setup(
         &recipe,
@@ -2112,6 +2177,7 @@ fn launch_prepared_with(
         &dirs.scripts_dir,
         &game_dir,
         Some(&prefix),
+        bar_dir.as_deref(),
     )?;
     // After the game's own setup, before anything starts: re-check the
     // anti-cheat gate and the install, and only then add the launch env.
@@ -2191,6 +2257,23 @@ fn launch_prepared_with(
             );
         }
     }
+    // Dropped when this returns: the overlay's entry for the game ends, and
+    // the folder goes. After everything else has read the plan, so that only
+    // Wine is told where the folder is.
+    let _bar = bar::start(
+        &mut plan,
+        paths,
+        &bar::Launching {
+            recipe: &recipe,
+            runtime: &runtime,
+            prefix: &prefix,
+            game_dir: &game_dir,
+            player: (!local)
+                .then(|| bar::player(roles.as_ref(), profiles.as_ref()))
+                .flatten(),
+        },
+        bar,
+    );
     let session = dirs.scripts_dir.join("game-session.py");
     let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
     if let Some(cpus) = cpus {
@@ -2554,7 +2637,8 @@ fn install_package(
         let scripts = paths
             .scripts_dir()
             .ok_or_else(|| anyhow!("cannot find the scripts directory; set XODUS_REPO_DIR"));
-        if let Err(error) = scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest, None))
+        if let Err(error) =
+            scripts.and_then(|s| run_setup(recipe, "after-install", s, &dest, None, None))
         {
             print_error(&error);
             eprintln!(
@@ -2722,6 +2806,7 @@ fn uninstall_title(
         // Its id comes from its name: a game added later under the same name
         // must be asked about its anti-cheat again.
         neural::state::forget_game(paths.config_dir(), &product_id)?;
+        neural_kept(paths, &product_id);
         if cli.json {
             print_json(&json!({
                 "schema": JSON_SCHEMA,
@@ -2890,6 +2975,7 @@ fn uninstall_title(
     if !removal.keep_files {
         neural::state::forget(paths.config_dir(), &product_id)?;
     }
+    neural_kept(paths, &product_id);
     if removal.keep_files {
         eprintln!("   the files are still in {}", dir.display());
     }
@@ -3725,7 +3811,12 @@ fn container_state(dir: &Path) -> Option<ContainerState> {
 /// may still run, and failing a launch over it would trade a definite loss for
 /// a possible one. What it must not do is stay quiet -- if a title then dies in
 /// `RoGetActivationFactory`, the reason is on screen above it.
-fn register_winrt_classes(prefix: &Path, registry: &Registry, runtime: &InstalledRuntime) {
+fn register_winrt_classes(
+    prefix: &Path,
+    registry: &Registry,
+    runtime: &InstalledRuntime,
+    bar_dir: Option<&Path>,
+) {
     let classes = registry.winrt_classes();
     if classes.is_empty() {
         return;
@@ -3744,7 +3835,9 @@ fn register_winrt_classes(prefix: &Path, registry: &Registry, runtime: &Installe
     let wine_prefix = prefix.join("pfx");
     let session_before = wineserver_running(&wine_prefix);
     for class in missing {
-        let status = Command::new(runtime.path.join("files/bin/wine"))
+        let mut register = Command::new(runtime.path.join("files/bin/wine"));
+        set_bar_dir(&mut register, bar_dir);
+        let status = register
             .args([
                 "reg",
                 "add",
@@ -3792,6 +3885,42 @@ fn register_winrt_classes(prefix: &Path, registry: &Registry, runtime: &Installe
         if !wait_at_most(&mut wait, std::time::Duration::from_secs(15)) {
             eprintln!("{STILL_RUNNING}");
         }
+    }
+}
+
+/// What a setup step's Wine is told of the in-game bar's folder: this launch's,
+/// and never one inherited from a game that started this launch.
+fn set_bar_dir(command: &mut Command, dir: Option<&Path>) {
+    match dir {
+        Some(dir) => command.env(ferestre_core::bar::DIR_ENV, dir),
+        None => command.env_remove(ferestre_core::bar::DIR_ENV),
+    };
+}
+
+/// How long a Wine session left in the prefix may take to end by itself. The
+/// game has gone by then; its services follow within a few seconds.
+const LEFTOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Whether no Wine session runs in this prefix, after waiting up to `limit`
+/// for one to end. Nothing is asked to: what still runs may be a launcher or a
+/// download the player wants.
+fn session_ended(wine_prefix: &Path, limit: std::time::Duration) -> bool {
+    if !wine_prefix.exists() {
+        return true;
+    }
+    let deadline = std::time::Instant::now() + limit;
+    let mut said = false;
+    loop {
+        match wineserver_running(wine_prefix) {
+            Some(false) => return true,
+            None => return false,
+            Some(true) if std::time::Instant::now() >= deadline => return false,
+            Some(true) => {}
+        }
+        if !std::mem::replace(&mut said, true) {
+            eprintln!(":: waiting for Wine from an earlier launch to end");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -4667,13 +4796,13 @@ impl PrefixSession {
     /// WM_CLOSE, which is what the close button does: a game saves or asks.
     /// Not waited for here, so the grace period and a second signal both run
     /// from the moment of the first.
-    fn request_close(&self) -> Option<std::process::Child> {
+    fn request_close(self: &Arc<Self>) -> Option<Asking> {
         if self.executable.is_empty() {
             return None;
         }
-        let mut close = self.command(&self.wine);
-        close.args(["taskkill", "/IM", &self.executable]);
-        close.spawn().ok()
+        let session = Arc::clone(self);
+        let wine = move || (session.running)().then(|| session.command(&session.wine));
+        Asking::begin(&[&self.executable], true, wine)
     }
 
     /// End every process in the prefix.
@@ -4748,7 +4877,7 @@ impl Shared {
     /// before Wine was up, or while Proton was still making the prefix, would
     /// otherwise start a session of its own there, outside Proton, and then
     /// wait the whole grace period for it.
-    fn stop(&self, session: &PrefixSession, start: u32) -> bool {
+    fn stop(&self, session: &Arc<PrefixSession>, start: u32) -> bool {
         if !(session.running)() {
             return false;
         }
@@ -4760,10 +4889,8 @@ impl Shared {
             if now >= deadline {
                 break;
             }
-            if let Some(child) = &mut close {
-                if !matches!(child.try_wait(), Ok(None)) {
-                    close = None;
-                }
+            if close.as_mut().is_some_and(Asking::is_done) {
+                close = None;
             }
             let wait = (deadline - now).min(std::time::Duration::from_millis(200));
             state = self
@@ -4773,10 +4900,7 @@ impl Shared {
                 .0;
         }
         drop(state);
-        if let Some(mut child) = close {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(close);
         if (session.running)() {
             session.kill();
         }
@@ -4997,7 +5121,8 @@ fn add_neural_rendering(plan: &mut launch::Plan, entry: &neural::state::Entry, e
 
 /// Before a launch: the anti-cheat gate and the install check, then the
 /// launch env only when the mod is present and allowed. Only a mod that an
-/// anti-cheat now forbids and that could not be taken out stops the launch.
+/// anti-cheat or the GPU now forbids and that could not be taken out stops the
+/// launch.
 fn neural_before_launch(
     plan: &mut launch::Plan,
     ctx: &neural::Context,
@@ -5313,7 +5438,7 @@ fn stop_service(directory: &Path) {
     let ours = || service_in(pid, &home);
     if let Some(process) = Process::open(pid) {
         if ours() {
-            let running = || process.has_exited().map_or_else(&ours, |exited| !exited);
+            let running = || process.has_exited().map_or_else(ours, |exited| !exited);
             process.signal(libc::SIGTERM);
             if !gone_within(&running, std::time::Duration::from_secs(3)) {
                 process.signal(libc::SIGKILL);
@@ -5542,10 +5667,7 @@ fn running_executables() -> Vec<PathBuf> {
 ///
 /// The service outlives this launch. Anything it inherits stays open as long
 /// as it runs -- the AppImage runtime leaves a descriptor on its own mount --
-/// so only the three standard streams go with it. The rest are marked
-/// close-on-exec rather than closed: one of them is the pipe through which
-/// `spawn` learns that exec failed, and closing it turns a missing or
-/// unrunnable executable into a child that aborts and a spawn that "worked".
+/// so only the three standard streams go with it.
 ///
 /// It gets its own process group, too. A window stopping one title signals
 /// that title's group, and so does Ctrl+C in a terminal; a service another
@@ -5564,28 +5686,7 @@ fn service_command(
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log.try_clone()?))
         .process_group(0);
-    // Safety: async-signal-safe system calls only, between fork and exec.
-    unsafe {
-        service.pre_exec(|| {
-            let cloexec = libc::CLOSE_RANGE_CLOEXEC as libc::c_uint;
-            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, cloexec) != 0 {
-                // Before Linux 5.11: one descriptor at a time, up to the limit.
-                let mut limit: libc::rlimit = std::mem::zeroed();
-                let top = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
-                    limit.rlim_cur.min(1 << 20) as libc::c_int
-                } else {
-                    1024
-                };
-                for fd in 3..top {
-                    let flags = libc::fcntl(fd, libc::F_GETFD);
-                    if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-                    }
-                }
-            }
-            Ok(())
-        });
-    }
+    detached::without_our_files(&mut service);
     Ok(service)
 }
 
@@ -5818,6 +5919,7 @@ fn run_setup(
     scripts_dir: &Path,
     game_dir: &Path,
     prefix: Option<&Path>,
+    bar_dir: Option<&Path>,
 ) -> Result<()> {
     for step in recipe
         .setup
@@ -5841,6 +5943,7 @@ fn run_setup(
                 eprintln!(":: setup: {} ({when})", step.action);
                 let mut command = Command::new(script);
                 command.arg(&dir);
+                set_bar_dir(&mut command, bar_dir);
                 let code = run_inherited(command)?;
                 if code != 0 {
                     bail!("setup step '{}' failed (exit {code})", step.action);
@@ -5853,6 +5956,7 @@ fn run_setup(
                     .arg(scripts_dir.join("fallout-borderless.py"))
                     .arg(game_dir)
                     .arg(prefix);
+                set_bar_dir(&mut command, bar_dir);
                 let code = run_inherited(command)?;
                 if code != 0 {
                     bail!("setup step '{}' failed (exit {code})", step.action);
@@ -6835,43 +6939,9 @@ fn already_running(paths: &Paths, recipe: &Recipe, message: String) -> anyhow::E
         }
     }
     if std::env::var_os(WINDOW_LAUNCH_TAG).is_none() && !std::io::stderr().is_terminal() {
-        notify_desktop(&format!("{} did not start", recipe.title.name), &message);
+        notify::desktop(&format!("{} did not start", recipe.title.name), &message);
     }
     AlreadyRunning(message).into()
-}
-
-/// A text as a GVariant string literal, for `gdbus call`.
-fn gvariant_string(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-/// Show a desktop notification, if there is a session bus with a notification
-/// service on it. Best effort: nothing is said when there is none, and it
-/// waits at most a few seconds.
-fn notify_desktop(summary: &str, body: &str) {
-    let _ = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--timeout",
-            "5",
-            "--dest",
-            "org.freedesktop.Notifications",
-            "--object-path",
-            "/org/freedesktop/Notifications",
-            "--method",
-            "org.freedesktop.Notifications.Notify",
-            "Ferestre",
-            "0",
-            "dialog-information",
-        ])
-        .arg(gvariant_string(summary))
-        .arg(gvariant_string(body))
-        .args(["[]", "{}", "-1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 /// `run` refused because the title is already running in its prefix. Exits
@@ -7715,14 +7785,6 @@ summary = "Runs."
     fn a_usage_error_from_us_exits_2_and_everything_else_exits_1() {
         assert_eq!(exit_code_for(&usage("wrong")), EXIT_USAGE);
         assert_eq!(exit_code_for(&anyhow!("the disk is full")), EXIT_FAILURE);
-    }
-
-    #[test]
-    fn notification_text_is_quoted_for_gdbus() {
-        assert_eq!(
-            gvariant_string(r"Assassin's Creed \ C:\Game"),
-            r"'Assassin\'s Creed \\ C:\\Game'"
-        );
     }
 
     /// A title already running in its prefix has a code of its own, so a
@@ -9112,6 +9174,111 @@ summary = "Runs."
         assert!(!home.root().join("escaped-launch.log").exists());
     }
 
+    // -- the in-game bar -----------------------------------------------------
+
+    /// What an Xbox title's launch tells the overlay: the title and Player
+    /// IDs, and never the Store account's. Its game is named the folder
+    /// whatever a recipe says. With the bar off, and where it cannot be shown,
+    /// it is named none, and nothing is made or waited for.
+    #[test]
+    fn an_xbox_launch_registers_its_title_and_player() {
+        use ferestre_core::bar::{overlay::Overlay, DIR_ENV, PAD_CAPABILITY};
+        let mut home = Home::new("bar-xbox");
+        let run = home.root().join("run");
+        std::fs::create_dir(&run).unwrap();
+        let program = home.root().join("ferestre-overlay");
+        std::fs::write(&program, "").unwrap();
+        home.extra.extend([
+            ("XDG_RUNTIME_DIR".into(), run.display().to_string()),
+            ("FERESTRE_OVERLAY".into(), program.display().to_string()),
+        ]);
+        let without_a_display = home.paths();
+        home.extra.push(("DISPLAY".into(), ":fixture".into()));
+        home.recipe(
+            "titles",
+            "game.toml",
+            &game_recipe(&format!("[launch.env]\n{DIR_ENV} = \"/elsewhere\"\n")),
+        );
+        let provides = [PAD_CAPABILITY, "loader.memfd-main-image"];
+        home.runtime("ferestre-11.0.2", Some(&provides));
+        let paths = home.paths();
+        let game = home.games().join("testgame");
+        installed_package(&game, GAME);
+        std::fs::write(
+            game.join("MicrosoftGame.config"),
+            format!("<Game><StoreId>{GAME}</StoreId><TitleId>6B9DE498</TitleId></Game>"),
+        )
+        .unwrap();
+        let (store, player) = ("a".repeat(32), "b".repeat(32));
+        let roles = accounts::Selection {
+            store: store.clone(),
+            player: player.clone(),
+            generation: 1,
+        };
+        assert_eq!(bar::player(Some(&roles), None), Some(player.clone()));
+        let profiles = accounts::Profiles {
+            schema: 1,
+            capabilities: Vec::new(),
+            default_profile: Some(store.clone()),
+            profiles: Vec::new(),
+        };
+        assert_eq!(bar::player(None, Some(&profiles)), Some(store));
+        assert_eq!(bar::player(None, None), None);
+
+        let prepared =
+            prepare_launch(&cli(), &paths, "testgame", LaunchRequest::default()).unwrap();
+        let mut plan = prepared.plan;
+        let prefix = home.games().join("testgame-proton");
+        let launching = bar::Launching {
+            recipe: &prepared.recipe,
+            runtime: &prepared.runtime,
+            prefix: &prefix,
+            game_dir: &game,
+            player: bar::player(Some(&roles), Some(&profiles)),
+        };
+        let prepare = |paths: &Paths, wait: &dyn Fn() -> bool| {
+            bar::prepare(paths, &prepared.options, &prepared.runtime, wait)
+        };
+        let never = || panic!("waited for Wine without a bar");
+        assert!(prepare(&without_a_display, &never).is_none());
+        ferestre_core::settings::set_in_game_bar(paths.config_dir(), false).unwrap();
+        assert!(prepare(&paths, &never).is_none());
+        assert!(bar::start(&mut plan, &paths, &launching, None).is_none());
+        assert!(plan.get(DIR_ENV).is_none() && plan.is_unset(DIR_ENV));
+        assert!(
+            !run.join("ferestre").exists(),
+            "without it, nothing is left"
+        );
+
+        ferestre_core::settings::set_in_game_bar(paths.config_dir(), true).unwrap();
+        let mut plan = launch::plan(&prepared.recipe, &prepared.dirs, &prepared.options);
+        let overlay = Overlay::start(&run, false, || {}).unwrap().unwrap();
+        let bar = prepare(&paths, &|| true);
+        // So that none is ever started from here, however slow this machine.
+        std::fs::remove_file(&program).unwrap();
+        let folder = bar.as_ref().unwrap().path().to_path_buf();
+        assert!(folder.is_dir(), "there before anything runs Wine");
+        let session = bar::start(&mut plan, &paths, &launching, bar).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let listed = loop {
+            if let Some(listed) = overlay.launches().pop() {
+                break listed;
+            }
+            assert!(std::time::Instant::now() < deadline, "never registered");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(listed.product_id, GAME);
+        assert_eq!(listed.title_id.as_deref(), Some("1805509784"));
+        assert_eq!(listed.player.as_deref(), Some(player.as_str()));
+        assert_eq!(listed.capabilities, provides);
+        assert!(!listed.can_stop, "this runtime has no wine to ask with");
+        assert_eq!(overlay.folder(&listed.id).unwrap(), folder);
+        assert_eq!(plan.get(DIR_ENV).map(Path::new), Some(folder.as_path()));
+        assert!(!plan.is_unset(DIR_ENV));
+        drop(session);
+        assert!(!folder.exists());
+    }
+
     // -- local games ---------------------------------------------------------
 
     /// A local game's user recipe. `install_extra` lands in `[install]`
@@ -9511,6 +9678,36 @@ summary = "Added by hand"
         let calls = wine.calls();
         assert!(calls.contains("taskkill"), "{calls}");
         assert!(!calls.contains("wineserver -k"), "{calls}");
+    }
+
+    /// A Store game's main program has no name in Wine.
+    #[test]
+    fn a_game_without_a_name_is_asked_by_its_number() {
+        let wine = FakeWine::new("stop-nameless");
+        let script = r#"#!/bin/sh
+echo "wine $*" >> "$(dirname "$0")/calls"
+case "$1$2" in
+taskkill/IM) exit 128;;
+tasklist*) printf '"steam.exe","32","Console","1","9 K"\r\n"","244","Console","1","9 K"\r\n';;
+esac
+"#;
+        std::fs::write(wine.scratch.root.join("wine"), script).unwrap();
+        let mut session = wine.session(std::time::Duration::from_secs(5));
+        let call_log = wine.scratch.root.join("calls");
+        Arc::get_mut(&mut session).unwrap().running = Box::new(move || {
+            !std::fs::read_to_string(&call_log).is_ok_and(|calls| calls.contains("/PID 244"))
+        });
+        let forwarding = Forwarding {
+            shared: Shared::new(),
+            installed: false,
+        };
+        forwarding.set_session(Some(session));
+        forwarding.shared.deliver(libc::SIGTERM);
+        forwarding.finish(std::time::Duration::from_secs(30));
+        assert_eq!(
+            wine.calls(),
+            "wine taskkill /IM Game.exe\nwine tasklist /FO CSV /NH\nwine taskkill /PID 244\n"
+        );
     }
 
     #[test]
@@ -10752,6 +10949,52 @@ fi
         let text = render_neural_status(&neural_status(&cli(), &paths, &ctx, None).unwrap());
         assert!(text.contains("9NBLGGH2JHXJ  optiscaler"), "{text}");
         assert!(text.contains("0.0.9 (ready)"), "{text}");
+    }
+
+    #[test]
+    fn status_says_where_a_persons_files_wait() {
+        let (home, ctx, dir) = neural_xbox_home("neural-kept");
+        let paths = home.paths();
+        let status =
+            || render_neural_status(&neural_status(&cli(), &paths, &ctx, Some(GAME)).unwrap());
+        neural_turn_on(&ctx, GAME, &dir, Network::SilverAardwold);
+        std::fs::write(dir.join("dlssnr-amd.ini"), b"mine").unwrap();
+        assert!(!status().contains("kept for you"), "{}", status());
+
+        let vendor = home.root().join("drm/card0/device/vendor");
+        std::fs::write(&vendor, "0x10de\n").unwrap();
+        let launch = || {
+            let mut plan = empty_plan(&[], &[]);
+            neural_before_launch(&mut plan, &ctx, GAME, &dir, "Game.exe").unwrap();
+        };
+        launch();
+        let text = status();
+        assert!(text.contains("install: paused"), "{text}");
+        let kept = dir.join(apply::KEPT_DIR);
+        let line = format!(
+            "kept for you: {} (until you turn neural rendering off)\n",
+            kept.display()
+        );
+        assert!(text.contains(&line), "{text}");
+
+        std::fs::write(&vendor, "0x1002\n").unwrap();
+        std::fs::write(dir.join("Randgrid.sys"), b"").unwrap();
+        launch();
+        assert!(!kept.exists());
+        let text = status();
+        let kept = ctx.root.join("kept").join(GAME);
+        assert!(text.contains("neural rendering: off"), "{text}");
+        assert!(
+            text.contains(&format!("kept for you: {}\n", kept.display())),
+            "{text}"
+        );
+        // Removing the game does not delete them.
+        record(&paths, GAME, &dir);
+        assert_eq!(
+            code(uninstall(&paths, GAME, YES).unwrap()),
+            code(ExitCode::SUCCESS)
+        );
+        assert!(kept.join("dlssnr-amd.ini.user").is_file());
     }
 
     #[test]

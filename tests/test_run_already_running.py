@@ -100,6 +100,8 @@ summary = "Private fixture"
             HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9",
             https_proxy="http://127.0.0.1:9", http_proxy="http://127.0.0.1:9",
             PATH=f"{fake_bin}:{os.environ['PATH']}",
+            # The in-game bar is on unless it is turned off: none on this display.
+            FERESTRE_OVERLAY=str(home / "no-bar"),
             DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/no-bus")
 
     def start_fake_game(self, prefix):

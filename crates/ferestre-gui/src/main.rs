@@ -12,17 +12,18 @@
 mod accounts_ui;
 mod app_updates;
 mod artwork;
+mod bar_ui;
 mod cancel;
 mod client_check;
 mod compat;
 mod controller;
 mod crash_ui;
-mod deadline;
 mod details_ui;
 mod editor;
 mod effects;
 mod endless;
 mod folder_picker;
+mod friends_ui;
 mod handheld;
 mod home;
 mod icons;
@@ -35,6 +36,7 @@ mod neural_ui;
 mod notifications;
 mod packagekit;
 mod page_fit;
+mod play;
 mod presence_ui;
 mod progress;
 mod queue_ui;
@@ -55,6 +57,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use ferestre_core::bar::social;
+use ferestre_core::deadline;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::{account, accounts, catalog, gamepass, library, steam};
 use model::{Action, Inputs, LibraryRow, Ownership};
@@ -374,6 +378,61 @@ window.ferestre-window .notification-more { min-height: 30px; border-radius: 999
 window.ferestre-window button.bell .unread-dot { min-width: 8px; min-height: 8px; border-radius: 999px; background-color: #ff5f57; margin: 0; }
 .history-item { padding: 6px 2px; border-bottom: 1px solid alpha(#ffffff, 0.06); }
 .details-main { font-size: 17px; font-weight: 800; }
+/* The Friends page (friends_ui.rs). */
+.friend-side { padding: 16px 0 0; }
+.friend-own { padding: 0 12px; }
+.friend-title { font-size: 17px; font-weight: 700; }
+.friend-side .library-tabs button { padding: 2px 12px; }
+.friend-list { padding: 4px 12px 16px; }
+.friend-row { border-radius: 10px; }
+.friend-row:hover:not(.heading) { background-color: alpha(#ffffff, 0.05); }
+.friend-row.current { background-color: #3a3e46; }
+window.ferestre-window button.friend-main { padding: 6px 8px; min-height: 48px; border-radius: 10px; font-weight: normal; }
+window.ferestre-window button.friend-main:hover { background: none; }
+window.ferestre-window .friend-list button:focus-visible, window.controller-navigation .friend-list button:focus { outline-offset: -3px; }
+.friend-name { font-size: 15px; font-weight: 600; }
+.friend-aside, .friend-line { font-size: 13px; }
+.friend-row.unread .friend-line { color: #f4f4f5; }
+.friend-heading { font-size: 13px; font-weight: 700; color: #b3b6bd; padding: 12px 8px 4px; }
+.friend-icon { border-radius: 999px; background-color: #30343b; }
+.friend-count { background-color: #107c10; color: #ffffff; }
+.friend-unread { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: #8bd77b; }
+.friend-mark { padding: 2px; border-radius: 999px; background-color: #3f444d; color: #d4d6da; border: 2px solid #1b1d21; margin: 0 -3px -3px 0; }
+.friend-mark.online { background-color: #107c10; color: #ffffff; }
+.friend-more { opacity: 0.55; }
+.friend-row:hover .friend-more, .friend-row.current .friend-more, .friend-more:focus { opacity: 1; }
+.friend-old { margin: 0 12px; padding: 8px 12px; border-radius: 8px; font-size: 13px; background-color: alpha(#f2ca64, 0.14); }
+.friend-blank { padding: 24px; }
+.friend-blank image { color: #8b9099; }
+.friend-head { padding: 12px 18px; border-bottom: 1px solid alpha(#ffffff, 0.08); }
+.friend-head.bare { border-bottom: 0; padding-bottom: 0; }
+.friend-messages { padding: 12px 18px; }
+.friend-messages.outgoing { margin-top: -12px; padding-top: 0; }
+.friend-group { margin-top: 14px; }
+.friend-time { font-size: 12px; margin-bottom: 4px; }
+.friend-bubble { margin-top: 3px; padding: 8px 14px; border-radius: 16px; font-size: 15px; background-color: #30343b; }
+.friend-bubble.mine { background-color: #0f5c0f; color: #ffffff; }
+.friend-bubble.gone { font-style: italic; opacity: 0.75; }
+.friend-bubble.sending { opacity: 0.6; }
+.friend-sent { margin-top: 3px; font-size: 13px; }
+.friend-sent.stuck { color: #ff9c8f; }
+.friend-stuck button { min-height: 30px; padding: 0 14px; }
+.ferestre-window button.friend-write { border-radius: 999px; padding: 0 26px; font-weight: 700; }
+.friend-foot { padding: 12px 18px 14px; border-top: 1px solid alpha(#ffffff, 0.08); }
+.friend-card { padding: 20px 18px 24px; }
+.friend-card .friend-heading { padding: 8px 0 0; font-size: 15px; color: #f4f4f5; }
+.friend-card-name { font-size: 26px; font-weight: 800; }
+.friend-party { color: #8bd77b; }
+.friend-card button { font-weight: 600; background-color: #30343b; }
+.friend-card button:hover { background-color: #3a3e46; }
+.ferestre-window button.friend-grave { color: #ff9c95; }
+.friend-game { padding: 6px 0; }
+popover.friend-menu > contents { padding: 6px; }
+.friend-asked { padding: 6px 12px; font-size: 13px; }
+popover.friend-menu button { min-height: 40px; border-radius: 8px; padding: 0 12px; font-weight: normal; }
+window.handheld .friend-side { padding-top: 8px; }
+window.handheld .friend-head { padding: 6px 18px; }
+window.handheld .friend-foot { padding: 8px 18px; }
 popover.glass-menu > contents { background-color: alpha(#24272d, 0.96); border: 1px solid alpha(#ffffff, 0.08); border-radius: 16px; box-shadow: 0 12px 32px alpha(black, 0.45); }
 /* Page switches: a page that replaced another settles in. Blur only where it
    is cheap (see effects.rs); otherwise an opacity fade; nothing at all when
@@ -423,6 +482,7 @@ struct Ui {
     model: Rc<RefCell<Model>>,
     window: adw::ApplicationWindow,
     toasts: notifications::Toasts,
+    friends: Rc<friends_ui::Page>,
     content: gtk::Box,
     scroll: gtk::ScrolledWindow,
     /// The list of tiles on the page, if it has one.
@@ -585,8 +645,22 @@ fn main() -> glib::ExitCode {
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });
-    app.connect_activate(build_ui);
-    app.run()
+    play::offer(&app);
+    let Some(id) = play::wanted(&args) else {
+        app.connect_activate(build_ui);
+        return app.run();
+    };
+    if let Some(code) = play::hand_over(&app, &id) {
+        return code;
+    }
+    let first = Cell::new(Some(id));
+    app.connect_activate(move |app| {
+        build_ui(app);
+        if let Some(id) = first.take() {
+            play::ask(app, &id);
+        }
+    });
+    app.run_with_args(&args[..1])
 }
 
 fn build_ui(app: &adw::Application) {
@@ -754,6 +828,8 @@ fn build_ui(app: &adw::Application) {
     let toasts = notifications::Toasts::new();
     let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
     pane.append(&scroll);
+    let friends = friends_ui::Page::new();
+    pane.append(&friends.root);
     toasts.set_child(Some(&pane));
 
     // Below the content and outside it, because `render` empties the content
@@ -917,6 +993,7 @@ fn build_ui(app: &adw::Application) {
         hero_index: Rc::new(Cell::new(0)),
         window: window.clone(),
         toasts,
+        friends,
         content,
         scroll,
         endless: Rc::default(),
@@ -985,6 +1062,7 @@ fn build_ui(app: &adw::Application) {
         }
     });
     page_fit::follow_size(&ui);
+    friends_ui::install(&ui);
     // The hero is sized to the window; follow a resize (maximise, a moved
     // window, a rotated handheld) once it settles.
     let width_ui = ui.clone();
@@ -1165,6 +1243,7 @@ fn build_ui(app: &adw::Application) {
                 // Files may have changed while the person was elsewhere.
                 ui.model.borrow().forget_probes();
                 client_check::check_if_blocked(&ui);
+                bar_ui::is_back(&ui);
             }
         }
     ));
@@ -1193,6 +1272,8 @@ fn build_ui(app: &adw::Application) {
         sidebar::set_compact(&ui, true);
     }
     window.present();
+    bar_ui::announce(&ui);
+    play::install(&ui);
     controller::install(&ui);
     app_updates::refresh(&ui, false);
     let update_checks = ui.clone();
@@ -1516,6 +1597,16 @@ fn render(ui: &Ui) {
         }
     }
 
+    let is_friends = section == Section::Friends;
+    ui.scroll.set_visible(!is_friends);
+    friends_ui::render(ui, is_friends);
+    if is_friends {
+        if ui.last_section.replace(Some(section)) != Some(section) {
+            effects::enter(&ui.friends.root, &ui.window);
+        }
+        return;
+    }
+
     // PreferencesPage owns a second ScrolledWindow. Recreating it for a
     // title action resets that inner viewport to zero. Keep one persistent
     // outer viewport and put the preference groups in ordinary content.
@@ -1663,6 +1754,8 @@ fn render(ui: &Ui) {
                 "Everything installed is up to date.",
             );
         }
+        // Drawn above, beside this page.
+        Section::Friends => (),
     }
     page_fit::lay_out(ui);
     if entered && same_header {
@@ -1906,6 +1999,7 @@ fn render_runtime(ui: &Ui, page: &gtk::Box) {
     page.append(&group);
     if let Some(paths) = model.paths.clone() {
         drop(model);
+        page.append(&bar_ui::settings_group(ui, &paths));
         page.append(&neural_ui::settings_group(ui, &paths));
     }
 }
@@ -2302,11 +2396,13 @@ fn current_disk_usage(model: &Model, key: &str) -> Option<u64> {
     ferestre_core::install::cached_disk_usage(cache_dir, key, &dir, record).map(|(bytes, _)| bytes)
 }
 
-/// Reuse persistent disk measurements before drawing. Only missing/stale or
+/// Reuse persistent disk measurements. The tiles in view are drawn by now, so
+/// one that is found asks for a redraw. Only missing/stale or
 /// changed installs need a walk, and that runs off the GTK thread. A walk that
 /// a reload overtook repopulates the model only for installs whose saved
 /// fingerprint still matches what the reloaded model points at.
 fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
+    let mut found = false;
     let (generation, cache_dir, wanted) = {
         let mut model = ui.model.borrow_mut();
         let cache_dir = model.cache_dir().map(Path::to_path_buf);
@@ -2332,6 +2428,7 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
                         record.as_ref(),
                     ) {
                         model.disk_usage.insert(key.clone(), Some(bytes));
+                        found = true;
                         if fresh {
                             return None;
                         }
@@ -2348,6 +2445,9 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
             .collect();
         (model.size_generation, cache_dir, wanted)
     };
+    if found {
+        render_later(ui);
+    }
     if wanted.is_empty() {
         return;
     }
@@ -2389,7 +2489,10 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
                     // render below starts a scan of what is there now.
                     match current_disk_usage(&model, &key) {
                         Some(bytes) => Some(bytes),
-                        None => continue,
+                        None => {
+                            changed = true;
+                            continue;
+                        }
                     }
                 };
                 // Keep an expired measurement if the new walk failed.
@@ -4445,7 +4548,8 @@ fn confirm_sign_out(ui: &Ui) {
     let dialog = adw::AlertDialog::new(
         Some("Sign out?"),
         Some(
-            "This signs the Store account out of this computer. Downloaded games and \
+            "This signs the Store account out of this computer, and removes its \
+             sign-ins to Discord in the in-game bar and to Xbox's page. Downloaded games and \
              local saves stay on disk. Sign in again or choose another signed-in \
              Store account before launching games.",
         ),
@@ -4506,8 +4610,10 @@ fn sign_out(ui: &Ui) {
     }
     let ui = ui.clone();
     glib::spawn_future_local(async move {
+        let signing_out = bar_ui::forget_player(&ui, &client, leaving.clone()).await;
         presence_ui::stop_for(&ui, leaving.as_deref()).await;
         let mut logout = scope_store(account::logout_command(&client), roles.as_ref());
+        signing_out.share(&mut logout);
         let failed = move |e: std::io::Error| format!("{}: {e}", client.display());
         let started = deadline::start(&mut logout).map_err(&failed);
         if started.is_ok() {
@@ -4523,6 +4629,8 @@ fn sign_out(ui: &Ui) {
             deadline::wait(&mut started?, deadline::CLIENT_QUESTION).map_err(failed)
         })
         .await;
+        let is_out = matches!(&result, Ok(Ok(status)) if status.success());
+        bar_ui::sign_out_ended(&ui, signing_out, is_out).await;
         finish(&ui);
         match result {
             Ok(Ok(status)) if status.success() => {
@@ -4536,6 +4644,7 @@ fn sign_out(ui: &Ui) {
             Ok(Err(e)) => ui.toasts.add_toast(toast(&e)),
             Err(_) => ui.toasts.add_toast(toast("Could not run the client")),
         }
+        friends_ui::follow(&ui, true);
     });
 }
 
@@ -6828,15 +6937,18 @@ fn sign_in(ui: &Ui) {
 }
 
 fn refresh_account(ui: &Ui) {
-    let (client, cache_dir, roles) = {
+    let (client, shared_cache_dir, cache_dir, roles) = {
         let model = ui.model.borrow();
         (
             model.xodus_cli(),
+            model.cache_dir().map(Path::to_path_buf),
             model.account_cache_dir(),
             model.roles.clone(),
         )
     };
-    let (Some(client), Some(cache_dir)) = (client, cache_dir) else {
+    let (Some(client), Some(shared_cache_dir), Some(cache_dir)) =
+        (client, shared_cache_dir, cache_dir)
+    else {
         return;
     };
     // Whose account it is depends on the role file; until it can be read, a
@@ -6890,6 +7002,9 @@ fn refresh_account(ui: &Ui) {
                 let avatar = account::avatar(&cache_dir, &account, AVATAR_PX).ok();
                 Answer::SignedIn(account, avatar)
             })();
+            // Signed out somewhere else, their lists in the bar are still here.
+            let known = || profiles.clone().or_else(|| fetch_profiles(&client).ok());
+            social::forget_signed_out(&shared_cache_dir, known);
             (answer, profiles)
         })
         .await
@@ -6949,19 +7064,13 @@ fn refresh_account(ui: &Ui) {
         refresh_entitlements(&ui, false);
         refresh_updates(&ui, false);
         presence_ui::refresh(&ui, true);
+        friends_ui::follow(&ui, true);
     });
 }
 
-/// The client's accounts, as `accounts::fetch` reads them, with a deadline.
+/// The client's accounts.
 fn fetch_profiles(client: &Path) -> anyhow::Result<accounts::Profiles> {
-    let mut command = std::process::Command::new(client);
-    command.args(["account-profiles", "--json"]);
-    let output = deadline::output(&mut command, deadline::CLIENT_QUESTION)?;
-    anyhow::ensure!(
-        output.status.success(),
-        "Cannot read account profiles; update the client and check that your keychain is unlocked"
-    );
-    accounts::parse_profiles(&output.stdout)
+    accounts::fetch_within(client, deadline::CLIENT_QUESTION)
 }
 
 fn scope_store(

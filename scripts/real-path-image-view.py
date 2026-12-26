@@ -10,7 +10,9 @@ The window's Stop asks a title to close before it ends it, with Wine's own
 would not reach the title's private Wine server, so the window sends it here
 instead, on the stop channel the launch inherits (FERESTRE_STOP_FD), and this
 helper runs the same `taskkill` inside its namespace; see serve_stop and
-crates/ferestre-gui/src/stop.rs.
+crates/ferestre-gui/src/stop.rs. With the in-game bar on, the launch itself
+asks the same way, over a socket in the bar's folder (FERESTRE_BAR_DIR); see
+crates/ferestre-core/src/bar/launch.rs.
 """
 
 import os
@@ -34,6 +36,10 @@ SERVER_WAIT = 10
 
 # The variable naming this launch's end of the window's stop channel.
 CHANNEL_FD = "FERESTRE_STOP_FD"
+# The in-game bar's folder for this launch, and the socket in it where the
+# launch listens for this helper.
+BAR_DIR = "FERESTRE_BAR_DIR"
+BAR_SOCKET = "view.sock"
 # How long the close request's `taskkill` may take, as in the window.
 ASK_LIMIT = 10
 
@@ -55,6 +61,11 @@ SYSTEM_IMAGES = (
     "winedevice.exe",
     "winemenubuilder.exe",
 )
+
+# Proton's helper, and what the launch scripts run before the game. The in-game
+# bar is told nothing was asked while there is nothing else (the launch keeps
+# the same names, crates/ferestre-core/src/bar/launch.rs).
+NOT_THE_GAME = ("xalia.exe", "reg.exe")
 
 # What Wine's loader hands one process of its own: its server connection and
 # its preloader's reservation, meaningless in any other process. None of them
@@ -145,36 +156,84 @@ def close_command(wine, found):
     return argv, dict(found[0][2])
 
 
-def ask_to_close(wine, uid, gid):
+def nameless(listing):
+    """The Windows process IDs of what has no name in `tasklist /FO CSV /NH`.
+
+    Wine has none for a program that was loaded from memory, and
+    `taskkill /IM` does not find it. Its own programs all have one."""
+    found = []
+    for line in listing.splitlines():
+        name, _, rest = line.partition(",")
+        number = rest[1:].split('"', 1)[0]
+        if name == '""' and number.isascii() and number.isdigit():
+            found.append(number)
+    return found
+
+
+def game_among(found):
+    """Whether any of `found` may be the game itself."""
+    return any(image.lower() not in NOT_THE_GAME for _, image, _ in found)
+
+
+def ask_to_close(wine, uid, gid, only_a_game=False):
     """Ask this launch's title to close, from inside its namespace. Whether
-    anything was asked."""
+    anything was asked. With `only_a_game`, nothing is while the title is
+    still starting."""
     if not os.path.isabs(wine) or not os.access(wine, os.X_OK):
         return False
-    command = close_command(wine, wine_processes(descendants(os.getpid())))
+    found = wine_processes(descendants(os.getpid()))
+    if only_a_game and not game_among(found):
+        return False
+    command = close_command(wine, found)
     if command is None:
         return False
     argv, env = command
+    title = [pid for pid, image, _ in found if game_among([(pid, image, None)])]
+    deadline = time.monotonic() + ASK_LIMIT
+
+    def there():
+        """Once the title is gone, `wine` would start a session of its own."""
+        return any(os.path.exists(f"/proc/{pid}") for pid in title)
+
+    # taskkill exits non-zero when one of the images has no window to close,
+    # which is common and says nothing about the ones that did, and also when it
+    # did not find one. Then what has no name is asked by its number, as
+    # crates/ferestre-core/src/closing.rs does. Only this title is in the view.
+    code = run_beside(argv, env, uid, gid, deadline)
+    if code and there():
+        with tempfile.TemporaryFile() as listing:
+            if run_beside([wine, "tasklist", "/FO", "CSV", "/NH"], env, uid, gid, deadline, listing) is not None:
+                listing.seek(0)
+                numbers = nameless(listing.read().decode("utf-8", "replace"))
+                if numbers and there():
+                    argv = [wine, "taskkill"]
+                    for number in numbers:
+                        argv += ["/PID", number]
+                    run_beside(argv, env, uid, gid, deadline)
+    return code is not None
+
+
+def run_beside(argv, env, uid, gid, deadline, output=subprocess.DEVNULL):
+    """Run Wine beside the title. Its exit code, or None when it did not start
+    or was not done by the deadline."""
     try:
         # As the caller, like the title, so that Wine finds the title's
         # server in the private folder rather than starting another.
-        close = subprocess.Popen(argv, env=env, cwd="/", stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, preexec_fn=as_caller(uid, gid))
+        process = subprocess.Popen(argv, env=env, cwd="/", stdin=subprocess.DEVNULL,
+                                   stdout=output, stderr=subprocess.DEVNULL,
+                                   start_new_session=True, preexec_fn=as_caller(uid, gid))
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
     try:
-        # taskkill exits non-zero when one of the images has no window to
-        # close, which is common and says nothing about the ones that did.
-        close.wait(timeout=ASK_LIMIT)
-        return True
+        return process.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(close.pid, signal.SIGKILL)
+            os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        close.kill()
-        close.wait()
-        return False
+        process.kill()
+        process.wait()
+        return None
 
 
 def stop_channel(value):
@@ -200,8 +259,25 @@ def stop_channel(value):
     return channel
 
 
+def bar_channel(folder):
+    """A stop channel to the launch, through the in-game bar's `folder`, or
+    None when the bar is off or the launch is not listening."""
+    if not folder or not os.path.isabs(folder):
+        return None
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        channel.settimeout(2)
+        channel.connect(os.path.join(folder, BAR_SOCKET))
+        channel.settimeout(None)
+    except OSError:
+        channel.close()
+        return None
+    return channel
+
+
 def serve_stop(channel, ask):
-    """Answer the window's close requests until it lets go of the channel.
+    """Answer the close requests of whoever holds the channel's other end, the
+    window or the launch, until it lets go.
 
     Says `ready` first. A request is `close <wine>`, with the `wine` of the
     title's runtime; the answer is `asked` when `ask(wine)` asked anything
@@ -511,9 +587,12 @@ def main():
             env.pop(EAC_LIBRARY, None)
             with subprocess.Popen(args, env=env, close_fds=True,
                                   preexec_fn=as_caller(uid, gid)) as launch:
-                if channel is not None:
-                    threading.Thread(target=serve_stop, daemon=True, args=(
-                        channel, lambda wine: ask_to_close(wine, uid, gid))).start()
+                bar = bar_channel(os.environ.get(BAR_DIR))
+                for asking, only_a_game in ((channel, False), (bar, True)):
+                    if asking is not None:
+                        threading.Thread(target=serve_stop, daemon=True, args=(
+                            asking, lambda wine, only_a_game=only_a_game: ask_to_close(
+                                wine, uid, gid, only_a_game))).start()
                 try:
                     result = launch.wait()
                 except BaseException:

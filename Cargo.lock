@@ -303,6 +303,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferestre-composer"
+version = "0.1.37"
+dependencies = [
+ "ferestre-core",
+ "gtk4",
+]
+
+[[package]]
 name = "ferestre-core"
 version = "0.1.37"
 dependencies = [
@@ -324,7 +332,9 @@ name = "ferestre-gui"
 version = "0.1.37"
 dependencies = [
  "anyhow",
+ "ferestre-composer",
  "ferestre-core",
+ "ferestre-trigger",
  "futures-channel",
  "futures-util",
  "gtk4",
@@ -333,6 +343,39 @@ dependencies = [
  "serde",
  "serde_json",
  "x11-dl",
+]
+
+[[package]]
+name = "ferestre-overlay"
+version = "0.1.37"
+dependencies = [
+ "anyhow",
+ "ferestre-composer",
+ "ferestre-core",
+ "ferestre-trigger",
+ "futures-channel",
+ "futures-util",
+ "gdk4-x11",
+ "gtk4",
+ "libc",
+ "serde",
+ "serde_json",
+ "x11-dl",
+ "x11rb",
+]
+
+[[package]]
+name = "ferestre-trigger"
+version = "0.1.37"
+dependencies = [
+ "ferestre-core",
+ "futures-channel",
+ "futures-util",
+ "gio",
+ "glib",
+ "libc",
+ "serde_json",
+ "x11rb",
 ]
 
 [[package]]
@@ -482,6 +525,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdk4-x11"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c3e7380a9a206b170e1b52b5f25581406db816c68f4e7140dbef89a9e5b52ac"
+dependencies = [
+ "gdk4",
+ "gdk4-x11-sys",
+ "gio",
+ "glib",
+ "libc",
+ "x11",
+]
+
+[[package]]
+name = "gdk4-x11-sys"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "070bd50a053f90d7fdf6be1d75672ea0f97c0e5da3a10dc6d02e5defcb0db32f"
+dependencies = [
+ "gdk4-sys",
+ "glib-sys",
+ "libc",
+ "system-deps",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -489,6 +558,16 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "gethostname"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
+dependencies = [
+ "rustix",
+ "windows-link",
 ]
 
 [[package]]
@@ -1454,6 +1533,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "x11"
+version = "2.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "502da5464ccd04011667b11c435cb992822c2c0dbde1770c988480d312a0db2e"
+dependencies = [
+ "libc",
+ "pkg-config",
+]
+
+[[package]]
 name = "x11-dl"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1463,6 +1552,23 @@ dependencies = [
  "once_cell",
  "pkg-config",
 ]
+
+[[package]]
+name = "x11rb"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
+dependencies = [
+ "gethostname",
+ "rustix",
+ "x11rb-protocol",
+]
+
+[[package]]
+name = "x11rb-protocol"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "zeroize"

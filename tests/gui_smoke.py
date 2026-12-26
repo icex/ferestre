@@ -1182,17 +1182,20 @@ print(":: done", flush=True)
             select_in_list(frame, "My Library")
 
         through_settings(True)
-        labels = wait_for(
+        wait_for(
             frame,
-            lambda root: texts(root) if any("Uwp Puzzle" in t for t in texts(root)) else None,
+            lambda root: any("Uwp Puzzle" in t for t in texts(root)),
             "the hidden titles to appear",
             time.monotonic() + TIMEOUT,
         )
-        check(
-            any("AppxBundle package, not MSIXVC" in t for t in labels),
-            "each says which container it ships in, not just that it failed",
+        # A row's texts do not all come at once.
+        wait_for(
             frame,
+            lambda root: any("AppxBundle package, not MSIXVC" in t for t in texts(root)),
+            "each to say which container it ships in",
+            time.monotonic() + TIMEOUT,
         )
+        check(True, "each says which container it ships in, not just that it failed")
         through_settings(False)
         wait_for(
             frame,

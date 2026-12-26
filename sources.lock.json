@@ -3,7 +3,7 @@
   "components": {
     "xodus": {
       "repository": "https://github.com/icex/xodus.git",
-      "commit": "9cf980558f8cccfeb4ce3db7e185da9f53fae908",
+      "commit": "0dc22dc04cf9801c29c6fe8aefadab7e7a1d4d01",
       "upstream": "https://github.com/xodus-gaming/xodus.git",
       "upstream_commit": "4ba69362e263ac065151a8f5a7e6bcbe2865f4e0",
       "modified_paths": [
@@ -22,13 +22,23 @@
         "crates/xodus-cli/Cargo.toml",
         "crates/xodus-cli/src/commands.rs",
         "crates/xodus-cli/src/commands/account.rs",
+        "crates/xodus-cli/src/commands/achievements.rs",
+        "crates/xodus-cli/src/commands/achievements/tests.rs",
         "crates/xodus-cli/src/commands/collections.rs",
         "crates/xodus-cli/src/commands/download.rs",
         "crates/xodus-cli/src/commands/login.rs",
+        "crates/xodus-cli/src/commands/messages.rs",
+        "crates/xodus-cli/src/commands/messages/tests.rs",
+        "crates/xodus-cli/src/commands/people.rs",
+        "crates/xodus-cli/src/commands/people/tests.rs",
         "crates/xodus-cli/src/commands/presence.rs",
         "crates/xodus-cli/src/commands/presence/tests.rs",
         "crates/xodus-cli/src/commands/profiles.rs",
         "crates/xodus-cli/src/commands/run.rs",
+        "crates/xodus-cli/src/commands/social.rs",
+        "crates/xodus-cli/src/commands/social/tests.rs",
+        "crates/xodus-cli/src/commands/social_v2.rs",
+        "crates/xodus-cli/src/commands/social_v2/tests.rs",
         "crates/xodus-cli/src/commands/streaming.rs",
         "crates/xodus-cli/src/commands/xblcheck.rs",
         "crates/xodus-cli/src/commands/xvd_key.rs",
@@ -68,6 +78,7 @@
         "crates/xodus/proto/xodus/common.proto",
         "crates/xodus/src/api/live/mod.rs",
         "crates/xodus/src/api/live/rst/error.rs",
+        "crates/xodus/src/api/live/rst/request.rs",
         "crates/xodus/src/api/xbox/auth.rs",
         "crates/xodus/src/api/xbox/claims.rs",
         "crates/xodus/src/api/xbox/mod.rs",
@@ -299,7 +310,29 @@
     "dlssnr-amd": {
       "repository": "https://github.com/TheAutomatic/DLSSNR-AMD.git",
       "commit": "9503f6b180df45305b38fbd21cd9f705164f2ab1",
-      "version": "0.0.9"
+      "version": "0.0.9",
+      "package_version": "0.0.9.1",
+      "license_sha256": "729c77c3b5ca38587835df4c18803dcfa1dff7ab5c207e22d88aa333a5703592",
+      "hosts": {
+        "optiscaler": {
+          "version": "nightly-20261224",
+          "url": "https://github.com/optiscaler/OptiScaler-nightly/releases/download/nightly-20261224/OptiScaler_v10.0.0-pre1_20261224_d2fd6af9.7z",
+          "sha256": "72f5770072b52659fae23380be8037585cbdfdb084f3b1de24b6acd2f7189eca",
+          "repository": "https://github.com/optiscaler/OptiScaler.git",
+          "commit": "d2fd6af9882fe1207a6ebf215c3fc630a380b868",
+          "license": "LICENSE",
+          "license_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        "reshade": {
+          "version": "6.9.1",
+          "url": "https://reshade.me/downloads/ReShade_Setup_6.9.1_Addon.exe",
+          "sha256": "bbc176d567b1c4f68b91f1362fb24f3f607104a494f431d99427c2d819551f5a",
+          "repository": "https://github.com/crosire/reshade.git",
+          "commit": "564c6c1b0c5fe5861ce3adc3ce8573ef9ecd492a",
+          "license": "LICENSE.md",
+          "license_sha256": "237ded5b8344f820113efab1e65e91e1f159d9202c5b4856606a0590d3ffdab0"
+        }
+      }
     }
   }
 }

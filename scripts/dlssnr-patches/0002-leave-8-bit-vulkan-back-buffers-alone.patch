@@ -1,0 +1,24 @@
+Leave 8-bit Vulkan back buffers alone with ReShade 6.9 too
+
+Ferestre's change to DLSSNR-AMD, under DLSSNR-AMD's MIT licence.
+
+The add-on asks for storage back buffers only where a swap chain has no other
+view formats, because ReShade does not retry a creation that fails. It knew
+that from a flag that ReShade 6.8 set before the create_swapchain event and
+ReShade 6.9 sets after it.
+
+diff --git a/linux/src/pe/nr_reshade_addon.cpp b/linux/src/pe/nr_reshade_addon.cpp
+index ce6ed75..291f13a 100644
+--- a/linux/src/pe/nr_reshade_addon.cpp
++++ b/linux/src/pe/nr_reshade_addon.cpp
+@@ -562,7 +562,9 @@ bool on_create_swapchain(device_api api, swapchain_desc& desc, void*) {
+     const format f = desc.back_buffer.texture.format;
+     if (f != format::r8g8b8a8_unorm && f != format::b8g8r8a8_unorm && f != format::r16g16b16a16_float) return false;
+     constexpr uint32_t kVkMutableFormat = 0x4;   // VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR
+-    if (api == device_api::vulkan && (desc.present_flags & kVkMutableFormat)) return false;
++    // ReShade gives every 8-bit Vulkan swap chain an sRGB view format. Up to 6.8 the flag for that was in the
++    // description already; since 6.9 ReShade adds it after this event, so the format has to tell.
++    if (api == device_api::vulkan && (f != format::r16g16b16a16_float || (desc.present_flags & kVkMutableFormat))) return false;
+     const resource_usage want = resource_usage::shader_resource | resource_usage::unordered_access;
+     if ((desc.back_buffer.usage & want) == want) return false;
+     desc.back_buffer.usage |= want;
