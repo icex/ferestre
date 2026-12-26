@@ -3,6 +3,7 @@ import os
 import subprocess
 import time
 import gui_smoke as s
+from gui_controller import TAP
 
 
 def start_window_manager():
@@ -24,10 +25,8 @@ class Driver:
     def __init__(self, app, pad, kind=7):
         self.app,self.pad,self.kind=app,pad,kind
     def pulse(self, bit):
-        self.pad(1<<bit,self.kind)
-        time.sleep(.09)
-        self.pad(0,self.kind)
-        time.sleep(.14)
+        self.pad(1<<bit|TAP,self.kind)
+        time.sleep(.23)
     def press(self, bit, predicate, what):
         self.pulse(bit)
         return s.wait_for(self.app,predicate,what,time.monotonic()+s.TIMEOUT)

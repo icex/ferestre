@@ -20,16 +20,32 @@ import time
 import gui_smoke as s
 from gui_artwork import png
 
+# A press with this bit is let go by the pad itself, 90 ms after the window has
+# seen it. However late the test goes on, the window sees no button held down.
+TAP = 1 << 15
+
 SDL = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#define TAP (1<<15)
 struct State { uint16_t buttons; int16_t x,y,lt,rt; int32_t kind,attached; };
 static struct State state;
 static int enumerated;
+static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
 void SDL_GameControllerUpdate(void) {
+  static struct timespec written;
+  static double seen;
+  struct stat info;
   FILE *file=fopen(getenv("FERESTRE_TEST_PAD_FILE"),"rb");
-  if(file){fread(&state,sizeof(state),1,file);fclose(file);}
+  if(!file)return;
+  fread(&state,sizeof(state),1,file);
+  if(!fstat(fileno(file),&info)&&memcmp(&written,&info.st_mtim,sizeof(written))){written=info.st_mtim;seen=now();}
+  fclose(file);
+  if(state.buttons&TAP&&now()-seen>=.09)state.buttons=0;
 }
 int SDL_InitSubSystem(uint32_t flags){SDL_GameControllerUpdate();enumerated=state.attached;return 0;}
 void SDL_QuitSubSystem(uint32_t flags){}
