@@ -36,6 +36,7 @@ mod neural_ui;
 mod notifications;
 mod packagekit;
 mod page_fit;
+mod play;
 mod presence_ui;
 mod progress;
 mod queue_ui;
@@ -645,8 +646,22 @@ fn main() -> glib::ExitCode {
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });
-    app.connect_activate(build_ui);
-    app.run()
+    play::offer(&app);
+    let Some(id) = play::wanted(&args) else {
+        app.connect_activate(build_ui);
+        return app.run();
+    };
+    if let Some(code) = play::hand_over(&app, &id) {
+        return code;
+    }
+    let first = Cell::new(Some(id));
+    app.connect_activate(move |app| {
+        build_ui(app);
+        if let Some(id) = first.take() {
+            play::ask(app, &id);
+        }
+    });
+    app.run_with_args(&args[..1])
 }
 
 fn build_ui(app: &adw::Application) {
@@ -1260,6 +1275,7 @@ fn build_ui(app: &adw::Application) {
     window.present();
     bar_ui::announce(&ui);
     suspend_ui::follow(&ui);
+    play::install(&ui);
     controller::install(&ui);
     app_updates::refresh(&ui, false);
     let update_checks = ui.clone();
@@ -2395,11 +2411,13 @@ fn current_disk_usage(model: &Model, key: &str) -> Option<u64> {
     ferestre_core::install::cached_disk_usage(cache_dir, key, &dir, record).map(|(bytes, _)| bytes)
 }
 
-/// Reuse persistent disk measurements before drawing. Only missing/stale or
+/// Reuse persistent disk measurements. The tiles in view are drawn by now, so
+/// one that is found asks for a redraw. Only missing/stale or
 /// changed installs need a walk, and that runs off the GTK thread. A walk that
 /// a reload overtook repopulates the model only for installs whose saved
 /// fingerprint still matches what the reloaded model points at.
 fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
+    let mut found = false;
     let (generation, cache_dir, wanted) = {
         let mut model = ui.model.borrow_mut();
         let cache_dir = model.cache_dir().map(Path::to_path_buf);
@@ -2425,6 +2443,7 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
                         record.as_ref(),
                     ) {
                         model.disk_usage.insert(key.clone(), Some(bytes));
+                        found = true;
                         if fresh {
                             return None;
                         }
@@ -2441,6 +2460,9 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
             .collect();
         (model.size_generation, cache_dir, wanted)
     };
+    if found {
+        render_later(ui);
+    }
     if wanted.is_empty() {
         return;
     }
@@ -2482,7 +2504,10 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
                     // render below starts a scan of what is there now.
                     match current_disk_usage(&model, &key) {
                         Some(bytes) => Some(bytes),
-                        None => continue,
+                        None => {
+                            changed = true;
+                            continue;
+                        }
                     }
                 };
                 // Keep an expired measurement if the new walk failed.

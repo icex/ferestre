@@ -34,6 +34,7 @@ mod bar;
 mod chat;
 mod draw;
 mod game;
+mod games;
 mod keyboard;
 mod kwin;
 mod layer;

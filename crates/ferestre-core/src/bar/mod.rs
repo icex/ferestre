@@ -41,6 +41,7 @@ pub mod desktop;
 pub mod hold;
 pub mod launch;
 pub mod layer_shell;
+pub mod next;
 pub mod overlay;
 pub mod pads;
 pub mod sign_out;

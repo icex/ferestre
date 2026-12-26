@@ -12,6 +12,7 @@
 #   tests/run-overlay-widgets.sh idle        only the idle cost
 #   tests/run-overlay-widgets.sh shots       the pictures, in WORK/out/shots
 #   tests/run-overlay-widgets.sh friends     those of Friends, in WORK/out/friends
+#   tests/run-overlay-widgets.sh games       those of Games, in WORK/out/games
 #
 # Needs a local Docker, and the image and build of tests/run-overlay-sessions.sh:
 # run that first, or SKIP_BUILD=1 with a build in WORK (default
@@ -41,7 +42,7 @@ done
 network=()
 if [ -z "${SKIP_BUILD:-}" ]; then
     nice -n 19 docker build -t "$IMAGE" "$REPO/tests/overlay"
-    inside build cargo build --locked -j 4 -p ferestre-overlay -p ferestre-cli
+    inside build cargo build --locked -j 4 -p ferestre-overlay -p ferestre-cli -p ferestre-gui
 fi
 network=(--network none)
 inside tone x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/tone.exe tests/bar_audio/tone.c -lwinmm
@@ -68,6 +69,11 @@ case $WHAT in all | idle)
 esac
 if [ "$WHAT" = friends ]; then
     widgets friends friends --size 1920x1080 || failed=1
+fi
+if [ "$WHAT" = games ]; then
+    for size in 1280x720 2560x1440; do
+        widgets games games --size $size || failed=1
+    done
 fi
 if [ "$WHAT" = shots ]; then
     for scene in busy light; do

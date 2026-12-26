@@ -39,7 +39,7 @@ from overlay_session import rest, until
 from overlay_widgets import HERE, PADS, Bar
 
 NAME = 'Microsoft X-Box 360 pad'
-WIDGETS = ['session', 'audio', 'performance', 'achievements', 'friends', 'discord']
+WIDGETS = ['session', 'games', 'audio', 'performance', 'achievements', 'friends', 'discord']
 # For a change to get through to the game.
 SETTLE = .3
 EVIOCGRAB = 0x40044590
@@ -479,13 +479,13 @@ def everywhere(run):
             run.tap(pad, rb=1)
 
     seen = []
-    for _ in range(7):
+    for _ in range(len(WIDGETS) + 1):
         run.tap(pad, rb=1)
         seen.append(run.where())
     run.check('RB goes to every widget and back to the bar',
               sorted(seen) == sorted([*WIDGETS, 'ferestre bar']) and seen[-1] == 'ferestre bar', seen)
     back = []
-    for _ in range(7):
+    for _ in range(len(WIDGETS) + 1):
         run.tap(pad, lb=1)
         back.append(run.where())
     run.check('LB goes the other way', back == [*seen[-2::-1], 'ferestre bar'], back)
@@ -787,7 +787,7 @@ def others(run):
     for _ in range(3):
         both(across=1)
         seen.append(run.tree.focus())
-    run.check("with Steam's copy each press counts once", seen == ['Session', 'Audio', 'Performance'], seen)
+    run.check("with Steam's copy each press counts once", seen == ['Session', 'Games', 'Audio'], seen)
     run.silent('and the game gets neither', mark)
     both(b=1)
     run.bar.wait('focus')

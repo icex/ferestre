@@ -158,8 +158,8 @@ impl Program {
         command
     }
 
-    /// The overlay as a child of the launch.
-    fn command(&self, env: impl Iterator<Item = (OsString, OsString)>) -> Command {
+    /// The program as a child of this process.
+    pub(super) fn command(&self, env: impl Iterator<Item = (OsString, OsString)>) -> Command {
         let mut command = Self::plain(self.path.as_os_str(), self.environment(env));
         command.args(&self.args);
         if let Ok(log) = self.open_log() {
@@ -221,6 +221,39 @@ impl Program {
             // systemd puts variables in for `$`.
             command.args(self.args.iter().map(|arg| arg.replace('$', "$$")));
         }
+        command
+    }
+
+    /// The program as a service named `unit` that nobody waits for, for as long
+    /// as anything it started runs. It keeps the environment of the manager.
+    pub(super) fn lasting_service(
+        &self,
+        manager: &OsStr,
+        unit: &str,
+        env: impl Iterator<Item = (OsString, OsString)>,
+    ) -> Command {
+        let env = self.environment(env);
+        let mut command = Self::plain(manager, Vec::new());
+        command.args([
+            "--user",
+            "--quiet",
+            "--collect",
+            "--no-ask-password",
+            "--service-type=exec",
+            "--slice=app.slice",
+            // A game goes on when the window that started it is closed.
+            "--property=ExitType=cgroup",
+        ]);
+        command.arg(format!("--unit={unit}"));
+        // By name only: a proxy's password must not be on a command line.
+        for (name, _) in &env {
+            let mut set = OsString::from("--setenv=");
+            set.push(name);
+            command.arg(set);
+        }
+        command.envs(env).arg("--").arg(&self.path);
+        // systemd puts variables in for `$`.
+        command.args(self.args.iter().map(|arg| arg.replace('$', "$$")));
         command
     }
 

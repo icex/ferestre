@@ -4,11 +4,14 @@ buttons through AT-SPI and leaves screenshots in DIR."""
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
 import time
 
+NAME = 'Stand-in Game'
 OTHER, OTHER_NAME = 'LOCAL-OTHER', 'Other Game'
 PLAYER, PLAYER_NAME = '1' * 32, 'Test Player'
 # The client of somebody who is signed in.
@@ -30,7 +33,10 @@ def screenshot(session, path):
     import gi
     gi.require_version('Gio', '2.0')
     from gi.repository import Gio, GLib
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    # By its address: this process may still have the desktop's own bus.
+    flags = Gio.DBusConnectionFlags
+    bus = Gio.DBusConnection.new_for_address_sync(
+        session.env['DBUS_SESSION_BUS_ADDRESS'], flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
     with tempfile.TemporaryFile(dir=session.root) as file:
         fds = Gio.UnixFDList.new()
         handle = fds.append(file.fileno())
@@ -120,10 +126,19 @@ def run(check, session, binaries, shots, Launch):
     frame = opened()
     s.select_in_list(frame, 'Settings')
     # The row, and the switch in it, which is what can be pressed.
-    switch = wait(frame, lambda root: s.find_all(root, role='switch', name='Suspend games')[1:], 'the switch')[-1]
+    find = lambda root: s.find_all(root, role='switch', name='Suspend games')[1:]
+    wait(frame, find, 'the switch')
     check('it is off until it is turned on', 'suspend-games' not in settings.read_text())
-    s.click(switch)
-    wait(frame, text('Suspended games are not saved'), 'what it costs')
+    for _ in range(3):          # The page may be drawn anew just then.
+        s.click(wait(frame, find, 'the switch')[-1])
+        try:
+            wait(frame, text('Suspended games are not saved'), 'what it costs', limit=5)
+            break
+        except s.Failure:
+            if 'suspend-games' in settings.read_text():
+                raise
+    else:
+        raise AssertionError('it cannot be turned on')
     shot('1-first-use')
     press('OK')
     wait(frame, text('Memory of suspended games goes to'), 'where the memory goes')
@@ -251,6 +266,78 @@ def run(check, session, binaries, shots, Launch):
     launch.ferestre('end', '--without-saving', 'local-standin')
     wait(frame, lambda root: button(root, 'Stand-in Game · Play'), 'the first game has ended')
 
+    def from_the_bar():
+        """Another game from the bar's Games, with this one suspended for it."""
+        # The bar starts the command line beside it, and gets only what a
+        # desktop's session has.
+        beside = session.root / 'beside'
+        beside.mkdir()
+        shutil.copy2(binaries / 'ferestre-overlay', beside)
+        known = {name: env[name] for name in ('GTK_A11Y', 'AT_SPI_BUS_ADDRESS', 'FERESTRE_APPLICATION_ID', *launch.env)}
+        x11 = json.loads((session.root / 'x11').read_text())
+        known.update(x11)
+        # On X11, where the bar finds every game's window.
+        proton = session.root / 'runtime/proton'
+        words = ', '.join(f'{name}={value!r}' for name, value in {**x11, 'GDK_BACKEND': 'x11'}.items())
+        proton.write_text(proton.read_text().replace("GDK_BACKEND='wayland'", words))
+        export = ' '.join(f'{name}={shlex.quote(value)}' for name, value in known.items())
+        for path, run in ((beside / 'ferestre', binaries / 'ferestre'),
+                          (session.root / 'no-bar', beside / 'ferestre-overlay')):
+            path.write_text(f'#!/bin/sh\nexport {export}\nexec {run} "$@" 2>> {session.root}/overlay.log\n')
+            path.chmod(0o755)
+        settings.write_text(settings.read_text().replace('[in-game-bar]\nenabled = false', '[in-game-bar]\nenabled = true'))
+
+        def launch_log():
+            return (launch.home / '.local/state/ferestre/launches/LOCAL-STANDIN.stderr').read_text(errors='replace')[-900:]
+
+        def bar():
+            """The bar's own tree, once it is open."""
+            found = [p for p in Path('/proc').glob('[0-9]*') if os.path.realpath(p / 'exe') == str(beside / 'ferestre-overlay')]
+            assert found, 'it does not run'
+            return s.find_app(int(found[0].name), time.monotonic() + 20)
+
+        def choose(game, other):
+            in_front(game)
+            for _ in range(5):          # At first it may not know the game yet.
+                launch.ferestre('bar', 'toggle')
+                try:
+                    tree = bar()
+                    wait(tree, lambda root: button(root, 'Games') or button(root, 'Games', 'toggle button'), 'the bar',
+                         limit=3)
+                    break
+                except (AssertionError, s.Failure):
+                    time.sleep(1)
+            else:
+                overlay = launch.home / '.local/state/ferestre/overlay.log'
+                raise AssertionError('no bar: ' + launch_log() + (overlay.read_text()[-900:] if overlay.exists() else ''))
+            if not s.find_all(tree, role='button', name_contains=other):
+                s.click_named(tree, 'Games')
+            row = wait(tree, lambda root: next(iter(s.find_all(root, role='button', name_contains=other)), None), other)
+            s.click(row)
+            wait(tree, lambda root: s.find_all(root, name=f'Play {other} instead of {game}?'), 'the question')
+            time.sleep(.7)              # The second half of a double click is no answer.
+            shot(f'13-{other.split()[0].lower()}-from-the-bar')
+            s.click_named(tree, 'Suspend and play')
+
+        for file in ('beat', 'pid'):
+            out('standin', file).unlink(missing_ok=True)
+        out('other', 'beat').unlink(missing_ok=True)
+        press('Stand-in Game · Play')
+        launch.seen()
+        choose(NAME, OTHER_NAME)
+        wait(frame, lambda _: button(frame, 'Play Other Game anyway'), 'the window, and its question')
+        press('Play Other Game anyway')
+        wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
+        check('the bar plays another game, with this one suspended', beats('other') and not beats('standin'))
+        s.select_in_list(frame, 'Home')
+        wait(frame, text('Suspended'), 'the sidebar says so')
+        s.select_in_list(frame, 'My Library')
+        choose(OTHER_NAME, NAME)
+        wait(frame, lambda _: beats('standin'), 'the first one goes on')
+        check('and goes back to it the same way', not beats('other') and launch.window()['active'])
+        for slug in ('local-standin', 'local-other'):
+            launch.ferestre('end', '--without-saving', slug)
+
     # Its launch crashes, and later the game is ended by something else.
     play_other('')
     suspend_other()
@@ -287,5 +374,10 @@ def run(check, session, binaries, shots, Launch):
     wait(frame, text('has ended since'), 'that it is lost')
     wait(frame, lambda root: button(root, 'Other Game · Play'), 'its card')
     check('and one that is lost without its launch is told', not file.exists())
+    if (binaries / 'ferestre-overlay').exists():
+        s.click_named(accounts, 'Close')
+        from_the_bar()
+    else:
+        print('not tried: the real in-game bar, which is not built', flush=True)
     window.terminate()
     window.wait(10)

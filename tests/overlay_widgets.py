@@ -11,6 +11,7 @@ Meant for the container of tests/run-overlay-widgets.sh.
 
     overlay_widgets.py shots --session sway --size 1920x1080 --scene busy --out DIR ...
     overlay_widgets.py friends --session kwin --out DIR ...
+    overlay_widgets.py games --session sway --out DIR ...
     overlay_widgets.py checks --session x11 --out DIR ...
     overlay_widgets.py idle --session x11 --out DIR ...
 
@@ -682,15 +683,15 @@ def idle(rig):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('what', choices=['shots', 'friends', 'checks', 'idle'])
+    parser.add_argument('what', choices=['shots', 'friends', 'games', 'checks', 'idle'])
     parser.add_argument('--session', choices=['sway', 'x11', 'kwin', 'gnome'], default='sway')
     parser.add_argument('--size', default='1920x1080', help='the output, in its own pixels')
     parser.add_argument('--scale', type=float, default=1)
     parser.add_argument('--scene', choices=['light', 'busy'], default='busy')
     parser.add_argument('--few', action='store_true', help='without a picture of every state')
-    parser.add_argument('--overlay', type=Path, required=True)
+    parser.add_argument('--overlay', type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument('--sdl', type=Path, required=True, help='the folder with the fake SDL')
-    parser.add_argument('--ferestre', type=Path, help='the command line program, for checks')
+    parser.add_argument('--ferestre', type=lambda path: Path(path).resolve(), help='the command line program, for checks')
     parser.add_argument('--tone', type=Path, help='tests/bar_audio/tone.c, for checks')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--window-manager', default='openbox')
@@ -708,7 +709,7 @@ def main():
     # The sessions take their size per unit of scale.
     base.WIDTH, base.HEIGHT = (side / args.scale for side in pixels)
     args.scales = [int(args.scale) if args.scale == int(args.scale) else args.scale]
-    args.prefix = f'{args.size}{"" if args.scale == 1 else f"@{args.scale}"}-{args.scene}-' if args.what in ('shots', 'friends') else ''
+    args.prefix = f'{args.size}{"" if args.scale == 1 else f"@{args.scale}"}-{args.scene}-' if args.what in ('shots', 'friends', 'games') else ''
     args.out.mkdir(parents=True, exist_ok=True)
     runtime = Path(os.environ['FERESTRE_OVERLAY_SESSION'])
     with (args.out / f'{args.prefix}session.log').open('w') as log:
@@ -722,6 +723,9 @@ def main():
             elif args.what == 'friends':
                 import overlay_friends
                 overlay_friends.shots(rig)
+            elif args.what == 'games':
+                import overlay_games
+                overlay_games.shots(rig)
             else:
                 results = {'shots': shots, 'idle': idle}[args.what](rig)
         except Exception:

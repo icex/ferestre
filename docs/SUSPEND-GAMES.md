@@ -15,7 +15,9 @@ after that.
 
 ## Suspend and resume
 
-- In the [in-game bar](IN-GAME-BAR.md): **Suspend**, below **Stop game**.
+- In the [in-game bar](IN-GAME-BAR.md): **Suspend**, below **Stop game**. To
+  change to another game, choose it in the bar's **Games** and then **Suspend and
+  play**. A suspended game that you choose there goes on.
 - In the window: **More → Suspend** on the running game's card, or **Suspend** on
   its page.
 - In a terminal: `ferestre suspend GAME`.

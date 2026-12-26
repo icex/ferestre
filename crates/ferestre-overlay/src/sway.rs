@@ -50,6 +50,12 @@ impl Sway {
         let _ = ask(&mut *self.0.borrow_mut(), RUN_COMMAND, &command);
     }
 
+    /// The same for a window that is known by its X11 number.
+    pub fn go_to_x11(&self, window: u32) {
+        let command = format!("[id={window}] focus");
+        let _ = ask(&mut *self.0.borrow_mut(), RUN_COMMAND, &command);
+    }
+
     /// Whether it draws a new surface under the older ones of the same layer,
     /// and gives those the clicks. Sway did before 1.10.
     pub fn puts_new_ones_under(&self) -> bool {

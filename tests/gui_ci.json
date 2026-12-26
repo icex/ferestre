@@ -12,6 +12,7 @@
     {"name": "controller", "script": "tests/gui_controller.py", "screen": "1280x900", "weight": 8},
     {"name": "launch", "script": "tests/gui_launch.py", "screen": "1280x720", "weight": 21},
     {"name": "running", "script": "tests/gui_running.py", "screen": "1280x720", "weight": 16},
+    {"name": "play", "script": "tests/gui_play.py", "screen": "1280x720", "weight": 6},
     {"name": "already-running", "script": "tests/gui_already_running.py", "screen": "1280x900", "weight": 22},
     {"name": "notifications", "script": "tests/gui_notifications.py", "screen": "1280x900", "weight": 7},
     {"name": "controller-install", "script": "tests/gui_controller_install.py", "screen": "1280x720", "weight": 57},

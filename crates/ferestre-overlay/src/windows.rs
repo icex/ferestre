@@ -80,11 +80,30 @@ impl Windows {
         if self.exists(game.id) || self.is_over(game) {
             return None;
         }
-        let all = self.kwin.as_ref()?.shown().into_iter();
         // Another one of its windows can be a small one.
-        all.filter(|(_, pid)| is_the_games(Path::new("/proc"), *pid, &game.folder))
-            .filter_map(|(id, _)| self.wayland_game(id, &game.folder).ok())
+        self.wayland_windows(&game.folder)
+            .filter(|id| self.is_shown(WindowId::Kwin(*id)))
+            .filter_map(|id| self.wayland_game(id, &game.folder).ok())
             .max_by_key(|game| game.visible.area())
+    }
+
+    /// The largest window of the launch with this directory, also a minimized one.
+    pub fn window_of(&self, bar_dir: &Path) -> Option<WindowId> {
+        if let Some(id) = self.x11.window_of(bar_dir) {
+            return Some(WindowId::X11(id));
+        }
+        let kwin = self.kwin.as_ref()?;
+        self.wayland_windows(bar_dir)
+            .max_by_key(|id| kwin.place(*id).map_or(0, Rect::area))
+            .map(WindowId::Kwin)
+    }
+
+    fn wayland_windows<'a>(&self, bar_dir: &'a Path) -> impl Iterator<Item = u32> + use<'a> {
+        let all = self.kwin.as_ref().map(|kwin| kwin.all());
+        all.into_iter()
+            .flatten()
+            .filter(|(_, pid)| is_the_games(Path::new("/proc"), *pid, bar_dir))
+            .map(|(id, _)| id)
     }
 
     /// Whether the game has no window, and will not have another.

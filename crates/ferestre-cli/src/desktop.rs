@@ -450,7 +450,7 @@ pub fn cmd_uninstall(cli: &Cli) -> Result<ExitCode> {
 }
 
 /// The window's missing libraries and what to install, when it has any.
-fn window_problem() -> Option<(Vec<String>, String)> {
+pub fn window_problem() -> Option<(Vec<String>, String)> {
     let gui = std::env::current_exe().ok()?.with_file_name("ferestre-gui");
     if !gui.is_file() {
         return None;

@@ -199,6 +199,8 @@ pub struct Bar {
     links: Links,
     /// The display method was not chosen on the command line.
     free_choice: bool,
+    /// The window of the game that the player goes to from here.
+    next: Cell<Option<WindowId>>,
     /// Set by `--input`: for every game.
     always_keep_focus: bool,
     keep_focus: Cell<bool>,
@@ -318,6 +320,7 @@ impl Bar {
             shell,
             sway,
             old_page: Cell::new(None),
+            next: Cell::new(None),
             window,
             ui,
             links,
@@ -614,6 +617,7 @@ impl Bar {
             Act::ResetPlaces => self.ui.reset_places(),
             Act::Menu => self.ui.menu(),
             Act::AskStop => self.ui.ask_stop(),
+            Act::GoTo(product) => self.go_to(&product),
             Act::Mute(on) => self.tell_chat(ToChat::Mute { on }),
             Act::HangUp => self.tell_chat(ToChat::HangUp),
             Act::RestartChat => {
@@ -1083,6 +1087,7 @@ impl Bar {
             "panel": place(&home),
             "buttons": buttons,
             "widgets": widgets,
+            "suspend": self.ui.suspend_button().map(|button| place(&button)),
         }));
     }
 
@@ -2460,9 +2465,9 @@ impl Bar {
         }
         let reopen = self.reopen.take();
         self.fading.set(false);
-        // The player is somewhere else already, or a screen locker is about to
-        // take over. Either way the focus is not the panel's to give.
-        let leave = matches!(reason, "switched" | "locked")
+        // The player is somewhere else already, or going there, or a screen
+        // locker is about to take over. The focus is not the panel's to give.
+        let leave = matches!(reason, "switched" | "locked" | "other-game")
             || self.other_is_active()
             || (phase == Phase::Open && self.lost_focus() && !self.may_hand_over());
         self.phase.set(Phase::Closed);
@@ -2515,6 +2520,10 @@ impl Bar {
                 bar.restart_if_unneeded();
             });
         }
+        let next = self.next.take();
+        if let Some(next) = next.filter(|_| reason == "other-game") {
+            self.bring_up(next);
+        }
         let Some(game) = game.filter(|_| !leave) else {
             return;
         };
@@ -2545,6 +2554,50 @@ impl Bar {
         if let Some(game) = game.x11() {
             let _ = self.lookup.x11.offer_focus(game);
         }
+    }
+
+    /// To another game that runs.
+    fn go_to(self: &Rc<Self>, product: &str) {
+        let dir = match &self.links.games {
+            Games::One(_) => None,
+            Games::Registered(overlay) => {
+                let mut all = overlay.launches().into_iter();
+                let launch = all.find(|launch| launch.product_id.eq_ignore_ascii_case(product));
+                launch.and_then(|launch| overlay.folder(&launch.id))
+            }
+        };
+        match dir.and_then(|dir| self.lookup.window_of(&dir)) {
+            Some(window) => {
+                self.next.set(Some(window));
+                self.request_close("other-game");
+            }
+            None => self.ui.games.has_no_window(product),
+        }
+    }
+
+    /// Puts that game in front, as a taskbar would.
+    fn bring_up(self: &Rc<Self>, game: WindowId) {
+        let bar = self.clone();
+        let started = Instant::now();
+        glib::timeout_add_local(TICK, move || {
+            if bar.phase.get() != Phase::Closed {
+                return glib::ControlFlow::Break;
+            }
+            let shown = bar.lookup.is_shown(game);
+            let there = shown && bar.lookup.active_client(game) == Some(game);
+            if matches!(bar.shell, Shell::X11(_)) && shown {
+                bar.offer_focus(game);
+            }
+            if there || !bar.lookup.exists(game) || started.elapsed() > RETURN_DEADLINE {
+                emit(json!({"event": "focus", "game_active": there, "asked_for_focus": true}));
+                return glib::ControlFlow::Break;
+            }
+            match (&bar.sway, game) {
+                (Some(sway), WindowId::X11(game)) => sway.go_to_x11(game),
+                _ => bar.lookup.activate(game),
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     /// Sees to it that the game is in front again, unless the player picks

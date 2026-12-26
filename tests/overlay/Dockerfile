@@ -44,3 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
         libc6:i386 libgcc-s1:i386 swaylock \
     && rm -rf /var/lib/apt/lists/*
+# Ferestre's window, which the bar's Games has play the next game.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libadwaita-1-dev \
+    && rm -rf /var/lib/apt/lists/*

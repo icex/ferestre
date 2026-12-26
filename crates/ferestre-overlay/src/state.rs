@@ -12,6 +12,8 @@ use ferestre_core::bar::social::people::{Command, Item, Notice, View};
 use ferestre_core::bar::{Launch, StopResult};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::games::{Played, Stays};
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AudioStatus {
@@ -166,6 +168,10 @@ pub struct Update {
     /// front.
     #[serde(skip)]
     pub stop_of: Option<String>,
+    /// The games played last.
+    pub games: Option<Played>,
+    /// Why no other game came in place of this one.
+    pub stays: Option<Stays>,
     /// Percent, and whether it is charging. For tests; otherwise it is read
     /// from the system.
     pub battery: Option<(u8, bool)>,
@@ -188,6 +194,7 @@ pub enum List {
     Audio,
     Friends,
     Achievements,
+    Games,
 }
 
 /// What a widget asks of the workers.
@@ -216,6 +223,13 @@ pub enum Request {
     Stop,
     /// Suspend the game, once the bar has closed.
     Suspend,
+    /// Close the game, or suspend it once the bar has closed, and play this
+    /// one, as the player confirmed.
+    PlayInstead {
+        product_id: String,
+        name: String,
+        suspend: bool,
+    },
 }
 
 /// The audio and social workers, and the launch.
@@ -238,6 +252,7 @@ pub struct State {
     pub has_no_friends: bool,
     pub achievements: AchievementsState,
     pub stop: Option<Stop>,
+    pub games: Option<Played>,
     pub battery: Option<(u8, bool)>,
     pub played_s: Option<u64>,
 }

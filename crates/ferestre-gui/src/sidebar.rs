@@ -6,80 +6,106 @@
 //! installed. It is rebuilt only when what it shows changed, and the
 //! download's percentage is updated in place from the download bar.
 use super::*;
+use ferestre_core::recent::{self, Known, Place, State};
+use ferestre_core::transfers::Queue;
 use std::hash::{Hash, Hasher};
 
-/// A status line's words and its icon.
-type Status = (String, &'static str);
+/// The icon beside a status line's words.
+fn icon(state: State) -> &'static str {
+    match state {
+        State::Stopping => "media-playback-stop-symbolic",
+        State::Ready | State::Running => "media-playback-start-symbolic",
+        State::Starting | State::Queued => "content-loading-symbolic",
+        State::Paused | State::Suspended => "media-playback-pause-symbolic",
+        State::Downloading(_) => "folder-download-symbolic",
+        State::Update => "software-update-available-symbolic",
+        State::Unavailable => "action-unavailable-symbolic",
+        State::Issues => "dialog-warning-symbolic",
+        State::NotPlayable => "dialog-error-symbolic",
+    }
+}
 
-/// What one installed title's line says, most urgent first.
-fn status(ui: &Ui, row: &LibraryRow, downloading: Option<&str>) -> Option<Status> {
-    let key = row.product_id.to_ascii_uppercase();
-    if ui.compact.get() && row.action == Action::Stop {
-        let running = ui.running.borrow();
-        if let Some(launch) = running.get(&key).or_else(|| {
-            row.install_as
-                .as_ref()
-                .and_then(|(id, _)| running.get(&id.to_ascii_uppercase()))
-        }) {
-            return Some(if launch.asked.is_some() {
-                ("Stopping".into(), "media-playback-stop-symbolic")
-            } else if launch.ready {
-                ("Running".into(), "media-playback-start-symbolic")
-            } else {
-                ("Starting".into(), "content-loading-symbolic")
+/// What the list is drawn from, beside the model.
+struct Now<'a> {
+    compact: bool,
+    running: &'a BTreeMap<String, stop::Launch>,
+    /// What is being downloaded, and how that goes.
+    downloading: Option<(&'a str, State)>,
+    queue: &'a Queue,
+}
+
+impl Now<'_> {
+    /// What one title's line says.
+    fn state(&self, model: &Model, row: &LibraryRow) -> State {
+        let key = row.product_id.to_ascii_uppercase();
+        let running = row.action == Action::Stop;
+        let launch = self
+            .running
+            .get(&key)
+            .or_else(|| {
+                let (id, _) = row.install_as.as_ref()?;
+                self.running.get(&id.to_ascii_uppercase())
+            })
+            .filter(|_| self.compact && running)
+            .map(|launch| match launch {
+                _ if launch.asked.is_some() => State::Stopping,
+                _ if launch.ready => State::Running,
+                _ => State::Starting,
             });
-        }
+        let queued = || {
+            let mut jobs = self.queue.jobs.iter();
+            jobs.any(|j| j.product_id.eq_ignore_ascii_case(&key))
+                .then_some(State::Queued)
+        };
+        let transfer = self
+            .downloading
+            .filter(|(id, _)| id.eq_ignore_ascii_case(&key))
+            .map(|(_, state)| state)
+            .or_else(queued);
+        State::of(Known {
+            launch,
+            transfer,
+            update: row.has_update(),
+            running,
+            suspended: row.action == Action::Suspended,
+            unavailable: row.unavailable.is_some(),
+            tested: Some(model.compatibility(row).state),
+        })
     }
-    if downloading.is_some_and(|d| d.eq_ignore_ascii_case(&key)) {
-        let paused = ui
-            .download_control
-            .borrow()
-            .as_ref()
-            .is_some_and(|c| c.paused());
-        return Some(if paused {
-            ("Paused".into(), "media-playback-pause-symbolic")
-        } else {
-            (
-                format!("Downloading {}%", percent(ui)),
-                "folder-download-symbolic",
-            )
-        });
-    }
-    if ui
-        .install_queue
-        .borrow()
-        .jobs
-        .iter()
-        .any(|j| j.product_id.eq_ignore_ascii_case(&key))
-    {
-        return Some(("Queued".into(), "content-loading-symbolic"));
-    }
-    if row.has_update() {
-        return Some((
-            // Not the cards' "Update available" badge: one name, one badge.
-            "Update ready".into(),
-            "software-update-available-symbolic",
-        ));
-    }
-    if row.action == Action::Suspended {
-        return Some(("Suspended".into(), "media-playback-pause-symbolic"));
-    }
-    if row.action == Action::Stop {
-        return Some(("Running".into(), "media-playback-start-symbolic"));
-    }
-    if row.unavailable.is_some() {
-        return Some((
-            "Unavailable to this account".into(),
-            "action-unavailable-symbolic",
-        ));
-    }
-    match Some(ui.model.borrow().compatibility(row).label()) {
-        Some("Playable with issues") => {
-            Some(("Playable with issues".into(), "dialog-warning-symbolic"))
-        }
-        Some("Not playable") => Some(("Not playable".into(), "dialog-error-symbolic")),
-        _ => None,
-    }
+}
+
+/// The titles of Recently played: `ferestre_core::recent`'s choice among the
+/// installed rows.
+fn recents(model: &Model, now: Now, names: NameLookups) -> Vec<(LibraryRow, State)> {
+    let compact = now.compact;
+    // Every installed row, not one page of them, and never narrowed by the
+    // search box.
+    let drawn = draw_list(
+        model,
+        now.running,
+        now.downloading.map(|(id, _)| id),
+        names,
+        Section::Installed,
+        |row| row.installed || (compact && row.action == Action::Stop),
+        Listing::All,
+    );
+    let titles = drawn
+        .rows
+        .into_iter()
+        .filter_map(|row| {
+            let key = row.product_id.to_ascii_uppercase();
+            let pinned = compact && now.running.contains_key(&key);
+            let place = Place::new(pinned, model.last_played(&row.product_id), &row.name)?;
+            Some((place, row))
+        })
+        .collect();
+    recent::choose(titles, recent::LIMIT)
+        .into_iter()
+        .map(|row| {
+            let state = now.state(model, &row);
+            (row, state)
+        })
+        .collect()
 }
 
 fn percent(ui: &Ui) -> u32 {
@@ -265,9 +291,6 @@ fn render_counts(ui: &Ui) {
     }
 }
 
-/// How many titles Recently played shows.
-const RECENT: usize = 10;
-
 /// Redraw Recently played, if anything it shows changed.
 pub(crate) fn render_recent(ui: &Ui) {
     let compact = ui.compact.get();
@@ -277,70 +300,48 @@ pub(crate) fn render_recent(ui: &Ui) {
         .borrow()
         .as_ref()
         .map(|d| d.product_id.clone());
-    // Every installed row, not one page of them, and never narrowed by the
-    // search box.
-    let drawn = draw_list(
-        &ui.model.borrow(),
-        &ui.running.borrow(),
-        downloading.as_deref(),
-        NameLookups {
+    let control = ui.download_control.borrow();
+    let transfer = match control.as_ref().is_some_and(|c| c.paused()) {
+        true => State::Paused,
+        false => State::Downloading(Some(percent(ui))),
+    };
+    drop(control);
+    let lines: Vec<(LibraryRow, State, bool)> = {
+        let model = ui.model.borrow();
+        let now = Now {
+            compact,
+            running: &ui.running.borrow(),
+            downloading: downloading.as_deref().map(|id| (id, transfer)),
+            queue: &ui.install_queue.borrow(),
+        };
+        let names = NameLookups {
             asked: &ui.asked_names.borrow(),
             fetching: ui.fetching_names.get(),
-        },
-        Section::Installed,
-        |row| row.installed || (compact && row.action == Action::Stop),
-        Listing::All,
-    );
-    let mut titles: Vec<_> = {
-        let model = ui.model.borrow();
-        let running = ui.running.borrow();
-        drawn
-            .rows
+        };
+        recents(&model, now, names)
             .into_iter()
-            .filter_map(|row| {
-                let last_played = model.last_played(&row.product_id);
-                let pinned = compact && running.contains_key(&row.product_id.to_ascii_uppercase());
-                (pinned || last_played.is_some()).then_some((pinned, last_played, row))
-            })
-            .collect()
-    };
-    titles.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase()))
-    });
-    let running_count = titles.iter().take_while(|(running, _, _)| *running).count();
-    titles.truncate(RECENT.max(running_count));
-    let lines: Vec<(LibraryRow, Option<Status>, bool)> = {
-        let model = ui.model.borrow();
-        titles
-            .into_iter()
-            .map(|(_, _, row)| {
-                let line = status(ui, &row, downloading.as_deref());
+            .map(|(row, state)| {
                 let icon = model
                     .icons
                     .contains_key(&row.product_id.to_ascii_uppercase());
-                (row, line, icon)
+                (row, state, icon)
             })
             .collect()
     };
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     compact.hash(&mut hash);
-    for (row, line, icon) in &lines {
+    for (row, state, icon) in &lines {
         row.product_id.hash(&mut hash);
         row.name.hash(&mut hash);
         icon.hash(&mut hash);
         // The percentage changes in place; only whether it is downloading
         // rebuilds the list.
-        line.as_ref()
-            .map(|(text, _)| {
-                if text.starts_with("Downloading") {
-                    "Downloading"
-                } else {
-                    text.as_str()
-                }
-            })
-            .hash(&mut hash);
+        match state {
+            State::Downloading(_) => State::Downloading(None),
+            state => *state,
+        }
+        .label()
+        .hash(&mut hash);
     }
     let fingerprint = hash.finish();
     if ui.recents_fingerprint.replace(fingerprint) == fingerprint
@@ -374,7 +375,8 @@ pub(crate) fn render_recent(ui: &Ui) {
                 .build(),
         );
     }
-    for (row, line, _) in lines {
+    for (row, state, _) in lines {
+        let line = state.label();
         let id = row.product_id.to_ascii_uppercase();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         if compact {
@@ -411,9 +413,9 @@ pub(crate) fn render_recent(ui: &Ui) {
                 .build(),
         );
         let mut description = row.name.clone();
-        if let Some((words, icon)) = &line {
+        if let Some(words) = &line {
             let status = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-            let glyph = gtk::Image::from_icon_name(icon);
+            let glyph = gtk::Image::from_icon_name(icon(state));
             glyph.set_pixel_size(12);
             status.append(&glyph);
             let label = gtk::Label::builder()
@@ -422,12 +424,12 @@ pub(crate) fn render_recent(ui: &Ui) {
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .max_width_chars(22)
                 .build();
-            if words.starts_with("Downloading") {
+            if matches!(state, State::Downloading(_)) {
                 ui.sidebar_progress.replace(Some(label.downgrade()));
             }
             status.append(&label);
             status.add_css_class("sidebar-status");
-            if words == "Update ready" || words == "Running" {
+            if matches!(state, State::Update | State::Running) {
                 status.add_css_class("accent");
             }
             text.append(&status);
@@ -447,7 +449,7 @@ pub(crate) fn render_recent(ui: &Ui) {
             .child(&content)
             .tooltip_text(&description)
             .build();
-        if compact && line.as_ref().is_some_and(|(state, _)| state == "Running") {
+        if compact && state == State::Running {
             button.add_css_class("running");
         }
         button.set_widget_name(&format!("recent-{id}"));
@@ -667,5 +669,159 @@ fn hide_labels(root: &gtk::Widget, hide: bool) {
             hide_labels(&widget, hide);
         }
         child = widget.next_sibling();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferestre_core::paths::{Env, Paths};
+    use ferestre_core::{install, updates};
+    use std::time::{Duration, SystemTime};
+
+    struct Home(PathBuf);
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Home {
+        fn paths(&self) -> Paths {
+            let dir = |name: &str| self.0.join(name).display().to_string();
+            Paths::resolve(&Env::from_map([
+                ("HOME", dir("home")),
+                ("XODUS_GAMES_DIR", dir("games")),
+                ("FERESTRE_TITLES", dir("titles")),
+                ("XDG_STATE_HOME", dir("state")),
+                ("XDG_CONFIG_HOME", dir("config")),
+                ("XDG_CACHE_HOME", dir("cache")),
+            ]))
+            .unwrap()
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn install(&self, number: u64, tested: &str) -> String {
+            let id = format!("9ZZSIDEBAR{number:02}");
+            self.write(
+                &format!("titles/{id}.toml"),
+                &format!(
+                    "schema = 1\n[title]\nproduct-id = \"{id}\"\nname = \"Game {number}\"\n\
+                     slug = \"game-{number}\"\n[launch]\nexecutable = \"Game.exe\"\n\
+                     [status]\nstate = \"{tested}\"\nsummary = \"s\"\n"
+                ),
+            );
+            self.write(
+                &format!("games/game-{number}/appxmanifest.xml"),
+                "<Package/>",
+            );
+            id
+        }
+
+        fn played(&self, id: &str, minutes_ago: u64) {
+            let name = format!("state/ferestre/launches/{id}.stderr");
+            self.write(&name, "");
+            let log = std::fs::File::options().write(true).open(self.0.join(name));
+            log.unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(60 * minutes_ago))
+                .unwrap();
+        }
+    }
+
+    /// The sidebar's list and the in-game bar's, for the same machine.
+    fn both(home: &Home, compact: bool, running: Option<&str>) -> [Vec<(String, State)>; 2] {
+        let launch = stop::Launch {
+            ready: true,
+            ..stop::Launch::new(1, std::time::Instant::now())
+        };
+        let ids: Vec<String> = running.iter().map(|id| id.to_string()).collect();
+        let launches = ids.iter().map(|id| (id.clone(), launch.clone())).collect();
+        let model = Model::load_from(Ok(home.paths()));
+        let queue = Queue::load(home.paths().state_dir()).unwrap();
+        let now = Now {
+            compact,
+            running: &launches,
+            downloading: None,
+            queue: &queue,
+        };
+        let names = NameLookups {
+            asked: &Default::default(),
+            fetching: false,
+        };
+        let sidebar = recents(&model, now, names)
+            .into_iter()
+            .map(|(row, state)| (row.name, state))
+            .collect();
+        let bar = recent::recent(&home.paths(), &ids, recent::LIMIT)
+            .unwrap()
+            .into_iter()
+            .map(|title| (title.name, title.state))
+            .collect();
+        [sidebar, bar]
+    }
+
+    #[test]
+    fn the_sidebar_and_the_in_game_bar_have_the_same_list() {
+        let home =
+            Home(std::env::temp_dir().join(format!("ferestre-recents-{}", launch_state::tag())));
+        assert_eq!(both(&home, false, None), [vec![], vec![]]);
+        let ids: Vec<String> = (0..13)
+            .map(|n| {
+                home.install(
+                    n,
+                    ["playable", "playable-with-issues", "broken"][n as usize % 3],
+                )
+            })
+            .collect();
+        for (n, id) in ids.iter().enumerate().skip(1) {
+            home.played(id, n as u64);
+        }
+        home.played("9ZZSIDEBAR99", 0);
+
+        let [sidebar, bar] = both(&home, false, None);
+        assert_eq!(sidebar.len(), recent::LIMIT);
+        assert_eq!(sidebar[0], ("Game 1".into(), State::Issues));
+        assert_eq!(sidebar[2], ("Game 3".into(), State::Ready));
+        assert_eq!(sidebar, bar);
+
+        // One that runs is first in the compact sidebar, however long ago it
+        // was played, and there though it never was.
+        for id in [&ids[12], &ids[0]] {
+            let [sidebar, bar] = both(&home, true, Some(id));
+            assert_eq!(sidebar[0].1, State::Running);
+            assert_eq!(sidebar, bar);
+        }
+
+        let record = install::Record {
+            product_id: ids[1].clone(),
+            dir: home.0.join("games/game-1"),
+            content_ids: Vec::new(),
+            installed_at: None,
+            package_version: Some("1".into()),
+        };
+        let state = home.paths().state_dir().to_path_buf();
+        install::save(&state, &record).unwrap();
+        updates::save(&state, &record, Some("2".into())).unwrap();
+        let mut queue = Queue::default();
+        let job = ferestre_core::transfers::Job::new(&ids[2], "Game 2", None, true);
+        queue.enqueue(job).unwrap();
+        queue.save(&state).unwrap();
+        home.write(
+            "games/game-3/MicrosoftGame.config",
+            &format!("<Game><StoreId>{}</StoreId></Game>", ids[3]),
+        );
+        home.write("state/ferestre/library.json", r#"{"items":[]}"#);
+        let market = home.paths().market().0;
+        gamepass::save_cache(&state, &market, &ids[3..4], &Default::default(), None).unwrap();
+        let [sidebar, bar] = both(&home, false, None);
+        let states: Vec<State> = sidebar.iter().take(3).map(|(_, state)| *state).collect();
+        assert_eq!(states, [State::Update, State::Queued, State::Unavailable]);
+        assert_eq!(sidebar, bar);
     }
 }

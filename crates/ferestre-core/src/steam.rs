@@ -610,6 +610,14 @@ pub struct ArtworkFiles {
     pub logo: Option<PathBuf>,
 }
 
+impl ArtworkFiles {
+    /// The picture that stands for the game in a list: the portrait, else the
+    /// icon.
+    pub fn cover(&self) -> Option<&PathBuf> {
+        self.portrait.as_ref().or(self.icon.as_ref())
+    }
+}
+
 /// Fetch Store images off the UI thread, with persistent URL-keyed caching.
 /// Missing or failed artwork never makes a runnable shortcut fail.
 pub fn prepare_artwork(

@@ -35,6 +35,8 @@ pub enum Act {
     Menu,
     /// Asks whether to stop the game.
     AskStop,
+    /// To another game that runs, by its product.
+    GoTo(String),
     FocusChat,
     LeaveChat,
     Chat(ToChat),
@@ -393,6 +395,11 @@ impl Session {
         self.note
             .set_visible(!text.is_empty() && !self.confirm.is_visible());
         self.set_can_stop(can);
+    }
+
+    /// Suspend, while it is on screen.
+    pub fn suspend_button(&self) -> Option<&gtk::Button> {
+        Some(&self.suspend).filter(|button| button.is_mapped())
     }
 
     pub fn show_time(&self, played: Option<Duration>) {

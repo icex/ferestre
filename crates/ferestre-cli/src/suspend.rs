@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 use ferestre_core::bar::launch::Session;
 use ferestre_core::keep_awake::{self, KeepAwake};
 use ferestre_core::launch;
+use ferestre_core::notify;
 use ferestre_core::paths::Paths;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::settings;
@@ -132,7 +133,7 @@ pub fn from_bar(launch: &Launch) {
     if let Err(error) = launch.games().suspend(launch.id(), || {}) {
         eprintln!("-- {error:#}");
         let name = launch.record().map_or_else(String::new, |r| r.name);
-        crate::notify_desktop(&format!("{name} is not suspended"), &format!("{error:#}."));
+        notify::desktop(&format!("{name} is not suspended"), &format!("{error:#}."));
     }
 }
 
@@ -145,13 +146,13 @@ pub fn told(how: Option<Ended>, name: &str, code: ExitCode) -> Result<ExitCode> 
         Some(Ended::WhileSuspended) => {
             let text = suspend::lost_text(name);
             eprintln!("-- {text}");
-            crate::notify_desktop(&format!("{name} has ended"), &text);
+            notify::desktop(&format!("{name} has ended"), &text);
             code
         }
         Some(Ended::AfterResume) => {
             let text = suspend::after_resume_text(name);
             eprintln!("-- {text}");
-            crate::notify_desktop(&format!("{name} has ended"), &text);
+            notify::desktop(&format!("{name} has ended"), &text);
             code
         }
         Some(Ended::WithTheDesktop) => {
@@ -161,7 +162,7 @@ pub fn told(how: Option<Ended>, name: &str, code: ExitCode) -> Result<ExitCode> 
         Some(Ended::NotYet) => {
             let text = suspend::unattended_text(name);
             eprintln!("-- {text}");
-            crate::notify_desktop(&format!("{name} is still suspended"), &text);
+            notify::desktop(&format!("{name} is still suspended"), &text);
             code
         }
     })
@@ -194,7 +195,7 @@ pub fn warn_of_little_room(games: &Games, name: &str) {
         held.join(" and ")
     );
     eprintln!("-- {text}");
-    crate::notify_desktop("Not much memory is free", &text);
+    notify::desktop("Not much memory is free", &text);
 }
 
 /// The launch of `title`: a product ID, or a recipe's slug or name.

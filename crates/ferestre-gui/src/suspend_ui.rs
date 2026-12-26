@@ -42,7 +42,7 @@ pub(crate) fn still_there(ui: &Ui, product_id: &str, name: &str) -> bool {
     there
 }
 
-fn refresh(ui: &Ui) {
+pub(crate) fn refresh(ui: &Ui) {
     let Some(now) = games(ui).map(|games| games.all()) else {
         return;
     };
@@ -262,6 +262,7 @@ pub(crate) fn resume_title(ui: &Ui, product_id: &str) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         if let Err(error) = run(&ui, move |games| games.resume(&id)).await {
+            window_activation::present(&ui);
             tell(&ui, &format!("{error:#}."));
         }
     });

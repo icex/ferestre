@@ -9,6 +9,7 @@ tells an ordinary one about its windows is a part of what is tested.
 First come that test's cycles, with the bar told which game it is for. Then the
 login's bar, as `ferestre run` starts it: pinned widgets, another window with the
 same title, a program that the game started, a game that makes its window again,
+the list that leads to another game,
 another desktop, a minimized game, a lock, the chat, a crash.
 
 Meant for the container of tests/run-overlay-sessions.sh. Never run it on a
@@ -98,7 +99,7 @@ def processes(bar_dir=None, words=None):
 class Test(base.Test):
     launch, ours = None, ()
 
-    def start_game(self, bar_dir, name='game', window=None, options=()):
+    def start_game(self, bar_dir, name='game', window=None, options=(), prefix=None):
         """One with a Wayland window, unless `window` says otherwise."""
         window = window or self.args.window
         if window == 'x11':
@@ -114,6 +115,8 @@ class Test(base.Test):
         game = object.__new__(Game)
         game.path = path
         env = {'FERESTRE_BAR_DIR': str(bar_dir)} if bar_dir else {}
+        if prefix:
+            env['WINEPREFIX'] = str(self.runtime / prefix)
         game.child = self.session.spawn([*GAMESCOPE, self.args.wine, str(self.args.game), f'Z:{path}', *options], **env)
         self.tell(bar_dir, game.child.pid)
         until('the game', lambda: any(kind == 'ready' for _, kind, _ in game.lines()), 60)
@@ -322,6 +325,51 @@ class Test(base.Test):
         rest(1)
         self.front(self.ours)
 
+    def another_game(self):
+        """From one game with a Wayland window to the next and back, with the
+        bar's list. The one that the player comes back to is minimized."""
+        launch = self.FakeLaunch(self, 4)
+        # Two Gamescopes with one prefix would share one foreground window.
+        self.other = self.start_game(launch.dir, 'next-game', prefix='next-prefix')
+        theirs = processes(launch.dir)
+        self.overlay.end()
+        self.overlay = LoginBar(self, 'games', {'screens': {'1280x720': {'open': ['games'], 'places': {}, 'current': 'games'}}})
+        rest(1)
+        self.front(self.ours)
+        self.opens('it opens with the list of games')
+        rest(1)
+        self.session.shot(self.args.out / 'games.png')
+        self.goes_to(self.other, 'the next game')
+        self.front(self.ours, 'w.minimized = true')
+        self.front(theirs)
+        self.opens('it opens over that one')
+        rest(1)
+        self.goes_to(self.game, 'a minimized game')
+        launch.end()
+        for pid in theirs:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        rest(1)
+        self.front(self.ours)
+
+    def goes_to(self, game, name):
+        # The two that run are the only ones, and the one in front is no button.
+        closed = None
+        for row in (169, 230):
+            self.click(640, row)
+            try:
+                closed = self.overlay.wait('closed', 1.5)
+                break
+            except TimeoutError:
+                continue
+        self.check(f'the list leads to {name}', closed and closed['reason'] == 'other-game', closed)
+        if closed:
+            focus = self.overlay.wait('focus')
+            self.check(f'{name} is in front', focus['game_active'], focus)
+        self.check(f'and has the keyboard, {name}', self.has_input(game))
+
     def away(self):
         """The player goes to another desktop, or minimizes the game."""
         kwin = lambda path, method, *values: subprocess.run(
@@ -380,6 +428,7 @@ class Test(base.Test):
         self.front(self.ours)
 
     def chat(self):
+        said = len(self.launch.said)
         self.overlay.end()
         self.chat = self.runtime / 'chat'
         self.chat.mkdir()
@@ -387,7 +436,7 @@ class Test(base.Test):
         os.mkfifo(self.chat / 'say')
         self.overlay = LoginBar(self, 'chat', {}, FERESTRE_CHAT=str(HERE / 'fake_chat.py'),
                                 FERESTRE_TEST_CHAT=str(self.chat), FERESTRE_TEST_CHAT_WINDOW='kwin')
-        until('the launch again', lambda: len(self.launch.said) > 1, 5)
+        until('the launch again', lambda: len(self.launch.said) > said, 5)
         opened, there = self.try_chat()
         self.check('the chat has the keyboard', there, self.heard()[-3:])
         self.session.shot(self.args.out / 'chat.png')
@@ -467,7 +516,7 @@ class Test(base.Test):
             self.check('to the launch too', launch.said[0].get('wayland_windows') is False, launch.said)
             return
         self.cycles()
-        for step in (self.pins, self.beside_x11, self.away, self.minimizing, self.locks, self.chat, self.for_focus,
+        for step in (self.pins, self.beside_x11, self.another_game, self.away, self.minimizing, self.locks, self.chat, self.for_focus,
                      self.leaves_nothing, self.ends):
             try:
                 step()

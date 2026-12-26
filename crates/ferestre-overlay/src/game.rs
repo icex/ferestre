@@ -157,15 +157,27 @@ impl Lookup {
     /// there while a Wayland surface is active, such as the panel.
     pub fn active_client(&self) -> Option<Window> {
         let id = self.active().ok()??;
+        self.clients().ok()?.contains(&id).then_some(id)
+    }
+
+    /// The programs' windows, also those that are not on screen.
+    fn clients(&self) -> Result<Vec<Window>> {
         let (list, any) = (self.client_list, AtomEnum::WINDOW);
         let reply = self
             .conn
-            .get_property(false, self.root, list, any, 0, u32::MAX)
-            .ok()?
-            .reply()
-            .ok()?;
-        let known = reply.value32()?.any(|client| client == id);
-        known.then_some(id)
+            .get_property(false, self.root, list, any, 0, u32::MAX)?
+            .reply()?;
+        Ok(reply.value32().map(Iterator::collect).unwrap_or_default())
+    }
+
+    /// The largest window of the launch with this directory.
+    pub fn window_of(&self, bar_dir: &Path) -> Option<Window> {
+        let is_its = |window: &Window| {
+            let pid = self.pid(*window).ok().flatten();
+            pid.is_some_and(|pid| belongs_to(Path::new("/proc"), pid, bar_dir))
+        };
+        let own = self.clients().ok()?.into_iter().filter(is_its);
+        own.max_by_key(|window| self.rect(*window).map_or(0, Rect::area))
     }
 
     fn number(&self, window: Window, name: Atom) -> Option<u32> {

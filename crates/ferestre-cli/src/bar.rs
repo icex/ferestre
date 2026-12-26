@@ -125,7 +125,7 @@ pub fn start(
                 keep_overlay(session, program, move |why| {
                     // Nobody reads the launch log during a game.
                     let body = format!("{why} The Xbox button opens Ferestre.");
-                    crate::notify_desktop(&title, &body);
+                    ferestre_core::notify::desktop(&title, &body);
                 })
             });
         if let Err(e) = started {
@@ -315,4 +315,24 @@ pub fn cmd_overlay(file: Option<PathBuf>) -> Result<ExitCode> {
         .current_dir("/")
         .exec();
     Err(error).with_context(|| format!("starting {}", file.display()))
+}
+
+/// `ferestre bar play ID`: become the window, which passes this on to one that
+/// is open already.
+pub fn cmd_play(product_id: &str) -> Result<ExitCode> {
+    use std::os::unix::process::CommandExt;
+    if let Some((missing, hint)) = crate::desktop::window_problem() {
+        let problem = format!(
+            "its window needs libraries this system does not have: {}. {hint}",
+            missing.join(", ")
+        );
+        // Nobody sees the output of what the bar starts.
+        ferestre_core::notify::desktop("Ferestre cannot open", &problem);
+        bail!("{problem}");
+    }
+    let window = std::env::current_exe()?.with_file_name("ferestre-gui");
+    let error = std::process::Command::new(&window)
+        .args(["--play", product_id])
+        .exec();
+    Err(error).with_context(|| format!("starting {}", window.display()))
 }

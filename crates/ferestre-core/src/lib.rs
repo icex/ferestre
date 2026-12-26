@@ -13,6 +13,7 @@
 //! decrypted executable is passed to Wine as an inherited file descriptor and
 //! has to stay a child of the process that opened it.
 
+pub mod access;
 pub mod account;
 pub mod accounts;
 pub mod anticheat;
@@ -43,10 +44,12 @@ pub mod library;
 pub mod local;
 pub mod media;
 pub mod neural;
+pub mod notify;
 pub mod paths;
 pub mod playfab;
 pub mod presence;
 pub mod product_details;
+pub mod recent;
 pub mod recipe;
 pub mod related;
 pub mod relocation;

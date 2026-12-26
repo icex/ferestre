@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ferestre_core::bar::social::{FACE_PX, ICON_PX};
@@ -81,6 +81,8 @@ pub struct Pictures {
     acts: Acts,
     /// Each in the size of its place.
     known: RefCell<HashMap<(String, Place), Known>>,
+    /// Those that are files of Ferestre's own.
+    files: RefCell<HashMap<(PathBuf, Place), gdk::Texture>>,
     /// The screen's pixels for each of GTK's.
     pub scale: Cell<i32>,
 }
@@ -90,19 +92,14 @@ impl Pictures {
         Rc::new(Pictures {
             acts: acts.clone(),
             known: RefCell::default(),
+            files: RefCell::default(),
             scale: Cell::new(1),
         })
     }
 
     /// A picture that shows itself as soon as there is one.
     pub fn of(&self, url: &str, place: Place) -> gtk::Picture {
-        let picture = gtk::Picture::builder()
-            .css_classes([place.class()])
-            .overflow(gtk::Overflow::Hidden)
-            .content_fit(gtk::ContentFit::Contain)
-            .can_target(false)
-            .visible(false)
-            .build();
+        let picture = blank(place);
         let mut known = self.known.borrow_mut();
         let key = (url.to_string(), place);
         match known.get_mut(&key) {
@@ -122,6 +119,32 @@ impl Pictures {
                 }));
             }
         }
+        picture
+    }
+
+    /// One that Ferestre has as a file, such as a game's artwork. Nobody is asked
+    /// for it.
+    pub fn of_file(self: &Rc<Self>, path: &Path, place: Place) -> gtk::Picture {
+        let picture = blank(place);
+        let key = (path.to_path_buf(), place);
+        if let Some(texture) = self.files.borrow().get(&key) {
+            show(&picture, texture);
+            return picture;
+        }
+        let (own, waiting) = (Rc::downgrade(self), picture.downgrade());
+        let (path, scale) = (path.to_path_buf(), self.scale.get());
+        glib::spawn_future_local(async move {
+            let read = gio::spawn_blocking(move || read(&path, place, scale)).await;
+            let Some(texture) = read.ok().flatten() else {
+                return;
+            };
+            if let Some(picture) = waiting.upgrade() {
+                show(&picture, &texture);
+            }
+            if let Some(own) = own.upgrade() {
+                own.files.borrow_mut().insert(key, texture);
+            }
+        });
         picture
     }
 
@@ -193,7 +216,18 @@ impl Pictures {
     /// For another game, which may be another Player's.
     pub fn forget(&self) {
         self.known.borrow_mut().clear();
+        self.files.borrow_mut().clear();
     }
+}
+
+fn blank(place: Place) -> gtk::Picture {
+    gtk::Picture::builder()
+        .css_classes([place.class()])
+        .overflow(gtk::Overflow::Hidden)
+        .content_fit(gtk::ContentFit::Contain)
+        .can_target(false)
+        .visible(false)
+        .build()
 }
 
 fn show(picture: &gtk::Picture, texture: &gdk::Texture) {

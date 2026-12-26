@@ -153,7 +153,7 @@ def outside(options):
             subprocess.run(['systemctl', '--user', 'stop', unit + '.service'], stderr=subprocess.DEVNULL)
             if options.keep:
                 Path(options.keep).mkdir(parents=True, exist_ok=True)
-                for log in Path(tmp).glob('*.log'):
+                for log in (*Path(tmp).glob('*.log'), *Path(tmp).glob('*.png')):
                     shutil.copy(log, options.keep)
 
 
@@ -1087,14 +1087,18 @@ exec {overlay} "$@" >> {events} 2>> {session.root}/overlay.log
             except AssertionError:      # It does not know the game yet.
                 pass
         time.sleep(.5)
-        # Suspend is in the middle of Session's card.
-        left, top, width, _ = opened['widgets']['Session']
-        pointer.absolute(left + width // 2, top + 215, None)
+        left, top, width, height = opened['suspend']
+        pointer.absolute(left + width // 2, top + height // 2, None)
         time.sleep(.2)
         pointer.button(True)
         time.sleep(.08)
         pointer.button(False)
-        return wait(lambda: after('closed'), 'the bar closes', limit=5)['reason']
+        try:
+            return wait(lambda: after('closed'), 'the bar closes', limit=5)['reason']
+        except AssertionError:
+            import suspend_window
+            suspend_window.screenshot(session, session.root / 'bar.png')
+            raise
     for number in range(1, 4):
         why = press_suspend()
         check(f'Suspend in the bar is pressed ({number})', why == 'suspend', why)
