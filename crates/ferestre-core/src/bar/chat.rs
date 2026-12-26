@@ -59,7 +59,7 @@ fn forget_within(
     };
     // If the bar does not answer, the chat may still not be open.
     if let Some(Err(error)) = runtime_dir.map(|dir| end(dir, why)) {
-        eprintln!("the in-game bar did not end its chat: {error}");
+        eprintln!("the in-game bar did not close Discord: {error}");
     }
     let deadline = Instant::now() + limit;
     loop {

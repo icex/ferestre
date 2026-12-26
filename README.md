@@ -186,7 +186,7 @@ Results such as "Starting…" or a finished install appear together in the botto
 
 To find another player, type a name in the search field and press **Enter** or **Search Xbox for "..."** below your own matches. Choose somebody to see their profile, and **Add friend** there to send a friend request. Nothing is sent to Xbox while you type.
 
-Open a one-to-one chat in **Friends** in Ferestre or the in-game bar. Type up to 256 characters and press **Enter** or **Send**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
+Open a one-to-one chat in **Friends** in Ferestre or with **Chat** in the in-game bar. Type up to 256 characters and press **Enter** or **Send**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
 
 ### Pause or resume a download
 
@@ -225,7 +225,7 @@ Text entry, destination selection, installation, queues and confirmation dialogs
 
 Press the controller's **Xbox** or **PS** button during a game. On X11 **Super+Shift+G** opens the bar too; on Wayland set a shortcut up in **Settings → In-game bar (experimental)**. The bar shows the game's volume, its frame rate, your achievements and which friends are online, and has Discord and Xbox chat. Pin the frame rate to keep it on screen while you play. It works on KDE Plasma, GNOME, Sway and X11.
 
-The bar is experimental. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how chat and calls treat your microphone and sign-ins, and where it does not work.
+The bar is experimental. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how Discord and its calls treat your microphone and sign-ins, and where it does not work.
 
 ### Update Ferestre and its runtime
 
@@ -326,7 +326,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Updates](docs/UPDATES.md) | Signed application/runtime updates and recovery |
 | [Desktop integration](docs/DESKTOP-INTEGRATION.md) | HDR, scaling, refresh rate, window controls and performance helpers |
 | [Accounts](docs/ACCOUNTS.md) | Sign-in, Store/Player selection, saves and sign-out |
-| [In-game bar](docs/IN-GAME-BAR.md) | Experimental: opening the bar over a game, its controls, chat and calls, and where it works |
+| [In-game bar](docs/IN-GAME-BAR.md) | Experimental: opening the bar over a game, its controls, Xbox chats, Discord and calls, and where it works |
 | [Online presence](docs/PRESENCE.md) | What Xbox friends see while you play |
 | [Neural rendering](docs/NEURAL-RENDERING.md) | Experimental DLSS 5 neural rendering on RX 9000 cards, per game |
 | [Pinned source forks](docs/SOURCES.md) | Component repositories, commits and source verification |

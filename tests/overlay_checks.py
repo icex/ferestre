@@ -25,7 +25,7 @@ from overlay_session import SLOW, rest, until
 from overlay_widgets import (ACHIEVEMENTS, BOATS, COLOURS, FRIENDS, HERE, HERON, LAMP, MILES, OWL, PADS, READY, Bar,
                              draw, listing, now, people)
 
-PARTS = {'Ferestre bar', 'Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Chat', 'Settings'}
+PARTS = {'Ferestre bar', 'Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Discord', 'Settings'}
 WIDE = '{width}x{height}'
 # What is around the badge of LAMP, and what a locked achievement's picture
 # makes of the badge of MILES.
@@ -96,6 +96,12 @@ class Tree:
         kind = self.Atspi.StateType
         return [states.contains(kind.SENSITIVE) for node, states in self.nodes()
                 if node.get_name() == name and states.contains(kind.SHOWING) and node.get_role_name() != 'label']
+
+    def lit(self):
+        """The buttons of the bar whose widget is open, by what they say of it."""
+        kind = self.Atspi.StateType
+        return {node.get_name() for node, states in self.nodes()
+                if states.contains(kind.EXPANDED) and states.contains(kind.SHOWING)}
 
     def unnamed(self):
         """What can have the focus and says nothing."""
@@ -288,7 +294,7 @@ def names(rig):
     unnamed = tree.unnamed()
     rig.check('everything that takes the focus has a name', not unnamed, unnamed)
     found = tree.names()
-    want = {'Resume', 'Menu', 'Session', 'Chat', 'Settings', 'Close Friends', 'Game volume'}
+    want = {'Resume', 'Menu', 'Session', 'Chat', 'Discord', 'Settings', 'Close Friends', 'Game volume'}
     rig.check('a screen reader finds the parts', want <= found, want - found)
     rig.close()
     # Small headings are grey beside the white of what they are about.
@@ -701,7 +707,7 @@ def lists(rig):
 
     # A client from before these lists.
     rig.state(people={'support': 'TooOld'}, achievements=listing('too-old'))
-    shown = lambda: tree.names() & {'Friends', 'Achievements', 'Close Friends', 'Close Achievements'}
+    shown = lambda: tree.names() & {'Friends', 'Chat', 'Achievements', 'Close Friends', 'Close Achievements'}
     rig.check('without a client for them they have no place on the bar', soon(lambda: not shown()), shown())
     rig.check('and the focus is not lost with them', soon(lambda: tree.where()[0] in ('Ferestre bar', 'Session')),
               tree.where())
@@ -728,19 +734,19 @@ def chat(rig):
     rig.open()
     rest(.4)
     rig.check('the chat is not started for nothing', not rig.heard(), rig.heard())
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat window', lambda: heard('show'), 5)
     hello, place = heard('hello')[0], heard('place')[-1]
     rig.check('it is told who plays and where', hello['version'] == 1 and hello['player'] == 'p1'
               and hello['display'] == ('x11' if rig.args.session in ('x11', 'gnome') else 'layer'), hello)
     rig.close()
     opened = rig.open()
-    x, y, width, height = opened['widgets']['Chat']
+    x, y, width, height = opened['widgets']['Discord']
     scale = opened['scale']
     inside = (place['x'] * scale >= x and place['y'] * scale > y + 30 * scale
               and (place['x'] + place['width']) * scale <= x + width
               and (place['y'] + place['height']) * scale <= y + height)
-    rig.check('its place is inside the widget', inside and place['width'] > 300, (place, opened['widgets']['Chat']))
+    rig.check('its place is inside the widget', inside and place['width'] > 300, (place, opened['widgets']['Discord']))
     rig.check('it is hidden with the bar and shown again', [line['cmd'] for line in heard('show', 'hide')]
               == ['show', 'hide', 'show'], heard('show', 'hide'))
 
@@ -783,7 +789,7 @@ def chat(rig):
               heard('focus'))
     rig.pad.press('b')
     rest(.2)
-    rig.check('B leaves the chat', tree.focus() == 'Chat' and heard('focus')[-1] == {'cmd': 'focus', 'on': False},
+    rig.check('B leaves the chat', tree.focus() == 'Discord' and heard('focus')[-1] == {'cmd': 'focus', 'on': False},
               (tree.focus(), heard('focus')))
     rig.check('the game got none of it', not [line for line in log(rig)[start:] if line.startswith(('key', 'button'))],
               log(rig)[start:])
@@ -844,7 +850,7 @@ def chat(rig):
     rig.say(event='close-request')
     rest(.3)
     rig.check('Esc in the chat only leaves it', heard('focus')[-1] == {'cmd': 'focus', 'on': False}
-              and 'Chat' in rig.now_open() and not heard('hide'), (heard('focus', 'hide'), rig.now_open()))
+              and 'Discord' in rig.now_open() and not heard('hide'), (heard('focus', 'hide'), rig.now_open()))
     rig.close()
     rig.open()
     clear()
@@ -858,8 +864,8 @@ def chat(rig):
     rig.start(FERESTRE_CHAT='/missing/ferestre-chat')
     rig.open()
     rest(.3)
-    if 'Chat' not in rig.now_open():
-        rig.tab('Chat')
+    if 'Discord' not in rig.now_open():
+        rig.tab('Discord')
     rest(.3)
     rig.check('without the program it says so', any('not installed' in (n or '') for n in tree.names()), tree.names())
     rig.close()
@@ -868,8 +874,8 @@ def chat(rig):
 def to_chat(rig):
     """Opens the bar with the chat in it, and goes into the chat."""
     opened = rig.open()
-    if 'Chat' not in rig.now_open():
-        rig.tab('Chat')
+    if 'Discord' not in rig.now_open():
+        rig.tab('Discord')
     until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
     for _ in range(8):
         rig.pad.press('rb')
@@ -971,7 +977,7 @@ def microphone(rig):
     (rig.chat / 'heard').write_text('')
     rig.start()
     rig.open()
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
     rig.close()
     rest(.5)
@@ -1026,7 +1032,7 @@ def kept_out(rig):
     (rig.chat / 'heard').write_text('')
     rig.start()
     rig.open()
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
     rig.say(**CALL)
     rig.close()
@@ -1035,12 +1041,12 @@ def kept_out(rig):
     rig.open()
     rest(.3)
     found = tree.names()
-    rig.check('the widget says that the chat cannot open there', 'The chat can\'t open over this game' in found, found)
+    rig.check('the widget says that the chat cannot open there', 'Discord can\'t open over this game' in found, found)
     rig.check('and that the call goes on', {'Mute the microphone', 'Hang up'} <= found
               and any('The call goes on' in (name or '') for name in found), found)
     rig.shot('chat-kept-out')
     rig.pad.press(*['rb'] * 7)
-    rig.click(rig.opened['widgets']['Chat'])
+    rig.click(rig.opened['widgets']['Discord'])
     rest(.3)
     rig.say(event='focused')
     rest(.5)
@@ -1113,7 +1119,7 @@ def players(rig):
     rig.launch(id='00000000000000f2', player='p1', name='First')
     rig.open()
     found = tree.names()
-    rig.check('during a call it asks first', 'Hang up and open the chat' in found and 'Hang up' in found, found)
+    rig.check('during a call it asks first', 'Hang up and open Discord' in found and 'Hang up' in found, found)
     rig.check('and shows neither chat', not any(line['cmd'] in ('show', 'hello', 'hangup', 'quit') for line in told(rig)),
               told(rig))
     rig.shot('chat-other-player')
@@ -1124,7 +1130,7 @@ def players(rig):
     rest(.4)
     (rig.chat / 'heard').write_text('')
     for _ in range(12):
-        if tree.focus() == 'Hang up and open the chat':
+        if tree.focus() == 'Hang up and open Discord':
             break
         rig.pad.press('rb')
     rig.pad.press('a')
@@ -1459,14 +1465,14 @@ def unlocking(rig):
     (rig.chat / 'heard').write_text('')
     rig.start()
     rig.open()
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat window', lambda: heard('show'), 5)
     rig.say(event='call', site='discord', state='active', muted=False)
     rig.close()
     # The call has buttons of its own now, and Chat's has moved.
     rig.open()
-    rig.tab('Chat')
-    until('the chat to be closed', lambda: 'Chat' not in rig.now_open(), 5)
+    rig.tab('Discord')
+    until('the chat to be closed', lambda: 'Discord' not in rig.now_open(), 5)
     rig.close()
     rig.check('without a lock the chat hears of none', not heard('lock'), heard('lock'))
     (rig.chat / 'heard').write_text('')
@@ -1936,7 +1942,7 @@ def workers(rig):
     rig.game = rig.scene('workers-old', third.dir)
     toggle(rig, env)
     opened(rig, 'command')
-    lists_ = {'Friends', 'Achievements', 'Close Friends', 'Close Achievements'}
+    lists_ = {'Friends', 'Chat', 'Achievements', 'Close Friends', 'Close Achievements'}
     rig.check('an older client: neither list has a place on the bar', soon(lambda: not tree.names() & lists_),
               tree.names())
     rig.tab('Settings')
@@ -2279,7 +2285,7 @@ def minimizing_call(rig):
     until('the launch', lambda: one.said, 5)
     rig.game = rig.scene('before', one.dir)
     rig.open()
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat window', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
     rig.say(**CALL)
     rig.close()
@@ -2440,7 +2446,7 @@ def two_players(rig):
     until('the launches', lambda: one.said and two.said, 5)
     rig.game = rig.scene('one', one.dir)
     rig.open()
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
     rig.say(event='call', site='discord', state='active', muted=False)
     rig.close()
@@ -2472,7 +2478,7 @@ def next_game(rig):
     until('the launch', lambda: launch.said, 5)
     rig.game = rig.scene('first', launch.dir)
     rig.open()
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat', lambda: any(line['cmd'] == 'show' for line in told(rig)), 5)
     rig.say(**CALL)
     rig.close()
@@ -2532,7 +2538,7 @@ def signed_out(rig):
     running = lambda: subprocess.run(['pgrep', '-f', 'fake_chat.py'], stdout=subprocess.DEVNULL).returncode == 0
     toggle(rig, env)
     opened(rig, 'command')
-    rig.tab('Chat')
+    rig.tab('Discord')
     until('the chat', lambda: 'show' in commands(), 5)
     rig.say(event='call', site='discord', state='active', muted=False)
     until('the lists', lambda: kept_() == ['5.json', 'people-friends.json'], 10)

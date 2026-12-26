@@ -18,19 +18,20 @@ pub enum Kind {
     Performance,
     Achievements,
     Friends,
-    Chat,
+    /// Saved under the name that it had first.
+    #[serde(rename = "chat")]
+    Discord,
     Settings,
 }
 
 impl Kind {
-    /// In the order of the bar's icons.
     pub const ALL: [Kind; 7] = [
         Kind::Session,
         Kind::Audio,
         Kind::Performance,
         Kind::Achievements,
         Kind::Friends,
-        Kind::Chat,
+        Kind::Discord,
         Kind::Settings,
     ];
 
@@ -41,7 +42,7 @@ impl Kind {
             Kind::Performance => "Performance",
             Kind::Achievements => "Achievements",
             Kind::Friends => "Friends",
-            Kind::Chat => "Chat",
+            Kind::Discord => "Discord",
             Kind::Settings => "Settings",
         }
     }
@@ -53,15 +54,59 @@ impl Kind {
             Kind::Performance => "performance",
             Kind::Achievements => "achievements",
             Kind::Friends => "friends",
-            Kind::Chat => "chat",
+            Kind::Discord => "discord",
             Kind::Settings => "settings",
         }
     }
 
-    /// Settings has nothing to watch, and the chat is another program's
+    /// Settings has nothing to watch, and Discord is another program's
     /// window, which would keep taking clicks.
     pub fn can_pin(self) -> bool {
-        !matches!(self, Kind::Settings | Kind::Chat)
+        !matches!(self, Kind::Settings | Kind::Discord)
+    }
+}
+
+/// An icon of the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tab {
+    Of(Kind),
+    /// The chats in Friends.
+    Chats,
+}
+
+impl Tab {
+    /// In the order of the bar.
+    pub const ALL: [Tab; 8] = [
+        Tab::Of(Kind::Session),
+        Tab::Of(Kind::Audio),
+        Tab::Of(Kind::Performance),
+        Tab::Of(Kind::Achievements),
+        Tab::Of(Kind::Friends),
+        Tab::Chats,
+        Tab::Of(Kind::Discord),
+        Tab::Of(Kind::Settings),
+    ];
+
+    /// The widget that it opens.
+    pub fn kind(self) -> Kind {
+        match self {
+            Tab::Of(kind) => kind,
+            Tab::Chats => Kind::Friends,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::Of(kind) => kind.title(),
+            Tab::Chats => "Chat",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tab::Of(kind) => kind.icon(),
+            Tab::Chats => "chat",
+        }
     }
 }
 
@@ -128,7 +173,7 @@ pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
         Kind::Performance => (width, 236),
         Kind::Achievements => (width, (room - friends).clamp(LEAST, 420)),
         Kind::Friends => (width, friends),
-        Kind::Chat => (440, 640),
+        Kind::Discord => (440, 640),
         Kind::Settings => (width, 300),
     };
     if !compact {
@@ -137,7 +182,7 @@ pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
     // Wider, as it is alone, and as tall as there is room for if it scrolls.
     let room = area.height - BAR_TOP - BAR_HEIGHT - GAP - HINTS;
     let height = match kind {
-        Kind::Achievements | Kind::Friends | Kind::Chat => 560,
+        Kind::Achievements | Kind::Friends | Kind::Discord => 560,
         _ => height,
     };
     (480.min(area.width - 2 * margin), height.min(room))
@@ -158,7 +203,7 @@ pub fn default_place(kind: Kind, area: Rect) -> (i32, i32) {
         Kind::Session => (right, margin),
         Kind::Friends => (right, margin + below(Kind::Session)),
         Kind::Achievements => (right, margin + below(Kind::Session) + below(Kind::Friends)),
-        Kind::Chat => (
+        Kind::Discord => (
             // Left of the column on the right.
             right - size(Kind::Session, area).0 - GAP,
             ((area.height - height) / 2).max(BAR_TOP + BAR_HEIGHT + GAP),
@@ -166,7 +211,7 @@ pub fn default_place(kind: Kind, area: Rect) -> (i32, i32) {
         Kind::Settings => (
             // Beside the chat, whose window would be over it.
             ((area.width - width) / 2)
-                .min(default_place(Kind::Chat, area).0 - GAP - width)
+                .min(default_place(Kind::Discord, area).0 - GAP - width)
                 .max(margin),
             BAR_TOP + BAR_HEIGHT + GAP,
         ),
@@ -368,9 +413,10 @@ mod tests {
             let area = area(width, height);
             assert!(!is_compact(area));
             let bar = Rect {
-                x: (width - 700) / 2,
+                // With a call and a battery on it.
+                x: (width - 800) / 2,
                 y: BAR_TOP,
-                width: 700,
+                width: 800,
                 height: BAR_HEIGHT,
             };
             // Settings opens under the bar for a moment, over anything.
@@ -437,6 +483,46 @@ mod tests {
     }
 
     #[test]
+    fn discord_has_its_place_from_when_it_was_called_chat() {
+        let dir = std::env::temp_dir().join(format!("overlay-older-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bar.json");
+        let older = br#"{"screens":{"1920x1080":{"open":["session","friends","chat"],
+            "places":{"chat":[700,90],"friends":[5,6]},"current":"chat"}},
+            "pinned":["friends"],"keep_focus":["A"],"minimized":{}}"#;
+        std::fs::write(&path, older).unwrap();
+        let mut store = Store::open(Some(path.clone()));
+        assert_eq!(store.saved.pinned, [Kind::Friends].into());
+        assert!(store.saved.needs_keep_focus("A", "1"));
+        let screen = store.screen(area(1920, 1080));
+        let open = [Kind::Session, Kind::Friends, Kind::Discord];
+        assert_eq!(screen.open, open.into());
+        assert_eq!(screen.places[&Kind::Discord], (700, 90));
+        assert_eq!(screen.current, Some(Kind::Discord));
+        // And the version before can still read what this one writes.
+        store.save();
+        let read = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+        assert_eq!(read(&std::fs::read(&path).unwrap()), read(older));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chat_is_an_icon_of_friends_and_discord_has_its_own() {
+        let titles: Vec<_> = Tab::ALL.iter().map(|tab| tab.title()).collect();
+        let chat = titles.iter().position(|title| *title == "Chat").unwrap();
+        assert_eq!(titles[chat - 1..=chat + 1], ["Friends", "Chat", "Discord"]);
+        assert_eq!(Tab::Chats.kind(), Kind::Friends);
+        assert_eq!(Tab::Chats.icon(), "chat");
+        assert_ne!(Kind::Discord.icon(), "chat");
+        // Each widget has one of its own, in the same order.
+        let own = Tab::ALL.iter().filter_map(|tab| match tab {
+            Tab::Of(kind) => Some(*kind),
+            Tab::Chats => None,
+        });
+        assert!(own.eq(Kind::ALL));
+    }
+
+    #[test]
     fn a_game_is_marked_for_good_only_after_two_launches() {
         let mut saved = Saved::default();
         saved.saw_minimize("A", "1");
@@ -457,7 +543,7 @@ mod tests {
             let area = area(width, height);
             let right = default_place(Kind::Settings, area).0 + size(Kind::Settings, area).0;
             assert!(
-                right < default_place(Kind::Chat, area).0,
+                right < default_place(Kind::Discord, area).0,
                 "{width}x{height}"
             );
         }

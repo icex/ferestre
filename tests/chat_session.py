@@ -120,7 +120,7 @@ class Chat:
         return self.child.wait(30)
 
 
-SMALL = '"Ferestre chat": ("io.github.icex.ferestre"'
+SMALL = '"Discord in Ferestre": ("io.github.icex.ferestre"'
 
 # A desktop's notification service, which writes down what it is told.
 NOTIFIER = '''
@@ -392,7 +392,7 @@ class World:
         """Ends the connection of the chat's window to the display, as when
         that crashes."""
         tree = subprocess.run(['xwininfo', '-root', '-tree'], env=self.env, capture_output=True, text=True).stdout
-        window = re.search(rf'(0x[0-9a-f]+) "Ferestre chat".* {size}', tree).group(1)
+        window = re.search(rf'(0x[0-9a-f]+) "Discord in Ferestre".* {size}', tree).group(1)
         screen = self.screen()
         screen.create_resource_object('window', int(window, 16)).kill_client()
         screen.sync()

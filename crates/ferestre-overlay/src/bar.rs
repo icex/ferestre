@@ -583,11 +583,15 @@ impl Bar {
         match act {
             Act::Close(reason) => self.request_close(reason),
             Act::Request(request) => self.links.sources.request(request),
-            Act::Toggle(kind) => {
-                emit(json!({"event": "pressed", "button": kind.title()}));
+            Act::Toggle(tab) => {
+                emit(json!({"event": "pressed", "button": tab.title()}));
                 self.leave_chat();
-                self.ui.toggle(kind);
+                self.ui.toggle(tab);
                 self.start_chat_if_shown();
+            }
+            Act::Hide(kind) => {
+                self.leave_chat();
+                self.ui.hide(kind);
             }
             Act::Open(kind) => {
                 self.ui.show(kind);
@@ -1108,7 +1112,7 @@ impl Bar {
         if self.keep_focus.get() {
             Some("This game minimizes itself as soon as another window has the keyboard.")
         } else if side.chat.is_some() && side.display != self.display() {
-            Some("The call started in another game. The chat can open here once it is over.")
+            Some("The call started in another game. Discord can open here once it is over.")
         } else {
             None
         }
@@ -1146,7 +1150,7 @@ impl Bar {
     fn start_chat_if_shown(self: &Rc<Self>) {
         if self.phase.get() == Phase::Closed
             || *self.ui.chat_phase.borrow() != ChatPhase::Off
-            || !self.ui.visible().contains(&Kind::Chat)
+            || !self.ui.visible().contains(&Kind::Discord)
         {
             return;
         }
@@ -1174,7 +1178,7 @@ impl Bar {
             }
             Err(error) => {
                 self.chat_is_unavailable(if error.kind() == std::io::ErrorKind::NotFound {
-                    "Ferestre's chat program is not installed.".to_string()
+                    "Ferestre's program for Discord is not installed.".to_string()
                 } else {
                     format!("It did not start: {error}.")
                 });

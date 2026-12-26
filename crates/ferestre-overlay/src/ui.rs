@@ -14,7 +14,7 @@ use crate::chat::{CallState, ToChat};
 use crate::draw::{self, icon, Icon, Tip};
 use crate::game::Rect;
 use crate::keyboard::{Keyboard, ENTER, ERASE};
-use crate::layout::{self, Kind, Store};
+use crate::layout::{self, Kind, Store, Tab};
 use crate::nav::{self, Way};
 use crate::pads::{Family, Press};
 use crate::people::{self, People, Seen};
@@ -82,7 +82,7 @@ impl Frame {
         });
         let (close, _) = icon_button(&format!("Close {}", kind.title()), "close", 18);
         let send = acts.clone();
-        close.connect_clicked(move |_| send(Act::Toggle(kind)));
+        close.connect_clicked(move |_| send(Act::Hide(kind)));
         buttons.append(&close);
         let title_bar = gtk::CenterBox::builder()
             .css_classes(["title-bar"])
@@ -163,7 +163,7 @@ pub struct Ui {
     /// The game's part of the window.
     area: Cell<Rect>,
     home: gtk::Box,
-    tabs: BTreeMap<Kind, gtk::Button>,
+    tabs: BTreeMap<Tab, gtk::Button>,
     menu_button: gtk::Button,
     resume: gtk::Button,
     calls: gtk::Box,
@@ -235,7 +235,7 @@ impl Ui {
             (Kind::Performance, performance.root.clone()),
             (Kind::Achievements, achievements.root.clone()),
             (Kind::Friends, friends_body),
-            (Kind::Chat, chat_room.root.clone()),
+            (Kind::Discord, chat_room.root.clone()),
             (Kind::Settings, settings.root.clone()),
         ]
         .into_iter()
@@ -268,11 +268,11 @@ impl Ui {
         home.append(&menu_button);
         home.append(&resume);
         let strip = gtk::Box::builder().css_classes(["tabs"]).build();
-        let tabs: BTreeMap<_, _> = Kind::ALL
+        let tabs: BTreeMap<_, _> = Tab::ALL
             .iter()
-            .map(|kind| {
+            .map(|tab| {
                 let face = gtk::Overlay::new();
-                face.set_child(Some(&icon(kind.icon(), 23).area));
+                face.set_child(Some(&icon(tab.icon(), 23).area));
                 let line = gtk::Box::builder()
                     .css_classes(["tab-line"])
                     .halign(gtk::Align::Center)
@@ -280,12 +280,12 @@ impl Ui {
                     .build();
                 face.add_overlay(&line);
                 let button = gtk::Button::builder().child(&face).build();
-                name(&button, kind.title());
-                send(&button, Act::Toggle(*kind));
-                if *kind != Kind::Settings {
+                name(&button, tab.title());
+                send(&button, Act::Toggle(*tab));
+                if tab.kind() != Kind::Settings {
                     strip.append(&button);
                 }
-                (*kind, button)
+                (*tab, button)
             })
             .collect();
         home.append(&strip);
@@ -301,7 +301,7 @@ impl Ui {
         battery.append(&battery_text);
         battery.set_visible(false);
         home.append(&battery);
-        home.append(&tabs[&Kind::Settings]);
+        home.append(&tabs[&Tab::Of(Kind::Settings)]);
 
         let menu = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -530,6 +530,32 @@ impl Ui {
         }
     }
 
+    /// Which icon stands for a widget now. Friends has two.
+    fn tab_of(&self, kind: Kind) -> Tab {
+        if kind == Kind::Friends && self.people.is_on_chats() {
+            Tab::Chats
+        } else {
+            Tab::Of(kind)
+        }
+    }
+
+    fn tab(&self, kind: Kind) -> &gtk::Button {
+        &self.tabs[&self.tab_of(kind)]
+    }
+
+    fn is_lit(&self, tab: Tab) -> bool {
+        self.visible().contains(&tab.kind()) && self.tab_of(tab.kind()) == tab
+    }
+
+    fn mark_tabs(&self) {
+        for (tab, button) in &self.tabs {
+            let lit = self.is_lit(*tab);
+            button.set_visible(!self.is_left_out(tab.kind()));
+            set_class(button, "shown-tab", lit);
+            button.update_state(&[gtk::accessible::State::Expanded(Some(lit))]);
+        }
+    }
+
     /// The widgets on the page now, in the order of the bar.
     pub fn visible(&self) -> Vec<Kind> {
         let area = self.area.get();
@@ -640,8 +666,11 @@ impl Ui {
     fn apply(&self) {
         let area = self.area.get();
         let visible = self.visible();
+        if !visible.contains(&Kind::Friends) {
+            self.stop_typing();
+        }
+        self.mark_tabs();
         for (kind, frame) in &self.frames {
-            self.tabs[kind].set_visible(!self.is_left_out(*kind));
             if self.away.borrow().contains(kind) {
                 continue;
             }
@@ -653,8 +682,6 @@ impl Ui {
                 self.root.move_(&frame.root, f64::from(x), f64::from(y));
             }
             frame.root.set_visible(shown);
-            set_class(&self.tabs[kind], "shown-tab", shown);
-            self.tabs[kind].update_state(&[gtk::accessible::State::Expanded(Some(shown))]);
         }
         let home_x = f64::from(self.centred(&self.home));
         let top = area.y + layout::BAR_TOP.min(area.height / 20);
@@ -727,7 +754,7 @@ impl Ui {
         let typed_in = if self.searching.get() {
             Kind::Friends
         } else {
-            Kind::Chat
+            Kind::Discord
         };
         if !self.keyboard.is_shown() || !self.visible().contains(&typed_in) {
             return;
@@ -784,8 +811,8 @@ impl Ui {
             ("Menu", self.menu_button.clone().upcast()),
             ("Resume", self.resume.clone().upcast()),
         ];
-        for (kind, tab) in &self.tabs {
-            buttons.push((kind.title(), tab.clone().upcast()));
+        for (tab, button) in &self.tabs {
+            buttons.push((tab.title(), button.clone().upcast()));
         }
         (self.home.clone().upcast(), buttons)
     }
@@ -798,7 +825,7 @@ impl Ui {
     pub fn chat_place(&self) -> Option<graphene::Rect> {
         let hole = &self.chat_room.hole;
         (self.shown.get()
-            && self.visible().contains(&Kind::Chat)
+            && self.visible().contains(&Kind::Discord)
             && *self.chat_phase.borrow() == ChatPhase::Ready)
             .then(|| hole.compute_bounds(&self.window()?))
             .flatten()
@@ -1018,7 +1045,7 @@ impl Ui {
             Some(Region::Home) => self.focus().is_some_and(|focus| {
                 self.tabs
                     .iter()
-                    .any(|(k, t)| focus == *t && self.is_left_out(*k))
+                    .any(|(tab, button)| focus == *button && self.is_left_out(tab.kind()))
             }),
             _ => false,
         };
@@ -1064,14 +1091,14 @@ impl Ui {
             if let Some(widget) = all.get(place).or(all.last()) {
                 widget.grab_focus();
             } else {
-                self.tabs[&kind].grab_focus();
-                if kind == Kind::Chat {
+                self.tab(kind).grab_focus();
+                if kind == Kind::Discord {
                     // It is there now, and the player was waiting in it. Its
                     // window first has to be told where to go.
                     self.later(|ui| {
-                        let tab = ui.tabs[&Kind::Chat].upcast_ref::<gtk::Widget>();
+                        let tab = ui.tab(Kind::Discord).upcast_ref::<gtk::Widget>();
                         if ui.focus().as_ref() == Some(tab) {
-                            ui.enter(Kind::Chat);
+                            ui.enter(Kind::Discord);
                         }
                     });
                 }
@@ -1098,7 +1125,7 @@ impl Ui {
                     None => self.friends.render(&state, &self.acts),
                 }
             }
-            Kind::Chat => {
+            Kind::Discord => {
                 self.chat_room
                     .render(&self.chat_phase.borrow(), &self.call.borrow(), &self.acts)
             }
@@ -1201,8 +1228,8 @@ impl Ui {
             }
             name(&self.calls, &call_text(&call));
         }
-        if self.is_watched(Kind::Chat) {
-            self.render(Kind::Chat);
+        if self.is_watched(Kind::Discord) {
+            self.render(Kind::Discord);
         }
         if self.shown.get() {
             self.apply();
@@ -1234,13 +1261,33 @@ impl Ui {
 
     // What the player does.
 
-    pub fn toggle(&self, kind: Kind) {
+    pub fn toggle(&self, tab: Tab) {
         self.tip.set_place(None);
-        if self.visible().contains(&kind) {
-            self.hide(kind);
-        } else {
-            self.show(kind);
+        if self.is_lit(tab) {
+            return self.hide(tab.kind());
         }
+        self.show_tab(tab);
+        if tab == Tab::Chats {
+            // To all of them, whichever was open the last time.
+            self.people.turn_to(true);
+            // It has to be on screen before it can have the focus.
+            self.later(|ui| {
+                if ui.is_lit(Tab::Chats) && ui.has_people() {
+                    ui.people.enter_chats();
+                }
+            });
+        }
+    }
+
+    /// Shows what an icon is for. Friends stays on its page if that is one of
+    /// the icon's.
+    fn show_tab(&self, tab: Tab) {
+        let kind = tab.kind();
+        if self.tab_of(kind) != tab {
+            self.stop_typing();
+            self.people.turn_to(tab == Tab::Chats);
+        }
+        self.show(kind);
     }
 
     pub fn show(&self, kind: Kind) {
@@ -1259,7 +1306,7 @@ impl Ui {
         self.watch();
     }
 
-    fn hide(&self, kind: Kind) {
+    pub fn hide(&self, kind: Kind) {
         let area = self.area.get();
         {
             let mut store = self.store.borrow_mut();
@@ -1269,7 +1316,7 @@ impl Ui {
             store.save();
         }
         if self.region() == Some(Region::Widget(kind)) {
-            self.tabs[&kind].grab_focus();
+            self.tab(kind).grab_focus();
         }
         self.apply();
         self.watch();
@@ -1322,7 +1369,7 @@ impl Ui {
         }
         if self.region() == Some(Region::Widget(Kind::Settings)) {
             // Its button goes away.
-            self.tabs[&Kind::Settings].grab_focus();
+            self.tab(Kind::Settings).grab_focus();
         }
         self.render(Kind::Settings);
     }
@@ -1398,7 +1445,7 @@ impl Ui {
     /// The widget the player is in, or the last one shown.
     fn current(&self) -> Option<Kind> {
         if self.in_chat.get() {
-            return Some(Kind::Chat);
+            return Some(Kind::Discord);
         }
         match self.region() {
             Some(Region::Widget(kind)) => Some(kind),
@@ -1424,7 +1471,7 @@ impl Ui {
 
     fn enter(&self, kind: Kind) {
         self.raise(kind);
-        if kind == Kind::Chat && *self.chat_phase.borrow() == ChatPhase::Ready {
+        if kind == Kind::Discord && *self.chat_phase.borrow() == ChatPhase::Ready {
             (self.acts)(Act::FocusChat);
             return;
         }
@@ -1440,7 +1487,7 @@ impl Ui {
             .or(inside.first());
         match first {
             Some(widget) => widget.grab_focus(),
-            None => self.tabs[&kind].grab_focus(),
+            None => self.tab(kind).grab_focus(),
         };
     }
 
@@ -1450,15 +1497,16 @@ impl Ui {
         let kinds = self.visible();
         let current = self.current();
         if layout::is_compact(self.area.get()) {
-            let mut all = Kind::ALL.to_vec();
-            all.retain(|kind| !self.is_left_out(*kind));
+            let mut all = Tab::ALL.to_vec();
+            all.retain(|tab| !self.is_left_out(tab.kind()));
             let now = current.or(kinds.first().copied());
-            let next = match now.and_then(|now| all.iter().position(|kind| *kind == now)) {
+            let now = now.map(|now| self.tab_of(now));
+            let next = match now.and_then(|now| all.iter().position(|tab| *tab == now)) {
                 Some(at) => (at as isize + by).rem_euclid(all.len() as isize) as usize,
                 None => 0,
             };
-            self.show(all[next]);
-            let ui_kind = all[next];
+            self.show_tab(all[next]);
+            let ui_kind = all[next].kind();
             // It has to be on screen before it can have the focus.
             self.later(move |ui| ui.enter(ui_kind));
             return;
@@ -1470,7 +1518,7 @@ impl Ui {
             .map_or(0, |at| at as isize + 1);
         match (at + by).rem_euclid(count) {
             0 => {
-                let tab = current.map_or(&self.resume, |kind| &self.tabs[&kind]);
+                let tab = current.map_or(&self.resume, |kind| self.tab(kind));
                 tab.grab_focus();
             }
             next => self.enter(kinds[next as usize - 1]),
@@ -1530,8 +1578,8 @@ impl Ui {
                 let own = self
                     .tabs
                     .iter()
-                    .find(|(_, tab)| **tab == focus)
-                    .map(|(kind, _)| *kind)
+                    .find(|(_, button)| **button == focus)
+                    .map(|(tab, _)| tab.kind())
                     .filter(|kind| visible.contains(kind));
                 if let Some(kind) = own.or(visible.first().copied()) {
                     self.enter(kind);
@@ -1553,7 +1601,7 @@ impl Ui {
                 match next {
                     Some(index) => self.enter(others[index].0),
                     None if way == Way::Up => {
-                        self.tabs[&kind].grab_focus();
+                        self.tab(kind).grab_focus();
                     }
                     None => {}
                 }
@@ -1625,10 +1673,20 @@ impl Ui {
         self.place(kind, (x + dx * STEP, y + dy * STEP));
     }
 
-    fn hide_keyboard(&self) {
-        if self.searching.replace(false) {
+    /// Puts the keyboard away if it is there for Friends. The focus stays with
+    /// what the player pressed.
+    fn stop_typing(&self) -> bool {
+        let typed = self.searching.replace(false);
+        if typed {
             self.keyboard.show(false);
             self.people.set_typing(false);
+            self.render_hints();
+        }
+        typed
+    }
+
+    fn hide_keyboard(&self) {
+        if self.stop_typing() {
             self.apply();
             // To what was found.
             self.people.enter();
@@ -1641,8 +1699,8 @@ impl Ui {
         self.keyboard.show(false);
         self.render_hints();
         self.apply();
-        if self.visible().contains(&Kind::Chat) {
-            self.enter(Kind::Chat);
+        if self.visible().contains(&Kind::Discord) {
+            self.enter(Kind::Discord);
         }
     }
 
@@ -1652,16 +1710,14 @@ impl Ui {
         self.put_away.set(false);
         if self.searching.get() {
             if !self.shown.get() {
-                self.searching.set(false);
-                self.keyboard.show(false);
-                self.people.set_typing(false);
+                self.stop_typing();
             }
             return;
         }
         if self.keyboard.is_shown() {
             self.keyboard.show(false);
             if self.shown.get() {
-                self.tabs[&Kind::Chat].grab_focus();
+                self.tab(Kind::Discord).grab_focus();
                 self.render_hints();
                 self.apply();
             }
@@ -1734,6 +1790,7 @@ impl Ui {
 
     /// Friends shows something else.
     pub fn turned(&self) {
+        self.mark_tabs();
         self.render_hints();
         self.tell_change();
     }
@@ -1760,7 +1817,7 @@ impl Ui {
         }
         if !on {
             // To where the player came from.
-            self.tabs[&Kind::Chat].grab_focus();
+            self.tab(Kind::Discord).grab_focus();
         }
         self.render_hints();
     }
@@ -1896,7 +1953,7 @@ impl Ui {
             Press::B => {
                 if self.back() {
                 } else if let Some(kind) = self.current() {
-                    self.tabs[&kind].grab_focus();
+                    self.tab(kind).grab_focus();
                 } else {
                     (self.acts)(Act::Close("back"));
                 }
@@ -1946,7 +2003,7 @@ impl Ui {
             Press::B => (self.acts)(Act::LeaveChat),
             Press::Lb | Press::Rb => {
                 (self.acts)(Act::LeaveChat);
-                self.tabs[&Kind::Chat].grab_focus();
+                self.tab(Kind::Discord).grab_focus();
                 self.in_chat.set(true);
                 self.cycle(if press == Press::Lb { -1 } else { 1 });
                 self.in_chat.set(false);
@@ -1999,7 +2056,7 @@ impl Ui {
                     hints.push((vec!["L"], "Pointer"));
                     hints.push((vec![key(Press::A)], "Click"));
                     hints.push((vec![key(Press::Y)], "Keyboard"));
-                    hints.push((vec![key(Press::B)], "Leave the chat"));
+                    hints.push((vec![key(Press::B)], "Leave Discord"));
                 } else if self.keyboard.is_shown() {
                     hints.push((vec![key(Press::A)], "Type"));
                     hints.push((vec![key(Press::X)], "Erase"));

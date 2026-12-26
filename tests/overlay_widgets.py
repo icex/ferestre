@@ -404,7 +404,7 @@ class Bar(base.Overlay):
         return found
 
 
-ALL = ('Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Chat')
+ALL = ('Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Discord')
 TROUBLE = {
     'loading': 'loading', 'empty': 'ready', 'offline': 'offline', 'sign-in': 'sign-in-needed',
     'refused': 'refused', 'failed': 'failed', 'wait': {'throttled': {'retry_after_s': 95}},
@@ -499,12 +499,13 @@ def shots(rig):
     rig.shot('state-too-old')
     rig.tab('Settings')
     rig.launch(id='00000000000000aa')
-    rig.close()
-    rig.open()
     rig.state(**dict(READY, people=people(status='Offline', failure='network', stale=True, as_of=now() - 4000),
                      achievements=listing({'throttled': {'retry_after_s': 30}}, ACHIEVEMENTS, stale=True,
                                           as_of=now() - 300),
                      audio={'status': 'ready', 'volume': 1.3, 'muted': True}))
+    # With the lists back on the bar, its buttons are at other places.
+    rig.close()
+    rig.open()
     rig.frames.fps = 47
     rest(2)
     each('state-stale', ('Audio', 'Performance', 'Friends', 'Achievements'))
@@ -522,7 +523,7 @@ def few(rig, compact):
             rig.tab(widget)
             rest(.3)
 
-    show('Chat')
+    show('Discord')
     rest(.3)
     rig.say(event='call', site='discord', state='ringing', muted=False)
     rig.session.move(*rig.away)
@@ -563,7 +564,7 @@ def few(rig, compact):
             rig.session.move(*rig.away)
             rig.shot('stop-question')
             rig.pad.press('b')
-            show('Chat')
+            show('Discord')
             rest(.4)
             for _ in range(12):
                 if any(line['cmd'] == 'focus' for line in rig.heard()[-3:]):
@@ -590,6 +591,12 @@ def few(rig, compact):
     rig.stop()
 
 
+def title(name):
+    """What the bar calls a widget of the saved layout. Discord is there under
+    the name it had first."""
+    return 'Discord' if name == 'chat' else name.capitalize()
+
+
 def now_open(rig):
     """The widgets on the page, from the layout the bar saves."""
     saved = rig.layout_now() if rig.layout.exists() else {'screens': {}}
@@ -597,8 +604,8 @@ def now_open(rig):
     screen = next(iter(saved['screens'].values()), None)
     if width < 1500 or height < 800:
         current = (screen or {}).get('current')
-        return [current.capitalize()] if current else []
-    return [name.capitalize() for name in (screen or {}).get('open', ['session', 'audio', 'performance'])]
+        return [title(current)] if current else []
+    return [title(name) for name in (screen or {}).get('open', ['session', 'audio', 'performance'])]
 
 
 Rig.now_open = now_open

@@ -39,7 +39,7 @@ from overlay_session import rest, until
 from overlay_widgets import HERE, PADS, Bar
 
 NAME = 'Microsoft X-Box 360 pad'
-WIDGETS = ['session', 'audio', 'performance', 'achievements', 'friends', 'chat']
+WIDGETS = ['session', 'audio', 'performance', 'achievements', 'friends', 'discord']
 # For a change to get through to the game.
 SETTLE = .3
 EVIOCGRAB = 0x40044590
@@ -222,7 +222,8 @@ class Run:
             self.told = 0
         size = '{}x{}'.format(*self.session.size)
         self.layout.write_text(json.dumps({'screens': {size: {
-            'open': list(open_), 'places': {}, 'current': None}}, 'pinned': list(pinned)}))
+            # The saved name of Discord is an older one.
+            'open': ['chat' if name == 'discord' else name for name in open_], 'places': {}, 'current': None}}, 'pinned': list(pinned)}))
         self.bar = Bar([str(self.args.overlay)], self.env, self.session, stdin=subprocess.DEVNULL)
 
     def start_game(self, **env):
@@ -355,7 +356,7 @@ class Run:
         """The part of the bar that the pad is in."""
         path = self.runtime / 'chat/heard'
         told = [line for line in path.read_text().splitlines() if '"focus"' in line] if path.exists() else []
-        return 'chat' if told and json.loads(told[-1])['on'] else (self.tree.where()[0] or '').lower()
+        return 'discord' if told and json.loads(told[-1])['on'] else (self.tree.where()[0] or '').lower()
 
     def said(self, kind, start):
         """When the bar said this, since then."""
@@ -465,10 +466,11 @@ def everywhere(run):
     run.check('nor is letting go', run.tree.focus() == 'Resume' and not run.bar.is_closed(), run.tree.focus())
 
     seen = []
-    for _ in WIDGETS:
+    icons = [*WIDGETS[:-1], 'chat', 'discord']
+    for _ in icons:
         run.tap(pad, across=1)
         seen.append(run.tree.focus())
-    run.check('the D-pad goes along the bar', [name.lower() for name in seen if name] == WIDGETS, seen)
+    run.check('the D-pad goes along the bar', [name.lower() for name in seen if name] == icons, seen)
 
     def go_to(name):
         for _ in range(12):
@@ -492,7 +494,7 @@ def everywhere(run):
         for way in dict(along=1), dict(across=1), dict(across=-1), dict(ly=-1), dict(lx=1), dict(along=-1):
             run.tap(pad, **way)
     chat = [json.loads(line) for line in (run.runtime / 'chat/heard').read_text().splitlines()]
-    run.check('the D-pad goes on in the chat', {'cmd': 'nav', 'key': 'down'} in chat, chat)
+    run.check('the D-pad goes on in Discord', {'cmd': 'nav', 'key': 'down'} in chat, chat)
 
     def saved():
         return json.loads(run.layout.read_text())

@@ -350,7 +350,7 @@ fn end_chat(ui: &Ui, paths: &Paths) {
         let ended = gio::spawn_blocking(move || chat::end(&runtime, ChatEnd::TurnedOff)).await;
         if let Ok(Err(error)) = ended {
             ui.toasts.add_toast(toast(format!(
-                "The in-game bar did not end its chat: {error}"
+                "The in-game bar did not close Discord: {error}"
             )));
         }
     });

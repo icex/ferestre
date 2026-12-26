@@ -1012,11 +1012,11 @@ class Test:
         self.overlay.send('open')
         opened = self.overlay.wait('opened')
         time.sleep(.3)
-        if 'Chat' not in opened['widgets']:
-            self.pressed('Chat', lambda: self.click(*self.to_pointer(opened['buttons']['Chat'])))
+        if 'Discord' not in opened['widgets']:
+            self.pressed('Discord', lambda: self.click(*self.to_pointer(opened['buttons']['Discord'])))
         until('the chat', lambda: {'cmd': 'show'} in self.heard(), 20)
         rest(1)
-        for _ in range(8):
+        for _ in range(10):
             if {'cmd': 'focus', 'on': True} in self.heard():
                 rest(.5)
                 return opened, True

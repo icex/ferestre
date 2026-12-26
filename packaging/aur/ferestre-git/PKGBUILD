@@ -56,10 +56,10 @@ optdepends=(
   # Loaded by name when the bar opens. The AppImage carries copies of these two
   # for systems without them; here they are packages like any other.
   'gtk4-layer-shell: the in-game bar on Wayland desktops with layer-shell, such as KDE Plasma and Sway'
-  'gtk-layer-shell: the chat in the in-game bar on the same desktops'
-  'gst-plugins-good: voice calls in the chat'
-  'gst-plugins-bad: voice calls in the chat'
-  'libnice: voice calls in the chat'
+  'gtk-layer-shell: Discord in the in-game bar on the same desktops'
+  'gst-plugins-good: voice calls in Discord in the in-game bar'
+  'gst-plugins-bad: voice calls in Discord in the in-game bar'
+  'libnice: voice calls in Discord in the in-game bar'
   # `ferestre install-runtime` builds the runtime from source instead of using the
   # ferestre-runtime-bin package. It is the developer path, and it needs a
   # container engine plus the tools install-xodus-proton.sh drives.

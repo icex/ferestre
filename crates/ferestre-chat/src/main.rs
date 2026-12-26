@@ -46,10 +46,10 @@ fn check_libraries() -> Result<()> {
         .output()?;
     let missing = String::from_utf8_lossy(&found.stdout).trim().to_owned();
     if !missing.is_empty() {
-        bail!("{missing} is not installed, and the chat needs it");
+        bail!("{missing} is not installed, and Discord needs it");
     }
     if !found.status.success() {
-        bail!("the libraries the chat needs do not load");
+        bail!("the libraries Discord needs do not load");
     }
     Ok(())
 }
@@ -196,7 +196,7 @@ fn forget(player: &str) -> i32 {
     match storage::root().and_then(|root| storage::forget(&root, player)) {
         Ok(Forgotten::Deleted | Forgotten::NothingThere) => 0,
         Ok(Forgotten::InUse) => {
-            eprintln!("The chat of this Player is open");
+            eprintln!("Discord is still open for this Player");
             3
         }
         Err(error) => {

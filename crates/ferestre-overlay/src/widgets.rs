@@ -14,7 +14,7 @@ use gtk::{accessible, glib};
 
 use crate::chat::{CallState, ToChat};
 use crate::draw::{icon, Graph, Icon, POINTS};
-use crate::layout::Kind;
+use crate::layout::{Kind, Tab};
 use crate::pictures::{Pictures, Place};
 use crate::state::{Achievement, AudioStatus, List, Nobody, Request, SocialStatus, State, Stop};
 use crate::ui::Later;
@@ -24,8 +24,10 @@ use crate::ui::Later;
 pub enum Act {
     Close(&'static str),
     Request(Request),
-    /// Shows a widget, or closes it if it is there.
-    Toggle(Kind),
+    /// Shows what an icon of the bar is for, or closes it if it is there.
+    Toggle(Tab),
+    /// Closes a widget.
+    Hide(Kind),
     Pin(Kind),
     /// Shows a widget.
     Open(Kind),
@@ -1232,17 +1234,17 @@ impl ChatRoom {
         match phase {
             ChatPhase::Ready => {}
             ChatPhase::Off | ChatPhase::Starting => {
-                self.hole.append(&loading("Starting the chat…"))
+                self.hole.append(&loading("Starting Discord…"))
             }
             ChatPhase::OtherPlayer => self.hole.append(&message(
                 "account",
                 "You are on a call as another Player",
-                "This game has a Player of its own. Their chat can open once you hang up.",
-                Some(action("Hang up and open the chat", acts, Act::SwitchChat)),
+                "This game has a Player of its own. Their Discord can open once you hang up.",
+                Some(action("Hang up and open Discord", acts, Act::SwitchChat)),
             )),
             ChatPhase::KeptOut(why) => self.hole.append(&message(
-                "chat",
-                "The chat can't open over this game",
+                "discord",
+                "Discord can't open over this game",
                 &if call.state == CallState::None {
                     why.to_string()
                 } else {
@@ -1251,14 +1253,14 @@ impl ChatRoom {
                 None,
             )),
             ChatPhase::Unavailable(why) => self.hole.append(&message(
-                "chat",
-                "Chat is not available",
+                "discord",
+                "Discord is not available",
                 why,
                 again("Try again"),
             )),
             ChatPhase::Crashed => self.hole.append(&message(
                 "warning",
-                "The chat stopped",
+                "Discord stopped",
                 "The game and the rest of the bar are not affected. A call has ended.",
                 again("Start it again"),
             )),
@@ -1266,14 +1268,14 @@ impl ChatRoom {
             ChatPhase::SignedOut => self.hole.append(&message(
                 "account",
                 "This Player signed out",
-                "The chat has ended, and its sign-ins are removed from this computer. \
-                 The next game that you start can have one again.",
+                "Discord has closed, and its sign-ins are removed from this computer. \
+                 The next game that you start can open it again.",
                 None,
             )),
             ChatPhase::TurnedOff => self.hole.append(&message(
-                "chat",
+                "discord",
                 "The in-game bar was turned off",
-                "This game keeps it until it ends, but the chat has ended, and a call in it.",
+                "This game keeps it until it ends, but Discord has closed, and a call in it has ended.",
                 again("Start it again"),
             )),
         }

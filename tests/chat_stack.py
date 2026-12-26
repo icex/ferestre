@@ -127,7 +127,7 @@ class Stack(overlay_session.Test):
         self.overlay.send('state ' + json.dumps({'launch': launch}))
         opened = self.overlay.open()
         time.sleep(.5)
-        self.click(*self.middle(opened['buttons']['Chat']))
+        self.click(*self.middle(opened['buttons']['Discord']))
         time.sleep(5)
         # Discord's tab, at the left under the widget's title. The bar's tabs
         # and the widget are in the middle of the output.
@@ -173,9 +173,9 @@ class Stack(overlay_session.Test):
         self.tap('b')
         time.sleep(.7)
         self.check('but gives the bar the keyboard', len(sites.heard('key')) == count, sites.heard('key'))
-        self.click(*self.middle(opened['buttons']['Chat']))
+        self.click(*self.middle(opened['buttons']['Discord']))
         self.check('the button hides the chat', self.soon(lambda: self.green('hidden') is None))
-        self.click(*self.middle(opened['buttons']['Chat']))
+        self.click(*self.middle(opened['buttons']['Discord']))
         self.check('and shows it again', self.soon(lambda: self.green('shown again') == place))
         time.sleep(1)
         leaks = [row[1:] for row in self.game.lines(mark) if row[1] in overlay_session.INPUT]
@@ -213,7 +213,7 @@ class Stack(overlay_session.Test):
         self.overlay.open()
         shows = lambda: self.green('before leaving the chat') is not None
         if not self.soon(shows, 5):
-            self.click(*self.middle(opened['buttons']['Chat']))
+            self.click(*self.middle(opened['buttons']['Discord']))
             self.soon(shows)
         time.sleep(1)
         self.session.move(at[0] - 5, at[1])

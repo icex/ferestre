@@ -219,7 +219,9 @@ impl App {
         let chooser = gtk::Box::new(gtk::Orientation::Vertical, 12);
         chooser.set_valign(gtk::Align::Center);
         chooser.set_border_width(24);
-        chooser.add(&gtk::Label::new(Some("Pick a chat above.")));
+        let names: Vec<_> = SITES.iter().map(|site| site.name).collect();
+        let which = format!("Press {} above to open it.", names.join(" or "));
+        chooser.add(&gtk::Label::new(Some(&which)));
         let note = gtk::Label::new(None);
         note.set_line_wrap(true);
         note.set_justify(gtk::Justification::Center);

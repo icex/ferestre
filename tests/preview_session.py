@@ -203,7 +203,7 @@ class Trial:
         self.session.shot(OUT / 'bar.png')
 
     def the_chat(self):
-        x, y, width, height = self.said('opened')[-1]['buttons']['Chat']
+        x, y, width, height = self.said('opened')[-1]['buttons']['Discord']
         self.click(x + width / 2, y + height / 2)
         if self.sway_is_old():
             why = until('the bar to say why there is no chat', lambda: self.said('chat-unavailable'), 30)[-1]['reason']

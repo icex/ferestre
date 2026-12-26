@@ -1,11 +1,12 @@
 # The in-game bar
 
 A panel that opens over a running game, from the controller or the keyboard:
-the game's volume, its frame rate, your achievements and friends, and chat.
+the game's volume, its frame rate, your achievements, your friends and chats on
+Xbox, and Discord.
 It is experimental, and it is on. To do without it, turn it off in **Settings,
 In-game bar (experimental)**. The setting counts for games started after that:
-a game that is running keeps the bar until it ends, but its chat ends at once,
-and a call in it.
+a game that is running keeps the bar until it ends, but Discord in it ends at
+once, and a call with it.
 
 ## Opening it
 
@@ -62,7 +63,7 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - The names are those of an Xbox controller. The bar shows those of yours.
 - **A pinned widget** stays on screen after the bar closes. Clicks go through it
   to the game, and it hides while another window is in front. In the next game it
-  is back once you have opened the bar there. Chat cannot be pinned.
+  is back once you have opened the bar there. Discord cannot be pinned.
 - **The bar remembers** what is pinned and, for each screen size, what is open
   and where. **Put widgets back in place** in the menu undoes the moving. On a
   small screen there is one widget at a time, and it does not move.
@@ -80,15 +81,19 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - **Friends**: the friends, requests and chats of the Player that the game was
   started with. A game you added yourself has none: there it is the Player that is
   chosen in Ferestre. See [below](#friends-and-xbox-chats).
-- **Chat**: Discord, see [below](#chat-and-calls).
+- **Chat**: the Xbox chats of the same Player. They are a page of the Friends
+  widget, so **Friends** and **Chat** open the same one, and the light under them
+  says which it shows. Pressing the one with the light closes it.
+- **Discord**: its web page, see [below](#discord-and-calls). It starts only when
+  you open it.
 
 The achievements, the friends and their pictures are fetched when an Xbox game
-starts, and are read again while you look at them. For the notices your unlocks are
-also checked until the game ends. If a list cannot be read, offline for
+starts, and are read again while you look at them. For the notices your unlocks
+are also checked until the game ends. If a list cannot be read, offline for
 example, the widget shows the last one and how old it is, or says why there is
 none. Both need an Xodus client that knows them. With an older one the bar
-leaves them out and its Settings says so; after an update of the client they
-are there from the next game on.
+leaves them out, and Chat with them, and its Settings says so; after an update
+of the client they are there from the next game on.
 
 Friends' pictures and achievement icons come from Xbox's picture servers,
 without your account, and are kept in `~/.cache/ferestre/bar-pictures`, 128 MB
@@ -97,7 +102,7 @@ each Player that only you can read. Signing out of an account in Ferestre
 deletes its lists and all of the pictures. If you signed out with the client in
 a terminal, they go when Ferestre's window next looks at your accounts. During a
 sign-out the bar asks nothing for that account. If the sign-out fails, its lists
-are back a moment later. The chat is there again in the next game you start.
+are back a moment later. Discord is there again in the next game you start.
 
 While the screen is locked nothing of the bar is shown, and it does not open.
 
@@ -105,7 +110,7 @@ While the screen is locked nothing of the bar is shown, and it does not open.
 
 The list has who is online and what they play, then the others. Above them are
 party invites, your own party and the friend requests that wait. **Chats** is
-beside it.
+beside it, and **Chat** in the bar leads straight there.
 
 | | Controller | Keyboard and mouse |
 |---|---|---|
@@ -136,26 +141,26 @@ beside it.
   Ferestre would have to ask Xbox all the time. They are there when you open the
   bar.
 
-## Chat and calls
+## Discord and calls
 
-**Chat** opens the web page of Discord. It is new: it was tested against a
-stand-in for the site, and not yet with a real account.
+**Discord**, the # in the bar, opens the web page of Discord. It is new: it was
+tested against a stand-in for the site, and not yet with a real account.
 
 - **Sign in** on the page. It has a sign-in of its own, apart from your browser
   and from the account Ferestre plays with.
-- **Each Player has their own.** In a game of another Player the chat is that
+- **Each Player has their own.** In a game of another Player Discord is that
   Player's. Games without a Player, such as those you added yourself, share one:
-  whoever plays them sees the same signed-in chat.
-- **Signing out** of an account in Ferestre also ends its chat and deletes its
-  sign-ins here. For the one that games without a Player share, sign out on the
+  whoever plays them sees the same signed-in Discord.
+- **Signing out** of an account in Ferestre also ends its Discord and deletes
+  its sign-in here. For the one that games without a Player share, sign out on the
   page.
 - **With a controller** the left stick moves a pointer and A clicks. Y shows a
-  keyboard on the screen, and B leaves the chat.
+  keyboard on the screen, and B leaves Discord.
 - Links to other sites open in your browser. Files, camera and screen sharing do
-  not work in the chat.
+  not work there.
 
 **Calls** need a WebKitGTK that has them. Arch's does; Ubuntu's does not, and
-there the chat has messages only and says so.
+there Discord has messages only and says so.
 
 - A site has to ask for the **microphone** first. Ferestre remembers a yes for
   this Player and site. After Hang up it has to ask again.
@@ -171,9 +176,9 @@ there the chat has messages only and says so.
   says that the screen is locked.
 - When the game ends, a call goes on in a small window with the same two
   buttons, and in the next game as before. Hang up ends it, and so does signing
-  out, turning the bar off or a crash of the chat.
+  out, turning the bar off or a crash of Discord.
 - Some older games, those in exclusive fullscreen with Direct3D 9, minimize
-  themselves as soon as another window has the keyboard. The chat cannot open
+  themselves as soon as another window has the keyboard. Discord cannot open
   over them. A call that you are in goes on, and the bar has its two buttons.
 
 How it works, and what the site may do, is in [CHAT.md](CHAT.md).
@@ -260,7 +265,7 @@ as the key of a row, never as a text. To try it without an account see
   Plasma and GNOME, or any game with **Native Wayland** in its launch settings)
   and one that Ferestre shows through Gamescope in a Wayland session (Fallout).
   The launch log says so, and the Xbox button stays the Library's.
-- On Sway before 1.10, which Ubuntu 24.04 has, there is no chat. That Sway would
+- On Sway before 1.10, which Ubuntu 24.04 has, there is no Discord. That Sway would
   show it under the bar.
 - Controllers work in the bar with every Proton. A runtime with
   `input.bar-suppress` keeps them from the game by itself. With another one, such

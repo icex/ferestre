@@ -1952,6 +1952,24 @@ impl People {
         self.turned();
     }
 
+    /// To the chats, or to the friends, if that is not where it is.
+    pub fn turn_to(&self, chats: bool) {
+        let page = if chats { Page::Chats } else { Page::Friends };
+        if self.page() != page {
+            self.turn(page);
+        }
+    }
+
+    /// Whether it shows the chats, or one of them.
+    pub fn is_on_chats(&self) -> bool {
+        matches!(self.page(), Page::Chats | Page::Chat(_))
+    }
+
+    /// Where the player is after a press on Chats.
+    pub fn enter_chats(&self) {
+        self.chats_tab.grab_focus();
+    }
+
     /// To a page, or back to it if it is one of those that led here.
     fn go(&self, page: Page) {
         let focus = self.focused();

@@ -1,6 +1,9 @@
-# Chat in the in-game bar
+# Discord in the in-game bar
 
-`ferestre-chat` shows Discord in the bar's Chat widget. It is a
+`ferestre-chat` shows Discord in the bar's Discord widget. The bar's **Chat** is
+something else: the Xbox chats, which the bar draws itself
+([IN-GAME-BAR.md](IN-GAME-BAR.md#friends-and-xbox-chats)). Here "the chat" is
+`ferestre-chat`, and the bar starts it only once Discord is opened. It is a
 process of its own with a window of its own, on GTK 3 and WebKitGTK 4.1, the
 versions the Xodus client uses. The bar starts it, says where its window goes,
 and goes on without it if it ends.
@@ -63,8 +66,8 @@ What the player gets when something is missing:
 | Missing | |
 |---|---|
 | WebRTC in WebKitGTK | The site opens, for messages only. Where the player picks it, it says "Messages only: this system's WebKitGTK is built without calls (WebRTC)." There are no calls, as a page has no `RTCPeerConnection` there. It can still ask for the microphone, for a voice message say: then Mute, the lock and Hang up hold as in a call. |
-| Bubblewrap (`bwrap`) | No chat at all, messages neither. `unavailable`: "Bubblewrap is not installed. The chat needs it to keep websites in a sandbox." The rest of the bar goes on. |
-| The right to use it, as in most containers and where AppArmor or the kernel forbids user namespaces | The same, with "This system does not let Bubblewrap make a sandbox. The chat does not open websites without one." |
+| Bubblewrap (`bwrap`) | No chat at all, messages neither. `unavailable`: "Bubblewrap is not installed. Discord needs it, to stay in a sandbox." The rest of the bar goes on. |
+| The right to use it, as in most containers and where AppArmor or the kernel forbids user namespaces | The same, with "This system does not let Bubblewrap make a sandbox. Discord does not open without one." |
 | WebKitGTK 4.1, or `ferestre-chat-view` | No chat. `unavailable` names it. |
 | The GTK 3 `gtk-layer-shell`, on a desktop where the bar uses that | No chat. `unavailable` names it. |
 | Sway 1.10 or newer, on Sway | No chat. The bar does not start it, and says so: see [below](#what-the-desktop-needs-from-the-bar). |

@@ -49,9 +49,9 @@ impl Call {
     }
     fn text(&self) -> &'static str {
         if self.locked {
-            "The screen may be locked. To unmute, open the chat in the bar."
+            "The screen may be locked. To unmute, open Discord in the bar."
         } else {
-            "Chat goes on while you play."
+            "The call goes on while you play."
         }
     }
     fn mute_label(&self) -> &'static str {
@@ -90,7 +90,7 @@ pub struct Notice {
 impl Notice {
     pub fn new(act: impl Fn(Action) + 'static) -> Rc<Self> {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title("Ferestre chat");
+        window.set_title("Discord in Ferestre");
         window.set_icon_name(Some(ICON));
         // The look of the chat's other window.
         window.style_context().add_class("chat");

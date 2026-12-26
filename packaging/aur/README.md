@@ -39,7 +39,7 @@ weight:
    cryptography, protocol buffers and webview crates that the launcher has no
    use for. Nobody should rebuild it to pick up a launcher fix. (Both link
    `webkit2gtk-4.1`: the client for Microsoft's sign-in window, `ferestre-git`
-   for the chat in the in-game bar.)
+   for Discord in the in-game bar.)
 3. **Provenance.** It is someone else's project, carried as a fork that
    [cannot be upstreamed](../../NOTICE). It moves on its own schedule.
 

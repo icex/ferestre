@@ -53,9 +53,7 @@ pub fn missing() -> String {
         ("xdg-dbus-proxy", "xdg-dbus-proxy"),
     ] {
         if !found(tool) {
-            return format!(
-                "{name} is not installed. The chat needs it to keep websites in a sandbox."
-            );
+            return format!("{name} is not installed. Discord needs it, to stay in a sandbox.");
         }
     }
     let works = Command::new("bwrap")
@@ -71,7 +69,7 @@ pub fn missing() -> String {
     } else {
         "This system does not let Bubblewrap make a sandbox"
     };
-    format!("{why}. The chat does not open websites without one.")
+    format!("{why}. Discord does not open without one.")
 }
 
 fn is_program(file: &Path) -> bool {

@@ -51,6 +51,10 @@ fn shape(name: &str) -> &'static str {
              L 11 16 L 7 19.5 L 7 16 L 6 16 C 4.6 16 3.5 14.9 3.5 13.5 L 3.5 7.5 C 3.5 6.1 4.6 5 6 5 Z \
              M 8 9 L 16 9 M 8 12 L 13 12"
         }
+        // The sign that a channel's name starts with.
+        "discord" => {
+            "M 10 4.5 L 8 19.5 M 16 4.5 L 14 19.5 M 5 9.3 L 19.5 9.3 M 4.5 14.7 L 19 14.7"
+        }
         "settings" => {
             "M 4 7 L 12.5 7 O 15 7 2.3 M 17.5 7 L 20 7 M 4 12 L 6 12 O 8.5 12 2.3 M 11 12 L 20 12 \
              M 4 17 L 11.5 17 O 14 17 2.3 M 16.5 17 L 20 17"
@@ -343,6 +347,7 @@ mod tests {
             "achievements",
             "friends",
             "chat",
+            "discord",
             "settings",
             "pin",
             "pinned",

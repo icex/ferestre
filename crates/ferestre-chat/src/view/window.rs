@@ -126,7 +126,7 @@ impl Frame {
     /// Needs GTK to be running.
     pub fn new(method: Method) -> Result<Self> {
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title("Ferestre chat");
+        window.set_title("Discord in Ferestre");
         window.set_decorated(false);
         match &method {
             Method::Layer(library) => {

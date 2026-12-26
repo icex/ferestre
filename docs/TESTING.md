@@ -287,12 +287,12 @@ SLOW=3 GSK_RENDERER=cairo tests/run-overlay-widgets.sh checks   # on a busy mach
 `tests/overlay_checks.py` does what a player would: goes everywhere with a
 controller (`tests/overlay/fake_sdl.c` in place of SDL, no real or virtual
 device), keyboard and mouse, clicks quickly while the page changes, moves, pins
-and closes widgets, stops the game, and uses the chat's window, on-screen
-keyboard and call buttons with `tests/overlay/fake_chat.py` in place of the
-chat. It reads the focus and the names from the screen reader's interface, and
-looks at what the picture under the bar received. `SESSION=kwin` runs the checks
-on KWin and `SESSION=gnome` on GNOME Shell. What the bar and the chat said
-during a check that failed is in `failed-NAME.txt` beside its picture.
+and closes widgets, stops the game, and uses Discord's window, on-screen
+keyboard and call buttons with `tests/overlay/fake_chat.py` in place of
+`ferestre-chat`. It reads the focus and the names from the screen reader's
+interface, and looks at what the picture under the bar received. `SESSION=kwin`
+runs the checks on KWin and `SESSION=gnome` on GNOME Shell. What the bar and the
+chat said during a check that failed is in `failed-NAME.txt` beside its picture.
 
 Some checks run the login's own bar, as `ferestre run` starts it:
 
@@ -313,14 +313,16 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   older client neither list has a place on it, also after a sign-out, until a
   game starts with a newer one. It has to end by itself after the last game.
 - `friends_…` (`tests/overlay_friends.py`): the pages of Friends, with the
-  stand-in for the client's `social` commands (`fake-social-v2.py`) and a script in
-  place of the browser. `friends_pages` uses all of it with a controller alone,
-  `friends_hands` with keyboard and mouse, and the others look at a focus that has
-  to stay with its person, slow and failing answers, long chats, none, one and 500
-  friends, two Players and a sign-out, games and bars that start during a sign-out
-  (`friends_leaving`), a press at the moment when what has the focus goes
-  (`friends_by_accident`), a game without a Player that follows who is chosen
-  (`friends_own_games`), a closed bar that asks for nothing, and Xbox's page.
+  stand-in for the client's `social` commands (`fake-social-v2.py`) and a script
+  in place of the browser. `friends_pages` uses all of it with a controller
+  alone, `friends_hands` with keyboard and mouse, `friends_chat` goes there and
+  back with the bar's Chat, which must never start Discord, and the others look
+  at a focus that has to stay with its person, slow and failing answers, long
+  chats, none, one and 500 friends, two Players and a sign-out, games and bars
+  that start during a sign-out (`friends_leaving`), a press at the moment when
+  what has the focus goes (`friends_by_accident`), a game without a Player that
+  follows who is chosen (`friends_own_games`), a closed bar that asks for
+  nothing, and Xbox's page.
 - `kept`: a game that starts without a network shows the lists of the last time.
 - `sound` (X11): the volume of a program under Wine
   (`tests/bar_audio/tone.c`) on a private PipeWire that plays into nothing.

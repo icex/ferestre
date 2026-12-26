@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from overlay_checks import (PLAYERS, Client, FakeLaunch, Leaving, Tree, end_chat, end_game, login, opened, screen,
-                            soon, toggle)
+                            soon, toggle, told)
 from overlay_session import SLOW, rest
 from overlay_widgets import HERON, OWL, Bar, draw
 
@@ -94,7 +94,9 @@ class Friends:
         for _ in range(8):
             if self.tree.where()[0] == 'Friends':
                 return
-            self.rig.pad.press('rb')
+            # Where there is one widget at a time, RB would go on to the chats.
+            alone = min(self.rig.args.logical[0] / 1500, self.rig.args.logical[1] / 800) < 1
+            self.rig.pad.press('down' if alone and 'Close Friends' in self.tree.names() else 'rb')
             rest(.1)
 
     def go(self, words, way='down', most=40):
@@ -803,5 +805,168 @@ def friends_web(rig):
     page.end()
 
 
-CHECKS = (friends_pages, friends_hands, friends_staying, friends_trouble, friends_older, friends_many, friends_players,
+def friends_chat(rig):
+    """The bar's Chat: the same widget as Friends, on its chats."""
+    page = Friends(rig, 'friends-chat', open_=('session',))
+    pad, tree = rig.pad, page.tree
+    page.open()
+    compact = rig.args.logical[0] < 1500 or rig.args.logical[1] < 800
+    (rig.chat / 'heard').write_text('')
+    shows = lambda: ('Chat' if 'Chat' in tree.lit() else 'Friends' if 'Friends' in tree.lit() else None)
+    chats = lambda: tree.says('Group chat')
+    on = lambda icon: soon(lambda: shows() == icon and chats() == (icon == 'Chat'))
+    inside = lambda: soon(lambda: tree.where()[0] == 'Friends' and page.focus().startswith('Chats'))
+    if compact:
+        rig.tab('Friends')
+    names = [name for name, place in sorted(rig.opened['buttons'].items(), key=lambda item: item[1][0])]
+    rig.check('Discord comes after Chat, and Chat after Friends',
+              names[names.index('Friends'):][:3] == ['Friends', 'Chat', 'Discord'], names)
+    x, _, width, _ = rig.opened['panel']
+    rig.check('the bar has room for them', x >= 0 and x + width <= rig.args.logical[0] * rig.opened['scale'],
+              rig.opened['panel'])
+
+    # The mouse.
+    page.sees('Session')
+    rig.tab('Chat')
+    rig.check('Chat opens the chats', on('Chat'), (tree.lit(), tree.names()))
+    rig.check('and the focus is on them', inside(), tree.where())
+    rig.shot('chat-open')
+    rig.tab('Chat')
+    rig.check('Chat again closes them', soon(lambda: shows() is None and not chats()), tree.lit())
+    rig.check('with the focus on it', tree.where() == ('Ferestre bar', 'Chat'), tree.where())
+    rig.tab('Friends')
+    rig.check('Friends opens the friends after that', on('Friends') and page.sees('QuietMaple'), tree.lit())
+    rig.tab('Chat')
+    rig.check('Chat turns the open widget to the chats', on('Chat') and inside(), (tree.lit(), tree.where()))
+    rig.tab('Friends')
+    rig.check('and Friends turns it back', on('Friends') and page.sees('QuietMaple'), (tree.lit(), tree.names()))
+    rig.tab('Friends')
+    rig.check('Friends again closes it', soon(lambda: shows() is None), tree.lit())
+
+    # The controller.
+    for _ in range(12):
+        if page.focus() == 'Chat':
+            break
+        pad.press('right' if page.focus() != 'Discord' else 'left')
+    pad.press('a')
+    rig.check('A on Chat goes into the chats', on('Chat') and inside(), (tree.lit(), tree.where()))
+    pad.press('down', 'a')
+    rig.check('down is the first of them, and A opens it', page.sees('Ready in five?')
+              and soon(lambda: page.focus() == 'Message'), (page.focus(), tree.names()))
+    rig.check('an open chat is Chat\'s, too', shows() == 'Chat', tree.lit())
+    pad.press('b')
+    rig.check('B goes back to the chats', on('Chat'), tree.lit())
+    pad.press('b')
+    rig.check('and then to Chat in the bar', soon(lambda: tree.where() == ('Ferestre bar', 'Chat')), tree.where())
+    pad.press('down')
+    rig.check('down is the way back in', soon(lambda: tree.where()[0] == 'Friends'), tree.where())
+    pad.press('b', 'a')
+    rig.check('and A closes them', soon(lambda: shows() is None), tree.lit())
+
+    # The last chat is not where it opens, and the keys on the screen go with
+    # what they were for.
+    keys = lambda: 'Space' in tree.names()
+    rig.tab('Chat')
+    inside()
+    pad.press('down', 'a')
+    page.sees('Ready in five?')
+    pad.press('a')
+    rig.check('A on the field for a message brings keys', soon(keys), tree.where())
+    rig.tab('Chat')
+    rig.check('Chat closes an open chat', soon(lambda: shows() is None), tree.lit())
+    rig.check('and its keys', soon(lambda: not keys()) and tree.where() == ('Ferestre bar', 'Chat'), tree.where())
+    rig.check('and the hints for them', 'Erase' not in tree.names(), tree.names())
+    rig.tab('Chat')
+    rig.check('and is all chats after that', on('Chat') and inside(), (tree.lit(), tree.where(), tree.names()))
+
+    def search():
+        if shows() != 'Friends':
+            rig.tab('Friends')
+        on('Friends')
+        page.enter()
+        pad.press('y')
+        return soon(keys)
+
+    there = search()
+    rig.tab('Chat')
+    rig.check('Chat takes the keys of the search away', there and on('Chat') and inside() and not keys(),
+              (there, tree.where(), tree.names()))
+    there = search()
+    rig.tab('Friends')
+    rig.check('so does Friends, which closes it', there and soon(lambda: shows() is None and not keys()),
+              (there, tree.lit(), tree.names()))
+    if compact:
+        there = search()
+        rig.tab('Session')
+        rig.check('and what comes in its place', there and soon(lambda: 'Session' in tree.lit() and not keys()),
+                  (there, tree.lit(), tree.names()))
+    # Back to Chat, with nothing open.
+    rig.tab('Chat')
+    rig.tab('Chat')
+
+    # The keyboard, and pages that lead from one to the other.
+    rig.key('enter')
+    rig.check('Enter opens them, too', on('Chat') and inside(), (tree.lit(), tree.where()))
+    page.turn('Friends')
+    rig.check('the widget\'s own tabs move the light', on('Friends'), tree.lit())
+    page.go('QuietMaple')
+    pad.press('a')
+    rig.check('and so does a friend\'s chat', page.sees('Ready in five?') and soon(lambda: shows() == 'Chat'), tree.lit())
+    page.close()
+    page.open()
+    rig.check('it is there after the bar was closed', page.sees('Ready in five?') and shows() == 'Chat', tree.lit())
+    rig.tab('Friends')
+    rig.check('Friends is the friends from there', on('Friends') and page.sees('QuietMaple'), tree.lit())
+    if compact:
+        # One icon after the other.
+        pad.press('down', 'rb')
+        rig.check('RB goes on from Friends to Chat', on('Chat'), tree.lit())
+        pad.press('lb')
+        rig.check('and LB back', on('Friends'), tree.lit())
+    rig.check('Discord was not started for any of this', not told(rig), told(rig))
+    rig.tab('Discord')
+    rig.check('and is by its own button', soon(lambda: any(line['cmd'] == 'hello' for line in told(rig)), 8)
+              and 'Discord' in tree.lit() and 'Chat' not in tree.lit(), (told(rig), tree.lit()))
+    rest(.5)
+    rig.shot('discord-open')
+    page.close()
+    page.end()
+
+    # What is pinned shows the friends alone, and Chat works as before.
+    page = Friends(rig, 'friends-chat-pinned', pinned=['friends'], open_=('friends',))
+    page.open()
+    rig.tab('Chat')
+    rig.check('Chat turns a pinned one', on('Chat'), tree.lit())
+    page.close()
+    rig.check('which shows no chats over the game', page.sees('Amber Fox') and not chats(), tree.names())
+    page.open()
+    rig.check('and has them again in the bar', on('Chat'), tree.lit())
+    rig.tab('Chat')
+    rig.check('where Chat closes it', soon(lambda: shows() is None), tree.lit())
+    page.close()
+    page.end()
+
+    # Nobody is signed in.
+    page = Friends(rig, 'friends-chat-nobody', open_=('session',), player=None)
+    page.client.set('default', 'null')
+    page.open()
+    rig.tab('Chat')
+    rig.check('without a Player it says why, as Friends does',
+              page.sees('No Xbox account is signed in to Ferestre.') and shows() == 'Chat', (tree.lit(), tree.names()))
+    rig.tab('Chat')
+    rig.check('and closes', soon(lambda: shows() is None), tree.lit())
+    # Somebody signs in, and the client is slow to say who the friends are.
+    rig.tab('Chat')
+    page.rules(friends={'wait': 6})
+    roles = page.root / 'config/ferestre/account-roles.json'
+    roles.parent.mkdir(parents=True, exist_ok=True)
+    roles.write_text(json.dumps({'store': ANNA, 'player': ANNA, 'generation': 1}))
+    rig.check('who signs in starts with the friends, and Friends is lit',
+              soon(lambda: shows() == 'Friends', 20) and not page.tree.says('QuietMaple'), (tree.lit(), tree.names()))
+    rig.check('which it stays as they come', page.sees('QuietMaple', 15) and shows() == 'Friends', tree.lit())
+    page.close()
+    page.end()
+
+
+CHECKS = (friends_pages, friends_hands, friends_chat, friends_staying, friends_trouble, friends_older, friends_many, friends_players,
           friends_leaving, friends_by_accident, friends_own_games, friends_quiet, friends_send, friends_web)

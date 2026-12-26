@@ -98,7 +98,7 @@ impl Storage {
             fs::create_dir_all(above)?;
         }
         private_dir(root)?;
-        let lock = lock(root, name)?.context("the chat of this Player is already open")?;
+        let lock = lock(root, name)?.context("Discord is already open for this Player")?;
         let directory = root.join(name);
         private_dir(&directory)?;
         Ok(Storage {
@@ -302,7 +302,8 @@ mod tests {
         let scratch = Scratch::new("ids");
         let root = scratch.root();
         let first = Storage::open(&root, Some(ANNA)).unwrap();
-        assert!(Storage::open(&root, Some(ANNA)).is_err());
+        let why = Storage::open(&root, Some(ANNA)).err().unwrap();
+        assert_eq!(why.to_string(), "Discord is already open for this Player");
         drop(first);
         assert!(Storage::open(&root, Some(ANNA)).is_ok());
         for id in [
