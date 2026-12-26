@@ -2105,14 +2105,22 @@ impl PartialEq for Later {
     }
 }
 
-/// How long a process that started at this many ticks has been running.
+/// How long a process that started at this many ticks has been running. They
+/// are of the machine's clock. `/proc/uptime` can be a container's.
 fn running_for(start_ticks: u64) -> Option<Duration> {
-    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
-    let uptime: f64 = uptime.split_ascii_whitespace().next()?.parse().ok()?;
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // Safety: it writes the time there and does nothing else.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
+        return None;
+    }
+    let now = Duration::new(now.tv_sec.try_into().ok()?, now.tv_nsec.try_into().ok()?);
     // Safety: a plain question to the C library.
     let second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    let started = start_ticks as f64 / second as f64;
-    Duration::try_from_secs_f64(uptime - started).ok()
+    let started = Duration::try_from_secs_f64(start_ticks as f64 / second as f64).ok()?;
+    now.checked_sub(started)
 }
 
 /// The first battery that powers the system, in percent, and whether it
