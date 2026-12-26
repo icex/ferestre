@@ -197,7 +197,41 @@ def games(rig):
                   and soon(lambda: ASKS in tree.names()), plays(rig))
     else:
         print('skipped: an answer that comes with the question, on a machine this slow', flush=True)
+        # It counted, and the game is waited for.
+        rig.state(stays='open')
+        soon(lambda: tree.focus() == 'Back to the games')
     rig.key('esc')
+    rig.close()
+
+    # Where this game can be suspended, and one is.
+    rig.launch(can_suspend=True)
+    rig.state(games={'last': [*listed[:2], {**listed[2], 'state': 'suspended'}, *listed[3:]]})
+    rig.overlay.requests(clear=True)
+    rig.open()
+    rig.check('a suspended game is said to be', soon(lambda: 'Paper Orchard, Suspended' in tree.names()), tree.names())
+    rig.pad.press('rb', 'rb')
+    rig.check('it can be chosen', reach(rig, tree, 'Tin Rockets') and reach(rig, tree, 'Paper Orchard'), tree.focus())
+    rig.pad.press('a')
+    rig.check('and this one can be suspended for it, or closed',
+              soon(lambda: 'Play Paper Orchard instead of Harbour Lights?' in tree.names())
+              and {'Close and play', 'Suspend and play'} <= tree.names() and tree.focus() == 'Keep playing', tree.names())
+    rig.shot('games-suspend')
+    rest(.6)
+    rig.pad.press('down')
+    rig.check('down goes to Suspend and play', soon(lambda: tree.focus() == 'Suspend and play'), tree.focus())
+    rig.pad.press('a')
+    closed = rig.overlay.wait('closed')
+    asked = [r['play-instead'] for r in rig.overlay.requests() if isinstance(r, dict) and 'play-instead' in r]
+    rig.check('it closes the bar and asks for it once', closed['reason'] == 'suspend' and len(asked) == 1
+              and asked[0]['suspend'], (closed, asked))
+    rig.launch(can_stop=False, can_suspend=True)
+    rig.open()
+    rig.pad.press('rb', 'rb')
+    reach(rig, tree, 'Tin Rockets')
+    rig.pad.press('a')
+    rig.check('one that cannot be asked to close can still be suspended',
+              soon(lambda: 'Suspend and play' in tree.names()) and 'Close and play' not in tree.names(), tree.names())
+    rig.pad.press('b')
     rig.close()
 
 

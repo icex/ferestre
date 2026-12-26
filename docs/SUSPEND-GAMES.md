@@ -117,7 +117,7 @@ On 26 December 2026, off-screen in a private KWin 6.8 session, with an RX 9070,
 | Game | Pauses it went on after | Memory in use | On the graphics card |
 |---|---|---|---|
 | Stardew Valley (X11) | up to 62 minutes, in a loaded save | 3.1 GB to 24 MB, about 0.6 GB more free | 178 to 174 MB |
-| Minecraft for Windows (X11) | a bit over a minute | 1.3 GB to 18 MB, about 0.8 GB more free | stays at 1.06 GB |
+| Minecraft for Windows (X11) | up to 3 minutes | 1.3 GB to 18 MB, about 0.8 GB more free | stays at 1.06 GB |
 | Minecraft for Windows (Wayland) | up to 7.6 minutes | 2 GB to 16 MB, about 0.9 GB more free | stays at 1.06 GB |
 | Minecraft Dungeons II (X11) | 55 seconds; it ended itself after each of five pauses of 62 seconds or more | 2.2 GB to 37 MB, about 0.9 GB more free | stays at 1.7 GB |
 
