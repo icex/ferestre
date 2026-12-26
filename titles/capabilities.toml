@@ -52,7 +52,10 @@ verify = [{ file = "files/lib/wine/x86_64-unix/winex11.so", contains = "FERESTRE
 [[capability]]
 name = "input.bar-suppress"
 summary = "Controller input is kept from the game while Ferestre's in-game bar is open"
-provided-by = []
+provided-by = [
+    "https://github.com/icex/wine/commit/77da9efb2e53aa88a2a54effe444fe752b54bdab",
+    "https://github.com/icex/wine/commit/1383ed30f112718f12fb7d7d669c573663b1a30a",
+]
 symptom-if-missing = "The in-game bar has to take the controllers from the game itself while it is open. It cannot take one that the game reads through hidraw, and is then used with the keyboard and mouse."
 note = "Reads the file `input` in the launch's FERESTRE_BAR_DIR, which must be set for the first Wine process of the prefix. No recipe asks for it: the bar does without."
 verify = [{ file = "files/lib/wine/x86_64-unix/winebus.so", contains = "FERESTRE_BAR_DIR" }]
