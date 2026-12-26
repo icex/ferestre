@@ -116,7 +116,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_local_games.py` | a local game's row, menu, anti-cheat caution, Add to Steam and forget-only removal |
 | `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts, and that signing out first has the in-game bar's chat forget the account (a stand-in for `ferestre-chat`) |
 | `gui_presence.py` | "Show me online" while a game runs |
-| `gui_friends.py` (also `--narrow`, `--controller`, `--by-accident`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, 500 friends, one page at a time, a controller only, presses at the moment when what has the focus goes, which answer no request, and a slow, a failing and an early sign-out during which nothing of the account is read or kept and the in-game bar can see who leaves |
+| `gui_friends.py` (also `--narrow`, `--controller`, `--by-accident`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, a search for other players and a friend request to one, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, 500 friends, one page at a time, a controller only, presses at the moment when what has the focus goes, which answer no request, and a slow, a failing and an early sign-out during which nothing of the account is read or kept and the in-game bar can see who leaves |
 | `gui_in_game_bar.py` | Settings, "In-game bar": on by default, one notification about it with a button that leads there, no question about the shortcut until the player asks for one, that on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off is kept and ends a call in a bar that runs (a stand-in for the bar) |
 | `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
@@ -604,7 +604,8 @@ accounts with invented people, requests, chats, parties and invites. To use both
 in a test of a view, make a folder for the run and in it
 
 - a link `client` to `fake-social-client.sh`: that is the client's program,
-- `capabilities` with `"social-v2","send-message-v1"`,
+- `capabilities` with
+  `"social-v2","send-message-v1","social-search-v1","add-friend-v1"`,
 - `profiles` with
   `{"id":"abababababababababababababababab","label":"Anna"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","label":"Ben"}`.
 

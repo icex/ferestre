@@ -34,7 +34,7 @@ class Friends:
                  player=ANNA, change=None):
         self.rig, self.tree, self.name = rig, Tree(), name
         self.client = Client(rig.runtime / f'client-{name}')
-        self.client.knows('achievements-v1', 'social-v2', 'send-message-v1')
+        self.client.knows('achievements-v1', 'social-v2', 'send-message-v1', 'social-search-v1', 'add-friend-v1')
         self.change, self.rules, self.asked = self.client.change, self.client.rules, self.client.asked
         self.root = rig.runtime / name
         pictures = self.root / 'cache/ferestre/bar-pictures'

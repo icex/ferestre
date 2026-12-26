@@ -537,14 +537,10 @@ impl CardPage {
         ];
         let whole: Vec<&str> = whole.into_iter().flatten().collect();
         say(&self.aside, &whole.join("  "));
-        let line = match person {
-            Some(person) if person.blocked == Some(true) => "Blocked",
-            Some(person) if person.friend == Some(true) => person.line(),
-            Some(person) if person.request_received == Some(true) => "Wants to be friends",
-            Some(person) if person.request_sent == Some(true) => "Friend request sent",
-            _ => "",
-        };
-        say(&self.line, line);
+        say(
+            &self.line,
+            person.map_or("", |person| rows::standing(view, person)),
+        );
         let party = person.filter(|person| person.in_party == Some(true));
         say(
             &self.party,

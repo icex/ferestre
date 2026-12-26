@@ -29,6 +29,7 @@ FAKE = REPO / "crates/ferestre-core/tests/fixtures/fake-social-v2.py"
 # Or the client's own code, see docs/TESTING.md.
 SOCIAL = FAKE.with_name("real-social-client.py") if os.environ.get("FERESTRE_TEST_XODUS") else FAKE
 ANNA, BEN = "ab" * 16, "cd" * 16
+CAPABILITIES = ("store-player-accounts", "social-v2", "send-message-v1", "social-search-v1", "add-friend-v1")
 
 CLIENT = r'''#!/usr/bin/env python3
 import json,os,sys,time
@@ -91,7 +92,7 @@ class Fixture:
         (home / "titles").mkdir()
         (home / "run").mkdir(mode=0o700)
 
-    def profiles(self, *signed_out, capabilities=("store-player-accounts", "social-v2", "send-message-v1"), default=ANNA):
+    def profiles(self, *signed_out, capabilities=CAPABILITIES, default=ANNA):
         everyone = [{"id": id, "label": label, "signed_in": label not in signed_out, "legacy_saves": id == ANNA,
                      "save_namespace": id[:2] * 32} for id, label in ((ANNA, "Anna"), (BEN, "Ben"))]
         write(self.home / "profiles.json", json.dumps({"schema": 1, "capabilities": list(capabilities),
@@ -193,8 +194,9 @@ class Window:
 
     def rows(self):
         """The people and headings of the list, from top to bottom."""
-        found = [n for n in self.nodes() if n.get_role_name() in ("button", "push button", "heading")]
-        return [n.get_name() for n in found]
+        # Anew if a row goes while they are read.
+        kinds = ("button", "push button", "heading")
+        return self.wait(lambda r: [n.get_name() for n in self.nodes() if n.get_role_name() in kinds], "the rows")
 
     def focused(self):
         node = focus(self.app)
@@ -209,6 +211,13 @@ class Window:
     def key(self, keysym):
         s.Atspi.generate_keyboard_event(keysym, None, s.Atspi.KeySynthType.SYM)
         time.sleep(0.12)
+
+    def search(self, text):
+        """Puts this in the place of what stands in the search field, with the focus in it."""
+        field = self.wait(lambda r: next((n for n in self.nodes(role="text") if n.get_editable_text_iface()), None),
+                          "the search field")
+        s.press(field, self.process.pid)
+        s.Atspi.EditableText.set_text_contents(field.get_editable_text_iface(), text)
 
     def accounts(self):
         self.click("Change Player")
@@ -363,6 +372,140 @@ def check_busy_person(f):
     window.on("Message")
     window.key(ord("x"))
     window.wait(lambda r: can_send(), "Send to work again")
+    window.close()
+
+
+def check_search(f):
+    """Players who are no friends, through the search over the two tabs."""
+    f.world(lambda w: w[ANNA]["people"].insert(0, person(60, "Maple Lantern#77", friend=False)))
+    asked = lambda: [a[3]["query"] for a in f.asked(ANNA, "search")]
+    leaf, xbox = "Maple Leaf#12", "Search Xbox for “maple”"
+    window = f.start()
+    window.open()
+    window.shows("Online (3)")
+
+    # Typing filters what is there and asks nobody.
+    window.search("maple")
+    window.shows("Friends (1)")
+    window.button(xbox)
+    s.check([r for r in window.rows() if r in (MAPLE, COMET, xbox)] == [MAPLE, xbox], "the row stands below the friend")
+    window.search("nobody like that")
+    row = window.button("Search Xbox for “nobody like that”")
+    window.shows("Friends (0)")
+    s.check(not any("No results for" in name for name in window.names()), "that nobody is here does not hide the row")
+    time.sleep(1)
+    s.check(not asked(), f"nothing goes to Xbox while somebody types: {asked()}")
+    s.click(row)
+    window.wait(lambda r: any("Nobody was found on Xbox" in n.get_description() for n in window.nodes(role="button")),
+                "that nobody was found")
+
+    # Enter asks, for this text alone, and the page says how it goes.
+    f.faults(search={"wait": 2})
+    window.search("maple")
+    window.button(xbox)
+    window.key(ENTER)
+    window.wait(lambda r: "Searching…" in window.button(xbox).get_description(), "that it is searching")
+    window.button(leaf)
+    found = window.rows()
+    order = ["On Xbox", "Maple Lantern#77", leaf, "Maple Syrup#40", "Old Maple Grove#3"]
+    s.check([r for r in found if r in order] == order, f"who was found, in Xbox's order: {found}")
+    s.check(found.count(MAPLE) == 1 and found.index(MAPLE) < found.index("On Xbox"), "a friend stands there once")
+    s.check(asked() == ["nobody like that", "maple"], f"asked once for each: {asked()}")
+
+    # What is done with somebody shows in their row.
+    window.click("More options for Maple Lantern")
+    window.click("Block")
+    window.shows("Block Maple Lantern?")
+    window.click("Block")
+    window.shows("Maple Lantern is blocked.")
+    window.wait(lambda r: window.button("Maple Lantern#77").get_description() == "Blocked", "the row to say so")
+
+    # A press leads to the profile, and a friend request goes out from there.
+    place = lambda name: [getattr(window.button(name).get_extents(s.Atspi.CoordType.WINDOW), n) for n in ("x", "y")]
+    window.click(leaf)
+    window.button("Open profile on Xbox.com")
+    s.check(place("Add friend")[1] > place("View chat")[1], "what is sent at once stands below the rest")
+    s.check(not f.asked(ANNA, "conversation"), "no chat was opened")
+    s.check(window.focused() != "Add friend", "the page does not start on what changes something")
+    window.click("Add friend")
+    window.shows("Friend request sent to Maple Leaf.")
+    window.wait(lambda r: not window.nodes(role="button", name="Add friend"), "the button to go")
+    window.wait(lambda r: "Friend request sent" in window.button(leaf).get_description(), "the row to say so")
+    s.check(len(f.asked(ANNA, "add-friend")) == 1, "one request was sent")
+    window.click("More options for Maple Leaf")
+    window.on("View chat")
+    window.button("Block")
+    s.check(window.names().count("Friend request sent") >= 2, "the menu says so as well as the page")
+    window.key(ESCAPE)
+
+    # The other tab has the same, for its own text.
+    window.click("Chats tab")
+    window.hides("On Xbox")
+    window.search("leaf")
+    f.faults(search={"code": "network"})
+    s.press(window.button("Search Xbox for “leaf”"), window.process.pid)
+    failed = "Cannot reach Xbox. Press to try again."
+    window.wait(lambda r: failed in window.button("Search Xbox for “leaf”").get_description(), "why it failed")
+    s.check(not any("No results for" in name for name in window.names()), "the failure is not hidden")
+    window.on("Search Xbox for “leaf”")
+    f.faults(search={"wait": 1})
+    window.key(ENTER)
+    window.button(leaf)
+    window.on(leaf)
+    # Another text has not found anybody yet.
+    window.search("leafy")
+    window.button("Search Xbox for “leafy”")
+    s.check(not window.nodes(role="button", name=leaf), "what was found for another text goes")
+
+    f.faults(search={"code": "throttled", "retry_after": 240})
+    window.click("Search Xbox for “leafy”")
+    wait = "Xbox asked to wait. Try again in 4 minutes."
+    window.wait(lambda r: wait in window.button("Search Xbox for “leafy”").get_description(), "how long to wait")
+    before = asked()
+    f.faults()
+    window.click("Search Xbox for “leafy”")
+    time.sleep(1)
+    s.check(asked() == before, "the wait is kept")
+    window.close()
+    files = [p for folder in ("cache", "state", "config") for p in (f.home / folder).rglob("*") if p.is_file()]
+    kept = [p for p in files for text in (b"Maple Leaf", b"leafy") if text in p.read_bytes()]
+    s.check(files and not kept, f"nothing of a search is on the disk: {kept}")
+
+    # An older client: the page as it was.
+    f.profiles(capabilities=("store-player-accounts", "social-v2", "send-message-v1"))
+    window = f.start()
+    window.open()
+    window.shows("Online (3)")
+    window.search("nobody")
+    window.shows("No results for “nobody”")
+    window.key(ENTER)
+    time.sleep(1)
+    s.check(asked() == before, "an older client is not asked")
+    window.close()
+
+
+def check_search_without_lists(f):
+    """A search while the friends cannot be read, and with an answer that leaves much out."""
+    said = [{"xuid": person(2, "")["xuid"], "gamertag": MAPLE + "#204", "friend": True},
+            {"xuid": person(51, "")["xuid"], "gamertag": "Maple Syrup#40"}]
+    f.faults(friends={"code": "network"}, person={"wait": 4},
+             search={"raw": json.dumps({"schema": 1, "command": "social search", "status": "ok", "partial": False,
+                                        "people": said})})
+    window = f.start()
+    window.open()
+    window.shows("Cannot reach Xbox")
+    window.search("maple")
+    window.button("Search Xbox for “maple”")
+    window.key(ENTER)
+    friend = window.button(MAPLE)
+    s.check(friend.get_description() == "Friend", f"nobody says that a friend is offline: {friend.get_description()}")
+    # The open menu says what the profile brings.
+    window.click("Maple Syrup#40")
+    window.click("More options for Maple Syrup")
+    window.on("View chat")
+    s.check("Friend request sent" not in window.names(), "that is not known yet")
+    window.wait(lambda r: window.names().count("Friend request sent") >= 3, "the page, the row and the menu to say so")
+    window.key(ESCAPE)
     window.close()
 
 
@@ -752,6 +895,16 @@ def check_narrow(f):
     window.shows("Paper Boat")
     window.key(ESCAPE)
     window.on("Friend requests")
+    leaf = "Maple Leaf#12"
+    window.search("maple")
+    window.button("Search Xbox for “maple”")
+    window.key(ENTER)
+    window.click(leaf)
+    window.button("Add friend")
+    s.check("On Xbox" not in window.names(), "a profile takes the place of who was found")
+    window.click("Back to the list")
+    window.on(leaf)
+    s.check("On Xbox" in window.names(), "who was found is still there")
     window.close()
 
 
@@ -808,6 +961,20 @@ def check_controller(f):
     driver.pulse(Y)
     window.wait(lambda r: window.nodes(role="text"), "the search field")
     s.check(not s.find_all(window.frame, name="Friends page") == [], "Search stays on the Friends page")
+    window.search("maple")
+    window.button("Search Xbox for “maple”")
+    go(down, "Friends tab")
+    go(down, MAPLE)
+    go(down, "Search Xbox for “maple”")
+    go(A, "Maple Leaf#12")
+    go(MORE, "View chat")
+    for name in ("Invite to new party on Xbox.com", "View profile", "Add friend"):
+        go(down, name)
+    driver.pulse(A)
+    window.shows("Friend request sent to Maple Leaf.")
+    window.on("Maple Leaf#12")
+    driver.pulse(A)
+    window.button("Open profile on Xbox.com")
     window.close()
 
 
@@ -828,8 +995,9 @@ def main():
     elif args.sign_out:
         checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out, check_window_that_dies]
     else:
-        checks = [check_reading_and_changing, check_send_failure, check_busy_person, check_reads_only_what_is_seen,
-                  check_xbox_page, check_switching, check_troubles, check_many]
+        checks = [check_reading_and_changing, check_send_failure, check_busy_person, check_search,
+                  check_search_without_lists, check_reads_only_what_is_seen, check_xbox_page, check_switching,
+                  check_troubles, check_many]
     s.Atspi.init()
     manager = start_window_manager()
     try:

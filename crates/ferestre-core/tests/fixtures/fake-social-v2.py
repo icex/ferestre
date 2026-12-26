@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A stand-in for the Xodus client's `social` commands (capability social-v2),
-with invented people. fake-social-client.sh hands them on to this; another
-stand-in can do the same:
+"""A stand-in for the Xodus client's `social` commands (capabilities social-v2,
+social-search-v1 and add-friend-v1), with invented people. fake-social-client.sh
+hands them on to this; another stand-in can do the same:
 
     fake-social-v2.py FOLDER --profile PLAYER social COMMAND [--language L]
     fake-social-v2.py FOLDER --init      write world.json and end
@@ -35,10 +35,12 @@ import sys
 import time
 
 ANNA, BEN = 'ab' * 16, 'cd' * 16
-ONE_PERSON = {'person', 'conversation', 'accept', 'decline', 'remove-friend', 'favorite', 'unfavorite',
-              'block', 'unblock', 'send-message'}
+ONE_PERSON = {'person', 'conversation', 'accept', 'decline', 'add-friend', 'remove-friend', 'favorite',
+              'unfavorite', 'block', 'unblock', 'send-message'}
+# These read a line from stdin.
+ASK = ONE_PERSON | {'mark-read', 'search'}
 WRITES = ONE_PERSON - {'person', 'conversation'} | {'mark-read'}
-READS = {'friends', 'requests', 'person', 'parties', 'party-invites', 'conversations', 'conversation'}
+READS = {'friends', 'requests', 'person', 'search', 'parties', 'party-invites', 'conversations', 'conversation'}
 PAGE = 20
 PARTY = '6f0d3c1e-0000-4000-8000-000000000001'
 
@@ -74,6 +76,9 @@ def world():
             person(20, 'Red Kite#77', request_received=True, real_name='Lena K.'),
             person(21, 'Paper Boat#5', request_received=True),
             person(30, 'River Glass#9'),
+            person(50, 'Maple Leaf#12'),
+            person(51, 'Maple Syrup#40', request_sent=True),
+            person(52, 'Old Maple Grove#3', blocked=True),
         ],
         'chats': [
             {'id': 'c0000000-0000-4000-8000-000000000001', 'type': 'OneToOne', 'people': [ids[2]], 'muted': False,
@@ -120,6 +125,11 @@ def listed(people):
     return [given(p) for p in sorted(people, key=lambda p: (order.get(p.get('state'), 2), p['gamertag'].lower()))]
 
 
+def searched(people, text):
+    """Those with this in their name, in an order of the service's own."""
+    return [p for p in people if text.lower() in p['gamertag'].lower()][:20]
+
+
 def is_unread(chat):
     others = [m['id'] for m in chat['messages'] if not m['mine']]
     return bool(others) and (chat['read_to'] is None or others[-1] > chat['read_to'])
@@ -145,6 +155,12 @@ def read(me, command, asked):
     if command == 'requests':
         found = listed(p for p in people if p['request_received'])
         return {'total': len(found), 'partial': False, 'refresh_after': 60, 'requests': found}
+    if command == 'search':
+        # The service is not asked where they are.
+        unasked = ('state', 'presence', 'title', 'party')
+        people = [{name: field for name, field in given(p).items() if name not in unasked}
+                  for p in searched(people, asked['query'])]
+        return {'partial': False, 'people': people}
     if command == 'person':
         if one is None:
             return {'code': 'not-found'}
@@ -189,7 +205,9 @@ def write(me, command, asked):
     one = next((p for p in me['people'] if p['xuid'] == asked['xuid']), None)
     if one is None:
         return {'status': 'changed'}
+    in_the_way = ('friend', 'request_received', 'request_sent', 'blocked')
     fits = {'accept': one['request_received'], 'decline': one['request_received'],
+            'add-friend': not any(one[name] for name in in_the_way),
             'remove-friend': one['friend']}.get(command, True)
     if not fits:
         now = {name: one[name] for name in ('xuid', 'gamertag', 'friend', 'favorite', 'request_received',
@@ -198,6 +216,7 @@ def write(me, command, asked):
     one.update({
         'accept': {'friend': True, 'request_received': False, 'state': 'Online', 'presence': 'Home'},
         'decline': {'request_received': False},
+        'add-friend': {'request_sent': True},
         'remove-friend': {'friend': False, 'favorite': False},
         'favorite': {'favorite': True},
         'unfavorite': {'favorite': False},
@@ -222,7 +241,7 @@ def main():
     if sys.argv[2] == '--init':
         return 0
     player, command = sys.argv[3], sys.argv[5]
-    asked = json.loads(sys.stdin.readline()) if command in ONE_PERSON | {'mark-read'} else {}
+    asked = json.loads(sys.stdin.readline()) if command in ASK else {}
     with open(root / 'asked', 'a') as file:
         file.write(json.dumps([time.time(), player, command, asked]) + '\n')
     try:

@@ -15,6 +15,11 @@ const CAT: &str = "2500000000000004";
 const KITE: &str = "2500000000000020";
 const BOAT: &str = "2500000000000021";
 const GLASS: &str = "2500000000000030";
+/// Whom only a search finds: nothing between them and Anna, asked by her
+/// already, and blocked.
+const LEAF: &str = "2500000000000050";
+const SYRUP: &str = "2500000000000051";
+const GROVE: &str = "2500000000000052";
 const LANTERN: &str = "2500000000000041";
 /// For what has to come. A busy machine takes its time.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -34,7 +39,10 @@ impl Client {
             "/tests/fixtures/fake-social-client.sh"
         );
         std::os::unix::fs::symlink(program, client.path("client")).unwrap();
-        client.set("capabilities", r#""social-v2","send-message-v1""#);
+        client.set(
+            "capabilities",
+            r#""social-v2","send-message-v1","social-search-v1","add-friend-v1""#,
+        );
         let profile = |id, name| json!({"id": id, "label": name}).to_string();
         let profiles = [profile(ANNA, "Anna"), profile(BEN, "Ben")];
         client.set("profiles", &profiles.join(","));
@@ -70,6 +78,16 @@ impl Client {
             .success());
         let world = std::fs::read_to_string(self.path("world.json")).unwrap();
         serde_json::from_str(&world).unwrap()
+    }
+
+    /// Somebody is to Anna by now what these fields say.
+    fn now(&self, who: &str, fields: Value) {
+        let mut world = self.world();
+        let people = world[ANNA]["people"].as_array_mut().unwrap();
+        let one = people.iter_mut().find(|person| person["xuid"] == who);
+        let one = one.unwrap().as_object_mut().unwrap();
+        one.extend(fields.as_object().unwrap().clone());
+        self.set("world.json", &world.to_string());
     }
 
     /// Anna's chats are with this many people whom she does not know.
@@ -127,6 +145,12 @@ impl Client {
             .iter()
             .filter(|(p, c, _)| p == player && c == command)
             .count()
+    }
+
+    /// How often it was started for this, with an input or without.
+    fn started(&self, command: &str) -> usize {
+        let calls = std::fs::read_to_string(self.path("calls")).unwrap_or_default();
+        calls.matches(command).count()
     }
 
     fn config(&self) -> Config {
@@ -224,6 +248,23 @@ impl Session {
         self.show(&[Part::Friends, Part::Requests]);
         self.view("both lists", |view| {
             view.friends.status == Status::Ready && view.requests.status == Status::Ready
+        })
+    }
+
+    /// Asks for players with this name.
+    fn search(&self, view: &View, text: &str) {
+        let query = view.query(text).expect("a text to search for");
+        self.people.send(Command::Search(query));
+    }
+
+    /// What was found for this text, or why nothing was.
+    fn found(&self, text: &str) -> Arc<View> {
+        self.view(text, |view| {
+            let search = view.search.as_ref();
+            search.is_some_and(|search| {
+                view.query(text).as_ref() == Some(&search.query)
+                    && search.found.status != Status::Loading
+            })
         })
     }
 
@@ -1293,4 +1334,628 @@ fn an_uncertain_send_is_not_replayed_or_carried_to_another_player() {
     session.view("closed", |v| v.chat.is_none());
     assert_eq!(client.count(ANNA, "send-message"), 1);
     assert_eq!(client.count(BEN, "send-message"), 0);
+}
+
+/// Whom a search found, in their order.
+fn names(view: &View) -> Vec<&str> {
+    let search = view.search.as_ref().expect("a search");
+    search.found.items.iter().map(Person::name).collect()
+}
+
+#[test]
+fn a_search_finds_people_who_are_no_friends_and_they_have_a_name() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "  maple ");
+    let view = session.found("maple");
+    // In Xbox's order, friends among them.
+    let all = ["QuietMaple", "Maple Leaf", "Maple Syrup", "Old Maple Grove"];
+    assert_eq!(names(&view), all);
+    assert_eq!(view.name(&id(LEAF)), "Maple Leaf");
+    assert_eq!(view.person(&id(LEAF)).unwrap().suffix(), Some("#12"));
+    let asked = client.asked();
+    let (_, _, input) = asked.iter().find(|(_, c, _)| c == "search").unwrap();
+    assert_eq!(*input, json!({"query": "maple"}));
+    let calls = std::fs::read_to_string(client.path("calls")).unwrap();
+    assert!(!calls.to_lowercase().contains("maple"), "in the arguments");
+    let command = Command::Search(view.query("maple").unwrap());
+    assert!(!format!("{command:?}").contains("maple"), "printed");
+
+    // Once is enough for one text.
+    session.search(&view, "maple");
+    a_while();
+    assert_eq!(client.count(ANNA, "search"), 1);
+    session.search(&view, "nobody at all");
+    assert_eq!(names(&session.found("nobody at all")), [""; 0]);
+    session.people.send(Command::CloseSearch);
+    let view = session.view("no search", |view| view.search.is_none());
+    assert_eq!(view.name(&id(LEAF)), "Unknown name");
+    assert_eq!(client.count(ANNA, "search"), 2);
+}
+
+#[test]
+fn only_a_text_that_xbox_can_search_for_is_taken() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    let long = "é".repeat(65);
+    for text in ["", " ", " m ", "a\u{7}b", "a\nb", long.as_str()] {
+        assert!(view.query(text).is_none(), "{text:?}");
+    }
+    for text in ["ma", "猫猫", &long[2..]] {
+        assert!(view.query(text).is_some(), "{text:?}");
+    }
+    assert_eq!(view.query("maple "), view.query("maple"));
+}
+
+#[test]
+fn a_late_answer_to_an_old_text_is_not_shown() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    client.rules(json!({"search": {"wait": 0.5}}));
+    session.search(&view, "maple");
+    wait_for("the first question", || client.count(ANNA, "search") == 1);
+    session.search(&view, "kite");
+    let end = Instant::now() + PATIENCE;
+    let view = loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let update = session.updates.recv_timeout(left).expect("an answer");
+        let Some(News::View(view)) = session.people.take(update) else {
+            continue;
+        };
+        let Some(search) = &view.search else { continue };
+        if view.query("kite").as_ref() != Some(&search.query) {
+            assert!(search.found.items.is_empty(), "the old text's");
+        } else if search.found.status == Status::Ready {
+            break view;
+        }
+    };
+    assert_eq!(names(&view), ["Red Kite"]);
+    // A text that is gone has no answer either.
+    session.search(&view, "maple");
+    wait_for("the last question", || client.count(ANNA, "search") == 3);
+    session.people.send(Command::CloseSearch);
+    let end = Instant::now() + Duration::from_millis(1200);
+    while let Ok(update) = session
+        .updates
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        if let Some(News::View(view)) = session.people.take(update) {
+            let found = view.search.as_ref().map(|search| &search.found.items);
+            assert!(found.is_none_or(Vec::is_empty), "an answer to no text");
+        }
+    }
+    assert_eq!(client.count(ANNA, "search"), 3);
+}
+
+#[test]
+fn a_search_ends_with_its_player() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "maple");
+    session.found("maple");
+    session.people.send(Command::OpenCard(id(LEAF)));
+    session.view("the card", |view| {
+        view.card
+            .as_ref()
+            .is_some_and(|card| card.status == Status::Ready)
+    });
+    client.rules(json!({format!("search {ANNA}"): {"wait": 0.5}}));
+    session.search(&view, "kite");
+    wait_for("the second question", || client.count(ANNA, "search") == 2);
+    session.people.set_player(Some(BEN.into()));
+    session.view("Ben", |view| view.query("maple").is_some());
+    // Pressed before the window had the new Player's view.
+    session.search(&view, "maple");
+    let end = Instant::now() + Duration::from_millis(1500);
+    while let Ok(update) = session
+        .updates
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        if let Some(News::View(view)) = session.people.take(update) {
+            assert!(view.search.is_none(), "a search of Anna's");
+            assert!(view.person(&id(LEAF)).is_none());
+        }
+    }
+    assert_eq!(client.count(BEN, "search"), 0);
+    session.people.set_player(Some(ANNA.into()));
+    let view = session.view("Anna again", |view| view.query("maple").is_some());
+    assert!(view.search.is_none() && view.person(&id(LEAF)).is_none());
+}
+
+#[test]
+fn a_search_that_failed_can_be_tried_again_but_not_before_xbox_allows() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    client.rules(json!({"search": {"code": "network"}}));
+    session.search(&view, "maple");
+    let view = session.found("maple");
+    let failure = |view: &View| view.search.as_ref().unwrap().found.failure;
+    assert_eq!(failure(&view), Some(Failure::Network));
+    // Not by itself, and not with the lists.
+    session.people.send(Command::Refresh);
+    a_while();
+    assert_eq!(client.count(ANNA, "search"), 1);
+
+    client.rules(json!({"search": {"code": "throttled", "retry_after": 200}}));
+    session.search(&view, "maple");
+    let throttled = |view: &View| failure(view) == Some(Failure::Throttled);
+    session.view("a wait", |view| view.search.is_some() && throttled(view));
+    client.rules(json!({}));
+    session.search(&view, "maple");
+    // Another text does not get around it, nor another Player in between.
+    session.search(&view, "kite");
+    let view = session.found("kite");
+    let Status::Throttled { retry_after_s } = view.search.as_ref().unwrap().found.status else {
+        panic!("not throttled");
+    };
+    assert!((1..=200).contains(&retry_after_s));
+    session.people.set_player(Some(BEN.into()));
+    session.people.set_player(Some(ANNA.into()));
+    let view = session.view("Anna again", |view| view.query("kite").is_some());
+    session.search(&view, "kite");
+    assert!(throttled(&session.found("kite")));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(client.count(ANNA, "search"), 2, "asked during the wait");
+    session.search(&view, "kite");
+    let view = session.view("an answer", |view| {
+        let search = view.search.as_ref();
+        search.is_some_and(|search| search.found.status == Status::Ready)
+    });
+    assert_eq!(names(&view), ["Red Kite"]);
+}
+
+#[test]
+fn a_wait_for_an_old_text_counts_for_the_new_one() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    let rule = json!({"wait": 0.4, "code": "throttled", "retry_after": 50});
+    client.rules(json!({"search": rule}));
+    session.search(&view, "maple");
+    wait_for("the first question", || client.count(ANNA, "search") == 1);
+    session.search(&view, "kite");
+    let view = session.found("kite");
+    let failure = view.search.as_ref().unwrap().found.failure;
+    assert_eq!(failure, Some(Failure::Throttled));
+    client.rules(json!({}));
+    // The wait is over by then, but nobody has pressed again.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(client.count(ANNA, "search"), 1);
+    session.search(&view, "kite");
+    wait_for("the second question", || client.count(ANNA, "search") == 2);
+}
+
+#[test]
+fn a_client_without_the_search_is_not_asked_for_one() {
+    let client = Client::new();
+    let query = {
+        let session = client.start();
+        session.lists().query("maple").unwrap()
+    };
+    client.set("capabilities", r#""social-v2","send-message-v1""#);
+    let session = client.start();
+    session.show(&[Part::Friends, Part::Requests]);
+    let view = session.view("the client", |view| view.support == Support::Ready);
+    assert!(view.query("maple").is_none());
+    session.people.send(Command::Search(query));
+    a_while();
+    assert_eq!(client.started("social search"), 0);
+    // Nor can it add anybody.
+    session.people.send(Command::OpenCard(id(LEAF)));
+    let view = session.view("the card", |view| view.person(&id(LEAF)).is_some());
+    let labels = words(&view.card_menu(&id(LEAF))).concat();
+    assert!(!labels.contains(&"Add friend"));
+}
+
+#[test]
+fn nothing_of_a_search_is_kept_on_the_disk() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "maple");
+    let view = session.found("maple");
+    session.press(&view.menu(&id(LEAF)).concat(), "Block");
+    assert!(session.notice().good);
+    wait_for("the lists again", || {
+        client.count(ANNA, "friends") >= 2 && client.count(ANNA, "requests") >= 2
+    });
+    assert!(!serde_json::to_string(&*view).unwrap().contains("Syrup"));
+    session.finish();
+    assert_eq!(client.saved(ANNA).len(), 2);
+    for folder in ["cache", "state"] {
+        for private in ["Leaf", "Syrup", "Grove", LEAF, SYRUP] {
+            assert!(!files_with(&client.path(folder), private), "{private}");
+        }
+    }
+}
+
+#[test]
+fn what_is_done_with_somebody_found_shows_and_outlasts_the_search() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "maple");
+    let view = session.found("maple");
+    session.press(&view.menu(&id(LEAF)).concat(), "Block");
+    assert_eq!(session.notice().text, "Maple Leaf is blocked.");
+    let is_blocked = |view: &View, who| view.person(&id(who)).and_then(|p| p.blocked);
+    let view = session.view("blocked", |view| is_blocked(view, LEAF) == Some(true));
+    assert_eq!(names(&view)[1], "Maple Leaf");
+    // Who is open keeps the name when the results go.
+    session.people.send(Command::OpenChat(id(SYRUP)));
+    client.rules(json!({"person": {"code": "network"}}));
+    session.people.send(Command::OpenCard(id(GROVE)));
+    session.people.send(Command::CloseSearch);
+    let view = session.view("no search", |view| view.search.is_none());
+    assert_eq!(view.name(&id(SYRUP)), "Maple Syrup");
+    assert_eq!(view.name(&id(GROVE)), "Old Maple Grove");
+    assert_eq!(is_blocked(&view, LEAF), Some(true));
+}
+
+#[test]
+fn an_answer_from_before_a_change_does_not_undo_it_in_a_search() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "leaf");
+    let view = session.found("leaf");
+    client.rules(json!({"search": {"wait": 0.7}}));
+    session.search(&view, "maple");
+    wait_for("the slow search", || client.count(ANNA, "search") == 2);
+    // Its answer is the one of before, whenever the service made it.
+    session.press(&view.menu(&id(MAPLE)).concat(), "Unfavorite");
+    assert!(session.notice().good);
+    let view = session.view("the second answer", |view| {
+        let search = view.search.as_ref();
+        search.is_some_and(|search| search.found.items.len() == 4)
+    });
+    assert_eq!(view.person(&id(MAPLE)).unwrap().favorite, Some(false));
+    assert_eq!(client.count(ANNA, "search"), 3);
+}
+
+#[test]
+fn a_friend_can_be_added_where_nothing_is_in_the_way() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "maple");
+    let view = session.found("maple");
+    let first = |who: &str| (words(&view.menu(&id(who)))[0].clone(), view.asked(&id(who)));
+    // Below what stands there also while nothing is known about them.
+    let menu = words(&view.menu(&id(LEAF)));
+    assert_eq!(menu[1..], [["View profile"], ["Add friend"], ["Block"]]);
+    let card = words(&view.card_menu(&id(LEAF)));
+    let unknown = words(&view.card_menu(&id("77")));
+    assert_eq!(card[..unknown.len()], unknown);
+    assert_eq!(card[unknown.len()..], [["Add friend"], ["Block"]]);
+    assert_eq!(view.asked(&id(LEAF)), None);
+    let (labels, said) = first(SYRUP);
+    assert_eq!(said, Some("Friend request sent"));
+    assert!(!labels.contains(&"Add friend"));
+    assert_eq!(first(GROVE), (vec!["Unblock", "View profile"], None));
+    let asks = ["Accept friend request", "Decline friend request"];
+    assert_eq!(first(KITE), (asks.to_vec(), None));
+    for who in [MAPLE, KITE, SYRUP, GROVE, "77"] {
+        let labels = words(&view.card_menu(&id(who))).concat();
+        assert!(!labels.contains(&"Add friend"), "{labels:?}");
+    }
+}
+
+#[test]
+fn a_friend_request_is_sent_once_and_then_said() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "leaf");
+    let view = session.found("leaf");
+    let menu = view.menu(&id(LEAF)).concat();
+    session.press(&menu, "Add friend");
+    session.press(&menu, "Add friend");
+    let notice = session.notice();
+    assert_eq!(notice.text, "Friend request sent to Maple Leaf.");
+    assert!(notice.good);
+    let view = session.view("sent", |view| view.busy.is_empty());
+    assert_eq!(view.asked(&id(LEAF)), Some("Friend request sent"));
+    // From a menu that is still on the screen.
+    session.press(&menu, "Add friend");
+    let notice = session.notice();
+    assert!(!notice.good);
+    assert_eq!(
+        notice.text,
+        "You have already sent Maple Leaf a friend request. Nothing was changed."
+    );
+    assert_eq!(client.count(ANNA, "add-friend"), 2);
+}
+
+#[test]
+fn a_friend_request_that_makes_no_sense_any_more_says_why() {
+    for (now, text) in [
+        (
+            json!({"friend": true}),
+            "You and Maple Leaf are friends already. Nothing was changed.",
+        ),
+        (
+            json!({"request_received": true}),
+            "Maple Leaf has already sent you a friend request. Nothing was changed.",
+        ),
+        (
+            json!({"blocked": true}),
+            "Maple Leaf is blocked. Nothing was changed.",
+        ),
+    ] {
+        let client = Client::new();
+        let session = client.start();
+        let view = session.lists();
+        session.search(&view, "leaf");
+        let view = session.found("leaf");
+        client.now(LEAF, now);
+        session.press(&view.menu(&id(LEAF)).concat(), "Add friend");
+        let notice = session.notice();
+        assert_eq!((notice.good, notice.text.as_str()), (false, text));
+        let view = session.view("over", |view| view.busy.is_empty());
+        let labels = words(&view.menu(&id(LEAF))).concat();
+        assert!(!labels.contains(&"Add friend"), "{labels:?}");
+    }
+}
+
+#[test]
+fn a_friend_request_that_was_refused_says_why() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "leaf");
+    let view = session.found("leaf");
+    for (code, why) in [
+        (
+            "not-accepting",
+            "This person's settings don't allow friend requests.",
+        ),
+        ("friends-full", "Your friends list is full."),
+        ("other-list-full", "Their friends list is full."),
+    ] {
+        client.rules(json!({"add-friend": {"code": code, "outcome": "not-done"}}));
+        session.press(&view.menu(&id(LEAF)).concat(), "Add friend");
+        let notice = session.notice();
+        assert!(!notice.good);
+        let expected = format!("No friend request was sent to Maple Leaf. {why}");
+        assert_eq!(notice.text, expected);
+        let view = session.view("over", |view| view.busy.is_empty());
+        assert!(words(&view.menu(&id(LEAF))).contains(&vec!["Add friend"]));
+    }
+}
+
+#[test]
+fn a_friend_request_without_an_answer_is_looked_up_and_never_repeated() {
+    for (done, now, good, text) in [
+        (true, json!({}), true, "Friend request sent to Maple Leaf."),
+        // Xbox can make two people friends at once.
+        (
+            true,
+            json!({"friend": true, "request_sent": false}),
+            true,
+            "Friend request sent to Maple Leaf.",
+        ),
+        (
+            false,
+            json!({}),
+            false,
+            "No friend request was sent to Maple Leaf. You can try again.",
+        ),
+    ] {
+        let client = Client::new();
+        let session = client.start();
+        let view = session.lists();
+        session.search(&view, "leaf");
+        let view = session.found("leaf");
+        client.rules(json!({
+            "add-friend": {"code": "timeout", "done": done},
+            "person": {"code": "network"},
+        }));
+        session.press(&view.menu(&id(LEAF)).concat(), "Add friend");
+        assert!(session.notice().text.contains("did not confirm"));
+        wait_for("a look that fails", || client.count(ANNA, "person") >= 1);
+        client.now(LEAF, now);
+        client.rules(json!({}));
+        let notice = session.notice();
+        assert_eq!((notice.good, notice.text.as_str()), (good, text));
+        assert_eq!(client.count(ANNA, "add-friend"), 1);
+    }
+}
+
+#[test]
+fn a_request_that_led_to_a_friend_is_not_said_to_be_sent_when_that_is_over() {
+    let client = Client::new();
+    client.rules(json!({"friends": {"refresh_after": 1}}));
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "leaf");
+    let view = session.found("leaf");
+    session.press(&view.menu(&id(LEAF)).concat(), "Add friend");
+    assert!(session.notice().good);
+    let friend = |view: &View| view.person(&id(LEAF)).unwrap().friend;
+    client.now(LEAF, json!({"friend": true, "request_sent": false}));
+    session.view("a friend", |view| friend(view) == Some(true));
+    client.now(LEAF, json!({"friend": false}));
+    let view = session.view("no friend", |view| friend(view) == Some(false));
+    assert_eq!(view.asked(&id(LEAF)), None);
+    assert!(words(&view.menu(&id(LEAF))).contains(&vec!["Add friend"]));
+}
+
+#[test]
+fn a_text_that_is_gone_is_not_asked_about_any_more() {
+    // Also not one that still waits for its turn.
+    for next in [None, Some("kite")] {
+        let client = Client::new();
+        let session = client.start();
+        let view = session.lists();
+        client.rules(json!({"search": {"wait": 0.5}}));
+        session.search(&view, "maple");
+        wait_for("the first question", || client.count(ANNA, "search") == 1);
+        if let Some(text) = next {
+            session.search(&view, text);
+        }
+        session.people.send(Command::CloseSearch);
+        // A change has the rest read again.
+        session.press(&view.menu(&id(MAPLE)).concat(), "Unfavorite");
+        assert!(session.notice().good);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(client.started("social search"), 1);
+    }
+}
+
+#[test]
+fn a_wait_that_is_over_is_said_and_nothing_is_asked_by_itself() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    // Nothing else is read that would bring a new view.
+    session.show(&[]);
+    client.rules(json!({"search": {"code": "throttled", "retry_after": 60}}));
+    session.search(&view, "maple");
+    session.found("maple");
+    session.search(&view, "maple");
+    session.view("the end of the wait", |view| {
+        let search = view.search.as_ref();
+        search.is_some_and(|search| {
+            search.found.status == Status::Throttled { retry_after_s: 0 }
+                && search.found.failure == Some(Failure::Throttled)
+        })
+    });
+    a_while();
+    assert_eq!(client.count(ANNA, "search"), 1);
+}
+
+#[test]
+fn a_search_does_not_overrule_the_lists_or_a_profile() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.people.send(Command::OpenCard(id(SYRUP)));
+    session.view("the card", |view| view.asked(&id(SYRUP)).is_some());
+    client.now(MAPLE, json!({"friend": false}));
+    client.now(KITE, json!({"request_received": false}));
+    client.now(SYRUP, json!({"request_sent": false}));
+    for text in ["maple", "kite"] {
+        session.search(&view, text);
+        session.found(text);
+    }
+    session.search(&view, "syrup");
+    let view = session.found("syrup");
+    assert_eq!(view.friends.items.len(), 5);
+    assert_eq!(view.person(&id(MAPLE)).unwrap().friend, Some(true));
+    assert_eq!(
+        (view.requests.items.len(), view.requests_received),
+        (2, Some(2))
+    );
+    assert!(view.asked(&id(SYRUP)).is_some());
+}
+
+#[test]
+fn a_search_says_more_about_somebody_of_whom_only_the_name_is_known() {
+    let client = Client::new();
+    let mut world = client.world();
+    let invite = &mut world[ANNA]["invites"][0];
+    (invite["xuid"], invite["gamertag"]) = (json!(SYRUP), json!("Maple Syrup#40"));
+    client.set("world.json", &world.to_string());
+    let picture = "https://images-eds-ssl.xboxlive.com/image?url=syrup";
+    client.now(SYRUP, json!({"picture": picture}));
+    let session = client.start();
+    session.show(&[Part::Friends, Part::Requests, Part::Invites]);
+    let view = session.view("the invite", |view| view.person(&id(SYRUP)).is_some());
+    assert_eq!(view.person(&id(SYRUP)).unwrap().friend, None);
+    session.search(&view, "syrup");
+    let view = session.found("syrup");
+    assert!(view.asked(&id(SYRUP)).is_some());
+    assert!(view.person(&id(SYRUP)).unwrap().picture.is_some());
+}
+
+#[test]
+fn what_xbox_was_not_sure_of_in_a_search_is_not_known() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    let grove = json!({
+        "xuid": GROVE, "gamertag": "Old Maple Grove#3", "friend": false, "request_sent": false,
+        "request_received": false, "blocked": false,
+    });
+    let answer = json!({
+        "schema": 1, "command": "social search", "status": "ok", "partial": true, "people": [grove],
+    });
+    client.rules(json!({"search": {"raw": answer.to_string()}}));
+    session.search(&view, "grove");
+    let view = session.found("grove");
+    assert_eq!(names(&view), ["Old Maple Grove"]);
+    let labels = words(&view.menu(&id(GROVE))).concat();
+    assert!(!labels.contains(&"Add friend"), "{labels:?}");
+    session.people.send(Command::OpenCard(id(GROVE)));
+    let view = session.view("the card", |view| {
+        view.person(&id(GROVE)).unwrap().blocked.is_some()
+    });
+    assert_eq!(
+        words(&view.menu(&id(GROVE)))[0],
+        ["Unblock", "View profile"]
+    );
+}
+
+#[test]
+fn a_former_friend_is_not_shown_as_they_were() {
+    let client = Client::new();
+    client.rules(json!({"friends": {"refresh_after": 1}}));
+    let session = client.start();
+    session.lists();
+    session.people.send(Command::OpenChat(id(CAT)));
+    session.people.send(Command::OpenCard(id(MAPLE)));
+    let is_friend = |view: &View, who| view.friends.items.iter().any(|p| p.id == id(who));
+    let view = session.view("the card", |view| view.others.contains_key(&id(MAPLE)));
+    assert!(is_friend(&view, CAT) && !view.others.contains_key(&id(CAT)));
+    client.rules(json!({"friends": {"refresh_after": 1}, "person": {"code": "network"}}));
+    client.now(CAT, json!({"friend": false}));
+    client.now(MAPLE, json!({"friend": false}));
+    let view = session.view("both gone", |view| {
+        !is_friend(view, CAT) && !is_friend(view, MAPLE)
+    });
+    let maple = view.person(&id(MAPLE)).unwrap();
+    assert_eq!((maple.friend, maple.badge()), (Some(false), Badge::None));
+    assert_eq!(maple.line(), "");
+    // Of the other one nothing old is kept.
+    assert!(view.person(&id(CAT)).is_none());
+}
+
+#[test]
+fn an_open_chat_keeps_the_name_that_a_search_gave_it() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    client.rules(json!({"person": {"code": "not-found"}}));
+    session.show(&[Part::Friends, Part::Requests, Part::Chat]);
+    session.people.send(Command::OpenChat(id(LEAF)));
+    wait_for("a look for the name", || client.count(ANNA, "person") == 1);
+    session.search(&view, "maple");
+    session.found("maple");
+    session.people.send(Command::CloseSearch);
+    let view = session.view("no search", |view| view.search.is_none());
+    assert_eq!(view.name(&id(LEAF)), "Maple Leaf");
+    assert_eq!(view.name(&id(SYRUP)), "Unknown name");
+}
+
+#[test]
+fn a_request_to_somebody_who_was_blocked_since_is_not_said_to_wait() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    session.search(&view, "syrup");
+    let view = session.found("syrup");
+    session.press(&view.menu(&id(SYRUP)).concat(), "Block");
+    assert!(session.notice().good);
+    let view = session.view("blocked", |view| view.busy.is_empty());
+    session.press(&view.menu(&id(SYRUP)).concat(), "Unblock");
+    assert!(session.notice().good);
+    let view = session.view("unblocked", |view| view.busy.is_empty());
+    assert_eq!(view.person(&id(SYRUP)).unwrap().blocked, Some(false));
+    assert_eq!(view.asked(&id(SYRUP)), None);
 }

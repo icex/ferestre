@@ -119,6 +119,11 @@ impl RowView {
             .headset
             .set_tooltip_text(Some("In a party you can join"));
         parts.more.add_css_class(MORE);
+        if row.key == Key::Xbox {
+            // What went wrong is a whole sentence.
+            parts.line.set_wrap(true);
+            parts.line.set_lines(3);
+        }
 
         let names = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         names.append(&title);

@@ -16,8 +16,8 @@ mod rows;
 use super::*;
 use detail::{CardPage, ChatPage, RequestsPage};
 use ferestre_core::bar::social::people::{
-    Act, Badge, Command, Config, Id, Item, News, Notice, Part, People, Person, PersonId, Support,
-    View,
+    Act, Badge, Command, Config, Id, Item, News, Notice, Part, People, Person, PersonId, Query,
+    Support, View,
 };
 use ferestre_core::bar::social::{Failure, Status, FACE_PX, ICON_PX};
 use futures_util::StreamExt;
@@ -88,6 +88,8 @@ pub(super) struct Page {
     parts_told: RefCell<Vec<Part>>,
     read_told: RefCell<Option<Id>>,
     names_told: RefCell<Vec<PersonId>>,
+    /// What Xbox was last searched for, while the text is still that one.
+    search_told: RefCell<Option<Query>>,
     /// Older messages were asked for since the last view, and by itself when
     /// there were this many.
     older_told: Cell<bool>,
@@ -126,6 +128,7 @@ struct Menu {
     popover: gtk::Popover,
     inside: gtk::Box,
     person: PersonId,
+    asked: Option<&'static str>,
     items: Vec<Vec<Item>>,
     from_list: bool,
 }
@@ -303,6 +306,7 @@ impl Page {
             parts_told: RefCell::default(),
             read_told: RefCell::default(),
             names_told: RefCell::default(),
+            search_told: RefCell::default(),
             older_told: Cell::new(false),
             older_at: Cell::new(0),
             narrow: Cell::new(false),
@@ -465,6 +469,7 @@ impl Page {
         self.card_told.replace(None);
         self.read_told.replace(None);
         self.names_told.borrow_mut().clear();
+        self.search_told.replace(None);
         self.older_told.set(false);
         self.older_at.set(0);
         self.tab.set(Tab::Friends);
@@ -514,6 +519,7 @@ impl Page {
         match wish {
             Wish::Go(Go::Open(open)) => self.go(open, from_list),
             Wish::Go(Go::Do(item)) => self.press(item, from_list),
+            Wish::Go(Go::Search(query)) => self.look_up(query),
             Wish::Menu(person, at) => self.open_menu(person, &at),
             Wish::Back => {
                 self.back();
@@ -535,6 +541,25 @@ impl Page {
                 self.send(Command::Refresh);
             }
         }
+    }
+
+    /// Asks Xbox for players with such a name.
+    fn look_up(&self, query: Query) {
+        self.search_told.replace(Some(query.clone()));
+        self.send(Command::Search(query));
+    }
+
+    /// There is another text in the search. Xbox is not asked for that before
+    /// somebody says so, and what it had for the old one goes.
+    fn searched(self: &Rc<Self>) {
+        let query = self.view().query(&self.search.text());
+        let told = self.search_told.borrow().clone();
+        if told.is_some() && told != query {
+            self.search_told.replace(None);
+            self.send(Command::CloseSearch);
+        }
+        self.list.restart();
+        self.draw();
     }
 
     fn press(self: &Rc<Self>, item: Item, from_list: bool) {
@@ -850,8 +875,15 @@ impl Page {
                 now.and_then(|now| rows::old_news(&view.chats, &now)),
             ),
         };
+        let at_xbox = rows::at_xbox(view, &search, open.as_ref(), &rows);
         let found = rows.iter().any(|row| !row.is_heading());
         let blank = match blank {
+            // There is more to find than what is not here.
+            blank if !at_xbox.is_empty() => {
+                rows.extend(at_xbox);
+                // That there are no friends yet has nothing to press.
+                blank.filter(|blank| blank.as_ref().is_none_or(|blank| blank.fix.is_some()))
+            }
             None if !found && !search.trim().is_empty() => {
                 rows.clear();
                 Some(Some(rows::not_found(&search)))
@@ -912,7 +944,8 @@ impl Page {
         let Some(bounds) = at.compute_bounds(&self.root) else {
             return;
         };
-        let items = self.view().menu(&person);
+        let view = self.view();
+        let items = view.menu(&person);
         let inside = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let popover = gtk::Popover::builder()
             .child(&inside)
@@ -956,11 +989,13 @@ impl Page {
             });
         });
         let from_list = self.pane(at) == Some(Pane::List);
-        self.fill_menu(&inside, &items, from_list);
+        let asked = view.asked(&person);
+        self.fill_menu(&inside, asked, &items, from_list);
         self.menu.replace(Some(Menu {
             popover: popover.clone(),
             inside,
             person,
+            asked,
             items,
             from_list,
         }));
@@ -968,9 +1003,23 @@ impl Page {
         self.focus_menu(None);
     }
 
-    fn fill_menu(self: &Rc<Self>, inside: &gtk::Box, items: &[Vec<Item>], from_list: bool) {
+    fn fill_menu(
+        self: &Rc<Self>,
+        inside: &gtk::Box,
+        asked: Option<&str>,
+        items: &[Vec<Item>],
+        from_list: bool,
+    ) {
         while let Some(old) = inside.first_child() {
             inside.remove(&old);
+        }
+        if let Some(asked) = asked {
+            let label = gtk::Label::builder()
+                .label(asked)
+                .xalign(0.0)
+                .css_classes(["friend-asked", "dim-label"])
+                .build();
+            inside.append(&label);
         }
         for (at, group) in items.iter().enumerate() {
             if at > 0 {
@@ -996,23 +1045,24 @@ impl Page {
 
     /// The menu that is open says what is possible by now.
     fn update_menu(self: &Rc<Self>, view: &View) {
-        let (inside, items, from_list) = {
+        let (inside, asked, items, from_list) = {
             let menu = self.menu.borrow();
             let Some(menu) = &*menu else { return };
             if view.busy.contains(&menu.person) {
                 return;
             }
             let items = view.menu(&menu.person);
-            if items == menu.items {
+            let asked = view.asked(&menu.person);
+            if items == menu.items && asked == menu.asked {
                 return;
             }
-            (menu.inside.clone(), items, menu.from_list)
+            (menu.inside.clone(), asked, items, menu.from_list)
         };
         let mut on = self.menu_buttons().into_iter();
         let on = on.find(|(button, _)| button.has_focus());
-        self.fill_menu(&inside, &items, from_list);
+        self.fill_menu(&inside, asked, &items, from_list);
         if let Some(menu) = &mut *self.menu.borrow_mut() {
-            menu.items = items;
+            (menu.asked, menu.items) = (asked, items);
         }
         if let Some((_, item)) = on {
             self.focus_menu(Some(&item));
@@ -1226,9 +1276,13 @@ pub(super) fn install(ui: &Ui) {
         button.connect_clicked(move |_| page.turn_to(tab));
     }
     let searched = page.clone();
-    page.search.connect_search_changed(move |_| {
-        searched.list.restart();
-        searched.draw();
+    page.search
+        .connect_search_changed(move |_| searched.searched());
+    let asked = page.clone();
+    page.search.connect_activate(move |search| {
+        if let Some(query) = asked.view().query(&search.text()) {
+            asked.look_up(query);
+        }
     });
     let used = page.clone();
     ui.window

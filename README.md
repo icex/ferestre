@@ -184,6 +184,8 @@ Results such as "Starting…" or a finished install appear together in the botto
 
 **Friends** in the sidebar shows your Xbox friends, who is online and what they play, friend requests, party invites and your chats. They are the friends of the Player account named at the top; **Change Player** leads to the accounts. Accept or decline a request beside its name, and open the menu beside a friend for their chat, profile and more.
 
+To find another player, type a name in the search field and press **Enter** or **Search Xbox for "..."** below your own matches. Choose somebody to see their profile, and **Add friend** there to send a friend request. Nothing is sent to Xbox while you type.
+
 Open a one-to-one chat in **Friends** in Ferestre or the in-game bar. Type up to 256 characters and press **Enter** or **Send**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
 
 ### Pause or resume a download

@@ -118,6 +118,13 @@ beside it.
   button at the top of the bar closes it, and Ctrl+M or the mouse moves it.
 - A friend's menu has their profile, favorites, and invites to a party. Removing
   and blocking are on the profile, and ask first.
+- Somebody who is no friend has **Add friend** in their menu and on their profile.
+  It sends one friend request. Until they answer, both say **Friend request sent**.
+- The search here looks through your friends and chats. The **Friends** page of
+  Ferestre's window can also search Xbox for other players: type at least two
+  letters, then press Enter or **Search Xbox for "..."** below what was found
+  here. Nothing is sent while you type. The text and who was found are not
+  written to disk; only their pictures are kept, with the others.
 - In a one-to-one chat, type up to 256 characters in **Message** and press
   **Enter** or **Send**. The bar uses the Player's Xbox sign-in. With a
   controller, press **A** on the field to open the on-screen keyboard.
@@ -213,6 +220,11 @@ short:
   `question`, ask it first. Then `People::press(&item)`.
 - `View::send_text` binds a draft to the current Player and open chat. The client
   advertises `send-message-v1` and reads the recipient and text from stdin.
+- `View::query(text)` is a text that Xbox can be searched for, or nothing when it
+  is too short or the client has no `social-search-v1`. `Command::Search(query)`
+  asks once and `View::search` has what came of it; `Command::CloseSearch` when the
+  text changes. Only the main window has it. **Add friend** needs `add-friend-v1`,
+  and `View::asked` is what a menu says in its place once a request was sent.
 - `Command::Show` names what is on the screen. Only that is read again.
 - `People::set_player` for another Player, `People::signed_out` when one signs out.
 - The main window draws it in `friends_ui.rs` and `friends_ui/` of `ferestre-gui`.

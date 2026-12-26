@@ -15,6 +15,10 @@
 //! kept: what people write to each other is not left lying around for a second
 //! of waiting.
 //!
+//! Players who are no friends are found by their name, see [`View::query`]. Xbox
+//! is asked only by [`Command::Search`], once for each. What was typed and who
+//! was found is not kept either, and goes with [`Command::CloseSearch`].
+//!
 //! Everything belongs to the Player it was read for. [`People::set_player`]
 //! drops all of it at once, also the answers and the presses still on their
 //! way.
@@ -42,6 +46,9 @@ use std::sync::{mpsc, Arc};
 
 /// What `account-profiles --json` lists for the `social` commands.
 pub const CAPABILITY: &str = "social-v2";
+/// And for `social search`, and for `social add-friend`.
+const SEARCH_CAPABILITY: &str = "social-search-v1";
+const ADD_CAPABILITY: &str = "add-friend-v1";
 
 /// Whom something is about. It lasts for as long as the person has an account.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -225,6 +232,46 @@ impl Person {
                 .is_some_and(|party| party.join.as_deref() == Some("followed"))
     }
 
+    /// What there is between the Player and somebody who is no friend, or that
+    /// they are blocked. Nothing if that is not known.
+    pub fn standing(&self) -> &'static str {
+        let is = |flag: Option<bool>| flag == Some(true);
+        if is(self.blocked) {
+            "Blocked"
+        } else if is(self.friend) {
+            ""
+        } else if is(self.request_received) {
+            "Wants to be friends"
+        } else if is(self.request_sent) {
+            REQUEST_SENT
+        } else {
+            ""
+        }
+    }
+
+    /// Of no friend it is not known where they are.
+    fn leave_friends(&mut self) {
+        (self.friend, self.favorite) = (Some(false), Some(false));
+        (self.state, self.presence) = (None, None);
+        (self.in_party, self.party) = (None, None);
+    }
+
+    /// Takes in what was not known about them.
+    fn fill_in(&mut self, found: &Person) {
+        for (known, new) in [
+            (&mut self.friend, found.friend),
+            (&mut self.favorite, found.favorite),
+            (&mut self.request_received, found.request_received),
+            (&mut self.request_sent, found.request_sent),
+            (&mut self.blocked, found.blocked),
+        ] {
+            *known = known.or(new);
+        }
+        if self.picture.is_none() {
+            self.picture.clone_from(&found.picture);
+        }
+    }
+
     /// As in the address of their page.
     fn page_name(&self) -> Option<String> {
         let tag = self.plain_gamertag.as_ref().or(self.gamertag.as_ref())?;
@@ -240,6 +287,7 @@ impl Person {
 }
 
 const UNKNOWN_NAME: &str = "Unknown name";
+const REQUEST_SENT: &str = "Friend request sent";
 
 /// One list, and what became of reading it. `items` stay through a failure,
 /// which `status` and `failure` then describe.
@@ -520,6 +568,29 @@ pub struct Invite {
     pub expires: Option<String>,
 }
 
+/// A name to look for at Xbox, from [`View::query`]. It is bound to the Player
+/// who was on the screen, and does not print what was typed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Query {
+    epoch: u64,
+    text: String,
+}
+
+impl fmt::Debug for Query {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Query")
+    }
+}
+
+/// What a search for players came to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Search {
+    pub query: Query,
+    /// In the service's order, friends among them. Ask [`View::person`] for how
+    /// they are by now.
+    pub found: Listing<Person>,
+}
+
 /// Whether the client has the `social` commands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Support {
@@ -563,6 +634,14 @@ pub struct View {
     #[serde(skip)]
     pub attempt: u64,
     pub card: Option<Card>,
+    /// The client can look for players, and send a friend request.
+    #[serde(skip)]
+    pub can_search: bool,
+    #[serde(skip)]
+    pub can_add: bool,
+    /// The last [`Command::Search`].
+    #[serde(skip)]
+    pub search: Option<Search>,
     /// Something is being done with them, and nothing else is until that is
     /// over. [`View::menu`] leaves it out already.
     pub busy: BTreeSet<PersonId>,
@@ -619,9 +698,23 @@ impl View {
     /// Whatever is known about somebody.
     pub fn person(&self, id: &PersonId) -> Option<&Person> {
         let lists = self.friends.items.iter().chain(&self.requests.items);
+        let found = self.search.iter().flat_map(|search| &search.found.items);
         lists
             .chain(self.others.values())
+            .chain(found)
             .find(|person| person.id == *id)
+    }
+
+    /// This text as something to look for at Xbox, unless the client cannot do
+    /// that or the text is none that finds anybody: one letter, or one that the
+    /// client does not take.
+    pub fn query(&self, text: &str) -> Option<Query> {
+        let text = text.trim();
+        let fits = (2..=64).contains(&text.chars().count()) && !text.chars().any(char::is_control);
+        (fits && self.can_search && self.support == Support::Ready).then(|| Query {
+            epoch: self.epoch,
+            text: text.into(),
+        })
     }
 
     /// Somebody's name, or that it is not known.
@@ -744,6 +837,11 @@ pub enum Command {
     /// [`View::card`] is this one's from now on.
     OpenCard(PersonId),
     CloseCard,
+    /// [`View::search`] is this one from now on. For one that failed: tries
+    /// again, unless Xbox asked for a wait that is not over.
+    Search(Query),
+    /// The text is another one by now, or none.
+    CloseSearch,
     /// A person's or a game's `picture`, from the disk or its host. Answered
     /// with [`News::Picture`].
     Picture {

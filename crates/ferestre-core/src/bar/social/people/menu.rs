@@ -2,10 +2,11 @@
 //! words of Xbox's own apps. What is not possible is left out, and so is a
 //! group of nothing.
 //!
-//! Not there because the client cannot do it: joining or inviting to a game,
-//! adding a friend, taking back a request, and reporting.
+//! Somebody is added as a friend only with a client that can do it. Not there
+//! because no client can: joining or inviting to a game, taking back a request,
+//! and reporting.
 
-use super::{Failure, Invite, Person, PersonId, View};
+use super::{Failure, Invite, Person, PersonId, View, REQUEST_SENT};
 
 /// What an [`Item`] does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub enum Act {
 pub enum Change {
     Accept,
     Decline,
+    /// Sends a friend request.
+    AddFriend,
     RemoveFriend,
     Favorite,
     Unfavorite,
@@ -65,6 +68,7 @@ impl Change {
         match self {
             Change::Accept => "accept",
             Change::Decline => "decline",
+            Change::AddFriend => "add-friend",
             Change::RemoveFriend => "remove-friend",
             Change::Favorite => "favorite",
             Change::Unfavorite => "unfavorite",
@@ -77,6 +81,7 @@ impl Change {
         match self {
             Change::Accept => "Accept friend request",
             Change::Decline => "Decline friend request",
+            Change::AddFriend => "Add friend",
             Change::RemoveFriend => "Remove friend",
             Change::Favorite => "Favorite",
             Change::Unfavorite => "Unfavorite",
@@ -112,6 +117,12 @@ impl Change {
         match self {
             Change::Accept => person.friend,
             Change::Decline => person.request_received.map(|waits| !waits),
+            // Xbox can make them friends at once.
+            Change::AddFriend => match (person.friend, person.request_sent) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
             Change::RemoveFriend => person.friend.map(|is| !is),
             Change::Favorite => person.favorite,
             Change::Unfavorite => person.favorite.map(|is| !is),
@@ -128,6 +139,7 @@ impl Change {
                 person.request_received = Some(false);
             }
             Change::Decline => person.request_received = Some(false),
+            Change::AddFriend => person.request_sent = Some(true),
             Change::RemoveFriend => {
                 person.friend = Some(false);
                 person.favorite = Some(false);
@@ -139,6 +151,8 @@ impl Change {
                 person.friend = Some(false);
                 person.favorite = Some(false);
                 person.request_received = Some(false);
+                // Whether one of the Player's still waits is not known.
+                person.request_sent = None;
             }
             Change::Unblock => person.blocked = Some(false),
         }
@@ -148,6 +162,7 @@ impl Change {
         match self {
             Change::Accept => format!("You and {name} are friends now."),
             Change::Decline => format!("{name}'s friend request is declined."),
+            Change::AddFriend => format!("Friend request sent to {name}."),
             Change::RemoveFriend => format!("{name} is no longer your friend."),
             Change::Favorite => format!("{name} is a favorite now."),
             Change::Unfavorite => format!("{name} is no longer a favorite."),
@@ -159,12 +174,23 @@ impl Change {
     /// The request or the friendship was not there any more. `now` is the
     /// person as Xbox knows them, if it still does.
     pub(super) fn changed(self, name: &str, now: Option<&Person>) -> String {
-        let are_friends = now.and_then(|person| person.friend) == Some(true);
+        let is = |flag: fn(&Person) -> Option<bool>| now.and_then(flag) == Some(true);
+        let are_friends = is(|person| person.friend);
         match self {
             Change::RemoveFriend => {
                 format!("{name} was no longer your friend. Nothing was changed.")
             }
             _ if are_friends => format!("You and {name} are friends already. Nothing was changed."),
+            Change::AddFriend if is(|person| person.blocked) => {
+                format!("{name} is blocked. Nothing was changed.")
+            }
+            Change::AddFriend if is(|person| person.request_received) => {
+                format!("{name} has already sent you a friend request. Nothing was changed.")
+            }
+            Change::AddFriend if is(|person| person.request_sent) => {
+                format!("You have already sent {name} a friend request. Nothing was changed.")
+            }
+            Change::AddFriend => format!("{name} cannot be added now. Nothing was changed."),
             _ => format!("{name}'s friend request is no longer there. Nothing was changed."),
         }
     }
@@ -173,6 +199,7 @@ impl Change {
         let what = match self {
             Change::Accept => format!("{name}'s friend request was not accepted"),
             Change::Decline => format!("{name}'s friend request was not declined"),
+            Change::AddFriend => format!("No friend request was sent to {name}"),
             Change::RemoveFriend => format!("{name} was not removed"),
             Change::Favorite | Change::Unfavorite => format!("{name} was not changed"),
             Change::Block => format!("{name} was not blocked"),
@@ -199,6 +226,12 @@ impl View {
     /// removed, and a friend blocked: not by one slip in a menu.
     pub fn card_menu(&self, id: &PersonId) -> Vec<Vec<Item>> {
         self.groups(id, true)
+    }
+
+    /// Said above a menu in place of "Add friend": the Player has asked them.
+    pub fn asked(&self, id: &PersonId) -> Option<&'static str> {
+        let person = self.person(id).filter(|_| self.can_add)?;
+        Some(person.standing()).filter(|standing| *standing == REQUEST_SENT)
     }
 
     /// The two buttons of a friend request.
@@ -259,6 +292,9 @@ impl View {
                 vec![join.flatten()],
                 vec![own(Act::ViewChat, "View chat"), invite.flatten()],
                 vec![change(favorite), profile],
+                // It can come while somebody looks at the card, and is sent at
+                // once. So it never takes the place of what was there.
+                vec![change(Change::AddFriend)],
                 vec![
                     change(Change::RemoveFriend).filter(|_| on_card),
                     change(Change::Block).filter(|_| on_card || !is_friend),
@@ -278,6 +314,13 @@ impl View {
         let fits = match change {
             Change::Accept | Change::Decline => {
                 is(person.request_received) && person.friend == Some(false)
+            }
+            // Somebody who is blocked has another menu.
+            Change::AddFriend => {
+                self.can_add
+                    && person.friend == Some(false)
+                    && !is(person.request_received)
+                    && !is(person.request_sent)
             }
             Change::RemoveFriend => is(person.friend),
             Change::Favorite => is(person.friend) && !is(person.favorite),

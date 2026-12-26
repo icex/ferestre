@@ -2183,6 +2183,9 @@ impl People {
         title.set_max_width_chars(28);
         panel.append(&title);
         name(&panel, view.name(person));
+        if let Some(asked) = view.asked(person) {
+            panel.append(&label(asked, "menu-title"));
+        }
         for (at, group) in items.iter().enumerate() {
             if at > 0 {
                 panel.append(&gtk::Box::builder().css_classes(["line", "between"]).build());
@@ -2522,6 +2525,34 @@ mod tests {
             "QuietMaple, Ann Example, favorite, online, Home"
         );
         assert!(!format!("{row:?}").contains("2500000"));
+    }
+
+    #[test]
+    fn a_card_adds_a_friend_or_says_that_they_were_asked() {
+        let stranger = |more| person(1, "Maple Leaf#12", more);
+        let labels = |more: Value, can_add: bool| {
+            let mut view = view(json!({
+                "support": "Ready",
+                "others": {"1": stranger(more)},
+            }));
+            view.can_add = can_add;
+            let entries = card(&view, &id(1));
+            let add = |(_, what): &Entry| match what {
+                What::Item(item) => item.label == "Add friend",
+                _ => false,
+            };
+            let said = |(_, what): &Entry| match what {
+                What::About { lines, .. } => lines.join(" ").contains("Friend request sent"),
+                _ => false,
+            };
+            (entries.iter().any(add), entries.iter().any(said))
+        };
+        let none = json!({"friend": false, "request_sent": false});
+        assert_eq!(labels(none.clone(), true), (true, false));
+        assert_eq!(labels(none, false), (false, false));
+        let sent = json!({"friend": false, "request_sent": true});
+        assert_eq!(labels(sent, true), (false, true));
+        assert_eq!(labels(json!({}), true), (false, false));
     }
 
     #[test]

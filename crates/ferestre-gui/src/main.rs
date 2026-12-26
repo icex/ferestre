@@ -422,6 +422,7 @@ window.ferestre-window .friend-list button:focus-visible, window.controller-navi
 .ferestre-window button.friend-grave { color: #ff9c95; }
 .friend-game { padding: 6px 0; }
 popover.friend-menu > contents { padding: 6px; }
+.friend-asked { padding: 6px 12px; font-size: 13px; }
 popover.friend-menu button { min-height: 40px; border-radius: 8px; padding: 0 12px; font-weight: normal; }
 window.handheld .friend-side { padding-top: 8px; }
 window.handheld .friend-head { padding: 6px 18px; }

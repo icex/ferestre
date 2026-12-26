@@ -129,6 +129,8 @@ class Services:
                 asked = sum(p['request_received'] for p in people)
                 return {'people': [person(p) for p in people if p['friend']],
                         'friendRequestSummary': {'friendRequestsReceivedCount': asked}}
+            if '/search/' in path:
+                return {'people': [person(p, False) for p in fake.searched(people, query['q'][0])]}
             if '/friendrequests(received)/' in path:
                 return {'people': [person(p, False) for p in people if p['request_received']]}
             return {'people': [person(p) for p in [find(named)] if p]}
@@ -157,7 +159,8 @@ class Services:
             return self.messages(me, method, path[len('/messages'):], query, body, named)
         if path == f'/social/users/me/people/friends/v2/xuid({named})':
             decline = method == 'DELETE' and not find(named)['friend']
-            action = 'accept' if method == 'PUT' else 'decline' if decline else 'remove-friend'
+            put = 'accept' if find(named)['request_received'] else 'add-friend'
+            action = put if method == 'PUT' else 'decline' if decline else 'remove-friend'
             return fake.write(me, action, {'xuid': named})
         if path == f'/social/users/xuid({own})/people/favorites/xuids':
             action = {'add': 'favorite', 'remove': 'unfavorite'}[query['method'][0]]
@@ -231,7 +234,7 @@ def main():
     command = arguments[3]
     if not (root / 'world.json').exists():
         subprocess.run([spec.origin, str(root), '--init'], check=True)
-    line = sys.stdin.readline() if command in fake.ONE_PERSON | {'mark-read'} else ''
+    line = sys.stdin.readline() if command in fake.ASK else ''
     with open(root / 'world.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with open(root / 'asked', 'a') as file:

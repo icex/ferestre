@@ -1,7 +1,8 @@
 //! What the Friends page writes: its rows, its times and its sentences, made
 //! from the model without a widget.
 use ferestre_core::bar::social::people::{
-    Act, Badge, Change, Conversation, Id, Item, Listing, Message, Part, Person, PersonId, View,
+    Act, Badge, Change, Conversation, Id, Item, Listing, Message, Part, Person, PersonId, Query,
+    View,
 };
 use ferestre_core::bar::social::{Failure, Status};
 use gtk::glib;
@@ -16,6 +17,8 @@ pub(super) enum Key {
     Requests,
     Person(PersonId),
     Group(Option<Id>),
+    /// Asks Xbox for the text in the search, and says how that goes.
+    Xbox,
 }
 
 /// What a page beside the list shows.
@@ -31,6 +34,7 @@ pub(super) enum Open {
 pub(super) enum Go {
     Open(Open),
     Do(Item),
+    Search(Query),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -293,6 +297,78 @@ pub(super) fn chats(
     rows
 }
 
+/// Below the rows of either tab: who else Xbox has for the same text, or the row
+/// that asks for them. Nothing if the client or the text is none for that.
+pub(super) fn at_xbox(view: &View, search: &str, open: Option<&Open>, above: &[Row]) -> Vec<Row> {
+    let Some(query) = view.query(search) else {
+        return Vec::new();
+    };
+    // What was found for another text is not shown.
+    let last = view.search.as_ref().filter(|last| last.query == query);
+    let found = last.map(|last| &last.found);
+    let people = found.map_or(&[][..], |found| &found.items);
+    let is_above = |person: &Person| {
+        let key = Key::Person(person.id.clone());
+        above.iter().any(|row| row.key == key)
+    };
+    let mut rows: Vec<Row> = people
+        .iter()
+        .filter(|person| !is_above(person))
+        .map(|found| {
+            let known = view.person(&found.id).unwrap_or(found);
+            Row {
+                line: standing(view, known).into(),
+                current: is_about(open, &known.id),
+                go: Some(Go::Open(Open::Card(known.id.clone()))),
+                ..person(view, known)
+            }
+        })
+        .collect();
+    if !rows.is_empty() {
+        rows.insert(0, Row::heading("On Xbox", "On Xbox".into()));
+        return rows;
+    }
+    let ask = Some(Go::Search(query));
+    let (line, go) = match found {
+        None => (String::new(), ask),
+        Some(found) => match (found.failure, found.status) {
+            (Some(failure), status) => (not_searched(failure, status), ask),
+            (None, Status::Ready) if above.iter().all(Row::is_heading) => {
+                ("Nobody was found on Xbox".into(), None)
+            }
+            (None, Status::Ready) => ("Nobody else was found on Xbox".into(), None),
+            (None, _) => ("Searching…".into(), None),
+        },
+    };
+    vec![Row {
+        line,
+        busy: found.is_some_and(|found| found.status == Status::Loading),
+        go,
+        ..Row::new(
+            Key::Xbox,
+            Face::Icon("edit-find-symbolic"),
+            format!("Search Xbox for “{}”", search.trim()),
+        )
+    }]
+}
+
+/// The line of somebody who need not be a friend. Where a stranger is is not
+/// known, nor where a friend is whom only a search has found.
+pub(super) fn standing<'a>(view: &View, person: &'a Person) -> &'a str {
+    let is_listed = || {
+        view.friends
+            .items
+            .iter()
+            .any(|friend| friend.id == person.id)
+    };
+    match person.standing() {
+        "" if person.friend != Some(true) => "",
+        "" if person.state.is_none() && person.presence.is_none() && !is_listed() => "Friend",
+        "" => person.line(),
+        standing => standing,
+    }
+}
+
 fn is_about(open: Option<&Open>, id: &PersonId) -> bool {
     matches!(open, Some(Open::Chat(shown) | Open::Card(shown)) if shown == id)
 }
@@ -468,6 +544,18 @@ pub(super) fn trouble(failure: Failure, status: Status, player: &str) -> Blank {
     }
 }
 
+/// Why a search has no answer, and that it is not tried again by itself.
+fn not_searched(failure: Failure, status: Status) -> String {
+    let why = failure.message().replace("from the Library", "in Accounts");
+    let why = why.trim_end_matches('.');
+    match status {
+        Status::Throttled { retry_after_s } if retry_after_s > 0 => {
+            format!("{why}. Try again in {}.", wait(retry_after_s))
+        }
+        _ => format!("{why}. Press to try again."),
+    }
+}
+
 /// The file with the chosen accounts cannot be read.
 pub(super) fn unreadable() -> Blank {
     Blank {
@@ -563,6 +651,7 @@ pub(super) fn waiting(requests: usize, chats: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferestre_core::bar::social::people::{Search, Support};
     use serde_json::json;
 
     fn view() -> View {
@@ -638,6 +727,139 @@ mod tests {
             ["Friends (1)", "Amber Fox"]
         );
         assert_eq!(titles(&friends(&view, "nobody", None)), ["Friends (0)"]);
+    }
+
+    /// A view of a client that can search, which has found these for this text.
+    fn searched(text: &str, status: Status, items: serde_json::Value) -> View {
+        let mut view = view();
+        (view.support, view.can_search, view.can_add) = (Support::Ready, true, true);
+        let query = view.query(text).unwrap();
+        let mut found: Listing<Person> = serde_json::from_value(json!({"items": items})).unwrap();
+        found.status = status;
+        found.failure = match status {
+            Status::Throttled { .. } => Some(Failure::Throttled),
+            Status::Offline => Some(Failure::Network),
+            _ => None,
+        };
+        view.search = Some(Search { query, found });
+        view
+    }
+
+    /// Both tabs as they are searched, each with what Xbox adds.
+    fn with_xbox(view: &View, search: &str) -> [Vec<Row>; 2] {
+        [
+            friends(view, search, None),
+            chats(view, search, None, &now()),
+        ]
+        .map(|mut rows| {
+            rows.extend(at_xbox(view, search, None, &rows));
+            rows
+        })
+    }
+
+    #[test]
+    fn a_text_can_be_searched_for_at_xbox_in_both_tabs() {
+        let mut view = view();
+        // An older client's page is as it was.
+        view.support = Support::Ready;
+        for rows in with_xbox(&view, "comet") {
+            assert!(rows.iter().all(|row| row.key != Key::Xbox));
+        }
+        view.can_search = true;
+        for rows in with_xbox(&view, " comet ") {
+            assert_eq!(rows[rows.len() - 2].title, "Slow Comet");
+            let row = rows.last().unwrap();
+            assert_eq!(row.title, "Search Xbox for “comet”");
+            assert_eq!(row.line, "");
+            assert_eq!(row.go, view.query("comet").map(Go::Search));
+        }
+        // Too short, or none.
+        for text in ["", "c"] {
+            assert!(at_xbox(&view, text, None, &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn who_was_found_stands_below_in_xboxs_order_and_once() {
+        let items = json!([
+            {"xuid": "50", "gamertag": "Zinc Comet#12", "real_name": "Lena K.", "friend": false},
+            {"xuid": "2", "gamertag": "Slow Comet", "friend": true},
+            {"xuid": "51", "gamertag": "Comet Lamp#4", "friend": false, "request_sent": true},
+            {"xuid": "52", "gamertag": "Comet Tail#5", "friend": false, "blocked": true},
+            {"xuid": "20", "gamertag": "Red Kite#77", "friend": false, "request_received": true},
+        ]);
+        let view = searched("comet", Status::Ready, items.clone());
+        for rows in with_xbox(&view, "comet") {
+            let at = rows.iter().position(|row| row.title == "On Xbox").unwrap();
+            assert!(rows[at].is_heading());
+            assert_eq!(rows[at - 1].title, "Slow Comet");
+            let found = &rows[at + 1..];
+            let names: Vec<String> = found.iter().map(Row::name).collect();
+            assert_eq!(
+                names,
+                [
+                    "Zinc Comet#12  Lena K.",
+                    "Comet Lamp#4",
+                    "Comet Tail#5",
+                    "Red Kite#77  Lena K."
+                ]
+            );
+            let lines: Vec<&str> = found.iter().map(|row| row.line.as_str()).collect();
+            let said = ["", "Friend request sent", "Blocked", "Wants to be friends"];
+            assert_eq!(lines, said);
+            for row in found {
+                assert!(matches!(row.go, Some(Go::Open(Open::Card(_)))));
+                assert!(row.menu.is_some());
+            }
+        }
+        // Not under another text, which can be searched for in turn.
+        let rows = at_xbox(&view, "comets", None, &[]);
+        assert_eq!(titles(&rows), ["Search Xbox for “comets”"]);
+        // Where a friend is, a search does not say.
+        let mut view = view;
+        let slow = view
+            .friends
+            .items
+            .iter()
+            .position(|p| p.name() == "Slow Comet");
+        let mut slow = view.friends.items.remove(slow.unwrap());
+        let line = |view: &View| at_xbox(view, "comet", None, &[])[2].line.clone();
+        assert_eq!(line(&view), "Friend");
+        // The friends' list calls them that, too.
+        (slow.state, slow.presence) = (None, None);
+        view.friends.items.push(slow);
+        assert_eq!(line(&view), "Offline");
+        // What is known by now counts, and not what was found.
+        let mut lamp = view.search.as_ref().unwrap().found.items[2].clone();
+        (lamp.blocked, lamp.request_sent) = (Some(true), None);
+        view.others.insert(lamp.id.clone(), lamp);
+        assert_eq!(at_xbox(&view, "comet", None, &[])[3].line, "Blocked");
+    }
+
+    #[test]
+    fn a_search_says_how_it_goes() {
+        let row = |text: &str, status, items| {
+            let view = searched(text, status, items);
+            let [mut rows, _] = with_xbox(&view, text);
+            rows.pop().unwrap()
+        };
+        let on_its_way = row("comet", Status::Loading, json!([]));
+        assert_eq!(on_its_way.line, "Searching…");
+        assert!(on_its_way.busy && on_its_way.go.is_none());
+        let nobody = row("nobody", Status::Ready, json!([]));
+        assert_eq!(nobody.line, "Nobody was found on Xbox");
+        assert!(!nobody.busy && nobody.go.is_none());
+        let known = json!([{"xuid": "2", "gamertag": "Slow Comet", "friend": true}]);
+        let nobody_else = row("comet", Status::Ready, known);
+        assert_eq!(nobody_else.line, "Nobody else was found on Xbox");
+
+        let failed = row("comet", Status::Offline, json!([]));
+        assert_eq!(failed.line, "Cannot reach Xbox. Press to try again.");
+        assert!(matches!(failed.go, Some(Go::Search(_))));
+        let wait =
+            |retry_after_s| row("comet", Status::Throttled { retry_after_s }, json!([])).line;
+        assert_eq!(wait(240), "Xbox asked to wait. Try again in 4 minutes.");
+        assert_eq!(wait(0), "Xbox asked to wait. Press to try again.");
     }
 
     #[test]

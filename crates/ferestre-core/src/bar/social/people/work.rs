@@ -84,6 +84,7 @@ pub(super) enum Lane {
     Chat,
     Older,
     Card,
+    Search,
     /// Somebody a chat or a party names.
     Names,
     /// Somebody a change is not certain for.
@@ -92,7 +93,7 @@ pub(super) enum Lane {
 }
 
 /// Those with one pace.
-const LANES: [Lane; 8] = [
+const LANES: [Lane; 9] = [
     Lane::Friends,
     Lane::Invites,
     Lane::Parties,
@@ -100,6 +101,7 @@ const LANES: [Lane; 8] = [
     Lane::Requests,
     Lane::Chat,
     Lane::Card,
+    Lane::Search,
     Lane::Names,
 ];
 
@@ -360,8 +362,11 @@ impl Worker {
             self.rests.insert(before.clone(), waits.collect());
             if !own.leaving {
                 let others = own.view.others.into_iter();
-                let names = others.map(|(id, person)| (id, person.only_who()));
-                self.learnt.insert(before, (own.named, names.collect()));
+                // Not those whom only a search has found, or a card.
+                let names = others.filter(|(id, _)| own.named.contains(id));
+                let names = names.map(|(id, person)| (id, person.only_who()));
+                let names = names.collect();
+                self.learnt.insert(before, (own.named, names));
             }
         }
         let player = player.filter(|id| valid_profile_id(id));
@@ -413,8 +418,8 @@ impl Worker {
                 let names_people = [Lane::Chat, Lane::Chats, Lane::Parties];
                 names_people.iter().any(|lane| self.is_shown(*lane)) && self.nameless().is_some()
             }
-            // Read when they are opened.
-            Lane::Card | Lane::Older | Lane::Check | Lane::Change => false,
+            // Read when they are opened, or searched for.
+            Lane::Card | Lane::Search | Lane::Older | Lane::Check | Lane::Change => false,
             _ => self.is_shown(lane),
         }
     }
@@ -445,6 +450,11 @@ impl Worker {
                     at => next.extend(at),
                 }
             }
+            // A search is not tried again by itself, but says when it can be.
+            let failed = |search: &Search| search.found.failure.is_some();
+            if self.own.view.search.as_ref().is_some_and(failed) {
+                next.extend(self.pace(Lane::Search).barred.filter(|at| *at > now));
+            }
             let is_shown = !self.shown.is_empty();
             let checks = self.own.pending.iter().filter_map(|(id, pending)| {
                 Some((id.clone(), pending.check.as_ref()?.due(is_shown, now)?))
@@ -458,7 +468,8 @@ impl Worker {
                 if let Some(check) = self.check(&id) {
                     (check.asking, check.asked_at) = (true, Some(now));
                 }
-                self.read(Lane::Check, "person", Some(id), None);
+                let input = json!({"xuid": id.0});
+                self.read(Lane::Check, "person", Some(id), Some(input));
             }
         }
         while let Some(picture) = self.pictures.start(now) {
@@ -494,23 +505,32 @@ impl Worker {
                 "person",
                 self.own.card.as_ref().map(|card| card.person.clone()),
             ),
+            Lane::Search => ("search", None),
             Lane::Names => ("person", self.nameless()),
             Lane::Older | Lane::Check | Lane::Change => return,
         };
         if let (Lane::Names, Some(id)) = (lane, &about) {
             self.own.named.insert(id.clone());
         }
+        let input = if lane == Lane::Search {
+            let search = self.own.view.search.as_ref();
+            search.map(|search| json!({"query": search.query.text}))
+        } else {
+            about.as_ref().map(|id| json!({"xuid": id.0}))
+        };
         let pace = self.pace(lane);
         (pace.asking, pace.outdated) = (true, false);
         pace.asked_at = Some(Instant::now());
-        self.read(lane, command, about, None);
+        self.read(lane, command, about, input);
     }
 
-    fn read(&self, lane: Lane, command: &'static str, about: Option<PersonId>, next: Option<&str>) {
-        let input = about.as_ref().map(|id| match next {
-            Some(next) => json!({"xuid": id.0, "next": next}),
-            None => json!({"xuid": id.0}),
-        });
+    fn read(
+        &self,
+        lane: Lane,
+        command: &'static str,
+        about: Option<PersonId>,
+        input: Option<Value>,
+    ) {
         let program = self.command(command);
         let (limit, cancelled) = (self.tools.timing.answer, Arc::clone(&self.own.cancelled));
         self.spawn(move || {
@@ -647,6 +667,7 @@ impl Worker {
             Command::Show(parts) => self.show(parts),
             Command::Refresh => self.refresh(),
             Command::OpenChat(id) => {
+                self.keep_found(&id);
                 if self.own.chat.as_ref().is_none_or(|chat| chat.person != id) {
                     self.own.chat = Some(Chat {
                         person: id,
@@ -713,6 +734,7 @@ impl Worker {
             }
             Command::MarkRead => self.mark_read(),
             Command::OpenCard(id) => {
+                self.keep_found(&id);
                 self.own.card_open = true;
                 let timing = self.tools.timing;
                 let same = self.own.card.as_ref().is_some_and(|c| c.person == id);
@@ -735,12 +757,51 @@ impl Worker {
                 }
             }
             Command::CloseCard => self.own.card_open = false,
+            Command::Search(query) => self.search(query),
+            Command::CloseSearch => {
+                self.own.view.search = None;
+                let pace = self.pace(Lane::Search);
+                (pace.outdated, pace.must) = (pace.asking, false);
+            }
             Command::Names(people) => self.own.in_sight = people,
             Command::Picture { url, px } => {
                 if let Some(path) = self.pictures.ask(&url, px) {
                     self.tell(News::Picture { url, path });
                 }
             }
+        }
+    }
+
+    /// Each press asks once: a failure is tried again only by the next one.
+    fn search(&mut self, query: Query) {
+        let view = &mut self.own.view;
+        if !view.can_search || view.support != Support::Ready || view.epoch != query.epoch {
+            return;
+        }
+        let same = view.search.as_ref().filter(|last| last.query == query);
+        let is_again = same.is_some();
+        if same.is_some_and(|last| last.found.failure.is_none()) {
+            // It is there, or on its way.
+            return;
+        }
+        view.search = Some(Search {
+            query,
+            found: Listing::default(),
+        });
+        let timing = self.tools.timing;
+        let pace = self.pace(Lane::Search);
+        pace.again();
+        if is_again {
+            pace.next = pace.asked_at.map(|at| at + timing.seconds(REFRESH_MIN));
+        }
+        let left = pace.barred_for(timing);
+        if left > 0 {
+            pace.must = false;
+            let failed = Failed {
+                failure: Failure::Throttled,
+                retry_after: Some(left),
+            };
+            self.failed(Lane::Search, failed);
         }
     }
 
@@ -791,7 +852,7 @@ impl Worker {
                     (card.status, card.failure) = (Status::Loading, None);
                 }
             }
-            Lane::Older | Lane::Names | Lane::Check | Lane::Change => {}
+            Lane::Search | Lane::Older | Lane::Names | Lane::Check | Lane::Change => {}
         }
     }
 
@@ -811,10 +872,13 @@ impl Worker {
         let failure = match result {
             Ok(client) => {
                 self.own.probe_failures = 0;
-                self.own.view.messaging =
-                    client.capabilities.iter().any(|c| c == "send-message-v1");
+                let can = |what: &str| client.capabilities.iter().any(|c| c == what);
+                self.own.view.messaging = can("send-message-v1");
+                self.own.view.can_search = can(SEARCH_CAPABILITY);
+                self.own.view.can_add = can(ADD_CAPABILITY);
+                let is_new = can(CAPABILITY);
                 self.own.view.player = client.name.or(self.own.view.player.take());
-                if client.capabilities.iter().any(|c| c == CAPABILITY) {
+                if is_new {
                     self.own.view.support = Support::Ready;
                 } else {
                     self.own.view.support = Support::TooOld;
@@ -860,8 +924,15 @@ impl Worker {
         let pace = self.pace(lane);
         pace.asking = false;
         if std::mem::take(&mut pace.outdated) {
-            if let Some(wait) = result.err().and_then(asked_wait) {
-                pace.barred = Some(Instant::now() + timing.seconds(wait));
+            if let Err(failed) = result {
+                if let Some(wait) = asked_wait(failed) {
+                    pace.barred = Some(Instant::now() + timing.seconds(wait));
+                    if lane == Lane::Search {
+                        // The new text has to wait as well, for another press.
+                        pace.must = false;
+                        self.failed(lane, failed);
+                    }
+                }
             }
             return;
         }
@@ -885,6 +956,7 @@ impl Worker {
                 self.pace(lane).failed(failed, timing);
                 // One who cannot be looked up does not stop the others.
                 self.pace(lane).waiting &= lane != Lane::Names;
+                self.pace(lane).must &= lane != Lane::Search;
                 self.failed(lane, failed);
             }
         }
@@ -903,8 +975,11 @@ impl Worker {
                     friend.friend.get_or_insert(true);
                 }
                 for (id, other) in &mut view.others {
-                    if !friends.iter().any(|friend| friend.id == *id) {
-                        other.friend = other.friend.map(|_| false);
+                    match friends.iter().find(|friend| friend.id == *id) {
+                        // A request that led to this is over, too.
+                        Some(friend) => other.request_sent = friend.request_sent,
+                        None if other.friend == Some(true) => other.leave_friends(),
+                        None => {}
                     }
                 }
                 view.friends = fresh(friends);
@@ -951,6 +1026,29 @@ impl Worker {
             }
             Lane::Chat => self.got_chat(value)?,
             Lane::Card => self.got_card(value)?,
+            Lane::Search => {
+                let mut found: Vec<Person> = items(value, "people")?;
+                if value["partial"] == true {
+                    // As in a card, some fields may be mere defaults.
+                    found = found.into_iter().map(Person::only_who).collect();
+                }
+                // A search may be behind: it does not overrule a list or a card.
+                for person in &found {
+                    if let Some(known) = view.others.get_mut(&person.id) {
+                        known.fill_in(person);
+                    }
+                }
+                if let Some(search) = &mut view.search {
+                    search.found = fresh(found);
+                }
+                let chat = self.own.chat.iter().filter(|_| self.own.chat_open);
+                let card = self.own.card.iter().filter(|_| self.own.card_open);
+                let open = chat.map(|chat| &chat.person);
+                let open: Vec<_> = open.chain(card.map(|card| &card.person)).cloned().collect();
+                for id in open {
+                    self.keep_found(&id);
+                }
+            }
             Lane::Names => {
                 if let Some(person) = person_in(value) {
                     self.learn(person);
@@ -997,6 +1095,11 @@ impl Worker {
                 if let Some(card) = &mut self.own.card {
                     card.status = failed.failure.status(failed.retry_after);
                     card.failure = Some(failed.failure);
+                }
+            }
+            Lane::Search => {
+                if let Some(search) = &mut view.search {
+                    mark(&mut search.found, failed);
                 }
             }
             Lane::Older | Lane::Names | Lane::Check | Lane::Change => {}
@@ -1060,6 +1163,23 @@ impl Worker {
             .chain(chats)
             .find(|id| id.0 != "0" && view.person(id).is_none() && !self.own.named.contains(*id))
             .cloned()
+    }
+
+    /// What is known about somebody stays when the list that has them goes.
+    fn keep(&mut self, id: &PersonId) {
+        if let Some(person) = self.own.view.person(id).cloned() {
+            self.own.view.others.insert(id.clone(), person);
+        }
+    }
+
+    /// The same for somebody who is open and whom only a search has found. A list
+    /// that others are in says itself when they are gone.
+    fn keep_found(&mut self, id: &PersonId) {
+        let view = &self.own.view;
+        let mut lists = view.friends.items.iter().chain(&view.requests.items);
+        if !lists.any(|person| person.id == *id) {
+            self.keep(id);
+        }
     }
 
     /// Takes in what Xbox says now about one person.
@@ -1132,9 +1252,7 @@ impl Worker {
             return self.not_done(change, &id, failed);
         }
         // A list that comes before the answer may be without them.
-        if let Some(person) = self.own.view.person(&id).cloned() {
-            self.own.view.others.insert(id.clone(), person);
-        }
+        self.keep(&id);
         let name = change.command();
         let program = self.command(name);
         let line = json!({"xuid": id.0}).to_string();
@@ -1252,6 +1370,11 @@ impl Worker {
         let card = self.own.card.as_ref();
         if card.is_some_and(|card| card.person == *id && self.own.card_open) {
             self.pace(Lane::Card).again();
+        }
+        let search = self.pace(Lane::Search);
+        // One whose text is gone is not asked again.
+        if search.asking && !search.outdated {
+            search.again();
         }
     }
 
@@ -1562,6 +1685,9 @@ impl Worker {
         self.finish(Lane::Chats, &mut view.chats, trouble);
         self.finish(Lane::Parties, &mut view.parties, trouble);
         self.finish(Lane::Invites, &mut view.invites, trouble);
+        if let Some(search) = &mut view.search {
+            self.finish(Lane::Search, &mut search.found, trouble);
+        }
         if let Some(chat) = &mut view.chat {
             self.finish(Lane::Chat, &mut chat.messages, trouble);
         }
