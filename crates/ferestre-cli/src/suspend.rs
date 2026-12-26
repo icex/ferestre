@@ -43,11 +43,13 @@ pub fn begin(
                 let own = || paths.var(name).map(str::to_string);
                 recipe.launch.env.get(name).cloned().or_else(own)
             };
-            let refused = suspend::desktop_problem(paths).or_else(|| {
+            let refused = suspend::desktop_problem(paths).map(str::to_string);
+            let refused = refused.or_else(|| {
                 suspend::refusal(
                     game_dir,
                     &recipe.launch.executable,
                     options.steam_integration,
+                    recipe.launch.suspend_problem.as_deref(),
                     requested,
                 )
             });
@@ -58,7 +60,7 @@ pub fn begin(
                     name: recipe.title.name.clone(),
                     prefix: prefix.join("pfx"),
                     player,
-                    refused: refused.map(str::to_string),
+                    refused,
                 },
             )
             .map_err(|e| eprintln!("-- this game cannot be suspended: {e:#}"))
@@ -146,6 +148,12 @@ pub fn told(how: Option<Ended>, name: &str, code: ExitCode) -> Result<ExitCode> 
             crate::notify_desktop(&format!("{name} has ended"), &text);
             code
         }
+        Some(Ended::AfterResume) => {
+            let text = suspend::after_resume_text(name);
+            eprintln!("-- {text}");
+            crate::notify_desktop(&format!("{name} has ended"), &text);
+            code
+        }
         Some(Ended::WithTheDesktop) => {
             eprintln!("-- {}", suspend::lost_text(name));
             code
@@ -218,16 +226,20 @@ pub fn cmd_suspend(cli: &crate::Cli, title: &str) -> Result<ExitCode> {
     let done = games.suspend(&game.record.id, || {
         eprintln!(":: {name} is suspended. Moving its memory out of the way…");
     })?;
-    let moved = match done {
+    // A second time little is freed: what it did not use stayed out.
+    let memory = match done {
         Suspended::GoesOn => {
             eprintln!(":: {name} was resumed, and goes on");
             return Ok(ExitCode::SUCCESS);
         }
-        Suspended::Yes { moved: 0 } => "none of it could be moved, so it stays in use".to_string(),
-        Suspended::Yes { moved } => format!("{} MB moved out", moved >> 20),
+        Suspended::Yes { moved: 0, .. } => {
+            ": none of its memory could be moved, so it stays in use".to_string()
+        }
+        Suspended::Yes { freed, .. } if freed < 100 << 20 => String::new(),
+        Suspended::Yes { freed, .. } => format!(": about {} MB more is free", freed >> 20),
     };
     eprintln!(
-        ":: done: {moved}. The game is lost at a restart, shutdown or sign-out. To go on: \
+        ":: done{memory}. The game is lost at a restart, shutdown or sign-out. To go on: \
          ferestre resume {}",
         game.record.product_id
     );
@@ -257,7 +269,7 @@ pub fn cmd_end(cli: &crate::Cli, title: &str, without_saving: bool) -> Result<Ex
         return Ok(ExitCode::SUCCESS);
     }
     if game.state == State::Suspended {
-        games.resume(&record.id)?;
+        games.resume_to_close(&record.id)?;
     }
     record.ask_to_close().with_context(|| {
         format!(

@@ -40,6 +40,7 @@ use ferestre_core::accounts;
 use ferestre_core::autofix;
 use ferestre_core::capability;
 use ferestre_core::catalog;
+use ferestre_core::closing::Asking;
 use ferestre_core::detached;
 use ferestre_core::http;
 use ferestre_core::install;
@@ -4891,13 +4892,13 @@ impl PrefixSession {
     /// WM_CLOSE, which is what the close button does: a game saves or asks.
     /// Not waited for here, so the grace period and a second signal both run
     /// from the moment of the first.
-    fn request_close(&self) -> Option<std::process::Child> {
+    fn request_close(self: &Arc<Self>) -> Option<Asking> {
         if self.executable.is_empty() {
             return None;
         }
-        let mut close = self.command(&self.wine);
-        close.args(["taskkill", "/IM", &self.executable]);
-        close.spawn().ok()
+        let session = Arc::clone(self);
+        let wine = move || session.command(&session.wine);
+        Asking::begin(&[&self.executable], wine)
     }
 
     /// End every process in the prefix.
@@ -4980,7 +4981,7 @@ impl Shared {
     /// before Wine was up, or while Proton was still making the prefix, would
     /// otherwise start a session of its own there, outside Proton, and then
     /// wait the whole grace period for it.
-    fn stop(&self, session: &PrefixSession, start: u32) -> bool {
+    fn stop(&self, session: &Arc<PrefixSession>, start: u32) -> bool {
         if !(session.running)() {
             return false;
         }
@@ -4992,10 +4993,8 @@ impl Shared {
             if now >= deadline {
                 break;
             }
-            if let Some(child) = &mut close {
-                if !matches!(child.try_wait(), Ok(None)) {
-                    close = None;
-                }
+            if close.as_mut().is_some_and(Asking::is_done) {
+                close = None;
             }
             let wait = (deadline - now).min(std::time::Duration::from_millis(200));
             state = self
@@ -5005,10 +5004,7 @@ impl Shared {
                 .0;
         }
         drop(state);
-        if let Some(mut child) = close {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(close);
         if (session.running)() {
             session.kill();
         }

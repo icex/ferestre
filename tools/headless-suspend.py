@@ -26,6 +26,7 @@ the desktop. `do` then works in that session:
     key CODE [MS]       press a key (Linux input code) in the focused window
     click X Y           click there
     windows             KWin's list of windows
+    close ID            close its window, as from the taskbar, and wait for it
     end ID [--without-saving]
     sh COMMAND...       any other command in the session
 
@@ -474,6 +475,12 @@ exec {options.client / name} "$@"
         time.sleep(.08)
         self.input.button(False)
         yield 'clicked'
+
+    def do_close(self, product):
+        begun, pids = time.monotonic(), self.pids(self.group(product))
+        self.session.kwin(f'for (const w of workspace.windowList()) if ({pids}.includes(w.pid) && w.normalWindow) '
+                          'w.closeWindow(); tell(1)')
+        yield f'its launch ended with {self.launches[product].wait(60)} after {time.monotonic() - begun:.1f} s'
 
     def do_end(self, product, *how):
         begun = time.monotonic()

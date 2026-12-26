@@ -151,6 +151,9 @@ pub struct Launch {
     /// a normal quit is not taken for a crash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub normal_exit_codes: Vec<u8>,
+    /// Why this title must not be suspended, in words for the player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspend_problem: Option<String>,
 }
 
 /// The launcher that starts a game it installed, in place of Ferestre.
@@ -742,6 +745,7 @@ impl Recipe {
                 steam_app_id: None,
                 epic_app: None,
                 normal_exit_codes: Vec::new(),
+                suspend_problem: None,
             },
             runtime: Runtime::default(),
             status: Status {

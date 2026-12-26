@@ -2527,6 +2527,11 @@ impl Bar {
             WidgetExt::display(&self.window).sync();
             self.offer_focus(game.id);
         }
+        // The launch minimises the game now. To ask for it again would bring it
+        // back in the middle of that, and it would not be suspended.
+        if reason == "suspend" {
+            return;
+        }
         // Xbox's page is about to come up and has the focus then.
         let wait = if reason == "page" {
             PAGE_COMES

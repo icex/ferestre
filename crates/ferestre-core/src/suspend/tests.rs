@@ -26,6 +26,7 @@ fn record(id: &str) -> Record {
         desktop: None,
         suspended_at: None,
         away: 0,
+        resumed_at: None,
         ended: false,
     }
 }
@@ -156,12 +157,14 @@ fn games_with_anti_cheat_or_a_view_of_their_own_are_refused() {
     let game = tmp.path().join("game");
     std::fs::create_dir_all(game.join("bin")).unwrap();
     let why = |dir: &Path, overlay, set: Option<(&str, &str)>| {
-        refusal(dir, "bin/Game.exe", overlay, |name| {
+        refusal(dir, "bin/Game.exe", overlay, None, |name| {
             set.filter(|(key, _)| *key == name).map(|(_, v)| v.into())
         })
     };
     assert_eq!(why(&game, false, None), None);
     assert!(why(&game, true, None).unwrap().contains("Steam"));
+    let known = refusal(&game, "bin/Game.exe", false, Some("It ends."), |_| None);
+    assert_eq!(known.as_deref(), Some("It ends."));
     let view = Some(("FERESTRE_IMAGE_VIEW", "real-path"));
     assert!(why(&game, false, view).unwrap().contains("view"));
     let library = Some((anticheat::LIBRARY_ENV, "eac"));
@@ -170,6 +173,35 @@ fn games_with_anti_cheat_or_a_view_of_their_own_are_refused() {
     // Deeper than any game is known to have it.
     std::fs::create_dir_all(game.join("a/b/c/d/e/f/g/EasyAntiCheat")).unwrap();
     assert!(why(&game, false, None).unwrap().contains("anti-cheat"));
+}
+
+#[test]
+fn a_game_that_ends_just_after_a_resume_is_told_apart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let games = games(tmp.path());
+    let ended = |resumed_at: Option<u64>, stopped: bool| {
+        let launch = Launch {
+            games: games.clone(),
+            id: ID.into(),
+            unit: record(ID).unit(),
+            scoped: true,
+            stopped: AtomicBool::new(stopped),
+        };
+        saved(
+            &games,
+            &Record {
+                resumed_at,
+                ..record(ID)
+            },
+        );
+        launch.finish()
+    };
+    let now = unix_seconds();
+    assert_eq!(ended(Some(now - 2), false), Ended::AfterResume);
+    // Asked to close, long after it went on, or never suspended.
+    assert_eq!(ended(Some(now - 2), true), Ended::ByItself);
+    assert_eq!(ended(Some(now - 60), false), Ended::ByItself);
+    assert_eq!(ended(None, false), Ended::ByItself);
 }
 
 #[test]
@@ -210,6 +242,7 @@ fn a_launch_that_ends_with_its_desktop_leaves_word_for_the_next() {
             id: ID.into(),
             unit: record.unit(),
             scoped: true,
+            stopped: AtomicBool::new(false),
         };
         (launch.finish(), games.get(ID).is_some())
     };

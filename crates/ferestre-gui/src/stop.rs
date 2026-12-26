@@ -218,9 +218,7 @@ pub fn end(pgid: u32, server: Option<&(PathBuf, PathBuf)>) -> Option<std::proces
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferestre_core::closing::close_command;
-    use ferestre_core::running::{WineProcess, CHANNEL_FD};
-    use std::ffi::OsStr;
+    use ferestre_core::running::CHANNEL_FD;
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
@@ -271,34 +269,6 @@ mod tests {
         );
         assert_eq!(press(&launch, asked + REPEAT_GRACE), Press::End);
         assert_eq!(press(&launch, asked + CLOSE_WAIT), Press::End);
-    }
-
-    /// The `taskkill` asks, never forces, every image found, and runs with
-    /// the environment of the first process (its prefix included).
-    #[test]
-    fn the_close_command_asks_every_image_in_the_titles_own_environment() {
-        let prefix = "/var/tmp/ferestre-unit/fh5-proton/pfx/";
-        let found = [WineProcess {
-            pid: 300,
-            image: "ForzaHorizon5.exe".into(),
-            env: vec![
-                ("WINEPREFIX".into(), prefix.into()),
-                ("WINEFSYNC".into(), "1".into()),
-            ],
-        }];
-        let command = close_command(Path::new("/opt/proton/files/bin/wine"), &found).unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["taskkill", "/IM", "ForzaHorizon5.exe"]);
-        assert!(
-            !args.iter().any(|a| a.eq_ignore_ascii_case("/F")),
-            "asking must not force"
-        );
-        let env: Vec<_> = command.get_envs().collect();
-        assert!(env.contains(&(OsStr::new("WINEPREFIX"), Some(OsStr::new(prefix)))));
-        assert!(env.contains(&(OsStr::new("WINEFSYNC"), Some(OsStr::new("1")))));
     }
 
     /// What an image view does with its end: say it is listening, then
@@ -569,27 +539,6 @@ mod tests {
         if let Err(panic) = result {
             std::panic::resume_unwind(panic);
         }
-    }
-
-    #[test]
-    fn several_instances_of_one_image_are_named_once() {
-        let process = |pid, image: &str| WineProcess {
-            pid,
-            image: image.into(),
-            env: vec![],
-        };
-        let found = [
-            process(1, "Game.exe"),
-            process(2, "game.EXE"),
-            process(3, "Helper.exe"),
-        ];
-        let command = close_command(Path::new("wine"), &found).unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["taskkill", "/IM", "Game.exe", "/IM", "Helper.exe"]);
-        assert!(close_command(Path::new("wine"), &[]).is_none());
     }
 
     /// A fake game, `sleep` under the image name Wine gives a Windows

@@ -481,6 +481,7 @@ cargo build --workspace
 python3 tests/suspend_session.py                              # the game and the commands
 python3 tests/suspend_session.py --window /var/tmp/shots      # the window's buttons, with screenshots
 python3 tests/suspend_session.py --keep /var/tmp/logs         # keep the logs
+python3 tests/suspend_session.py --only two_come_back_in_any_order   # some of its tests, by name
 ```
 
 It checks that the game's scope holds the game and nothing of Ferestre, that it
@@ -492,9 +493,14 @@ the ways it can end or lose something: with and without a save, `ferestre run`,
 its script or the game itself killed, a state folder that cannot be written, a
 record that is gone, closed from the taskbar, and a sign-out: KWin closing its
 windows, the session's target stopped, and KWin gone while the login's systemd
-stays. The bar's Suspend is sent to a real launch through a socket held by the
-test. Where there is Gamescope and a graphics card, a game is also suspended in
-the Gamescope that Ferestre starts for it. It takes about a minute and a half.
+stays. The stand-in also takes on what real games were seen to do: one that brings
+its window back when it loses the focus (Stardew Valley), one that closes only
+while its window is shown (Minecraft for Windows), and one that ends itself after a
+pause (Minecraft Dungeons II). Two games are suspended and resumed in both orders.
+The bar's Suspend is sent to a real launch through a socket held by the test, and
+clicked in the real bar, if `ferestre-overlay` is built. Where there is Gamescope
+and a graphics card, a game is also suspended in the Gamescope that Ferestre
+starts for it. It takes about two minutes.
 
 `--window` (`tests/suspend_window.py`) does it with the window's buttons, and
 closes the window meanwhile. It also suspends a game just as it is being stopped,
@@ -505,8 +511,8 @@ with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,
 and KWin on a virtual display. Nothing outside of that unit is frozen. The
 memory really goes to whatever this machine swaps to, about 250 MB at a time.
 Without KWin 6, or in a container without systemd, it exits with status 77; CI
-does not run it. It says nothing about real games, a graphics card's memory, or
-a slow swap.
+does not run it. It says nothing about a graphics card's memory or a slow swap;
+for real games there is `tools/headless-suspend.py`, below.
 
 ### README screenshots
 
@@ -767,7 +773,9 @@ tools/headless-suspend.py stop /var/tmp/suspend
 `CLIENT_DIR` holds `xodus-cli` and `xodus-service`, as in an extracted AppImage
 (`usr/lib/ferestre/client`). Suspend a title for a few seconds, for 65 seconds
 and for more than five minutes: Minecraft Dungeons II goes on after 55 seconds,
-and ends itself after 62. The script's own help lists the other verbs.
+and ends itself after 62, which its recipe says (`suspend-problem` in
+`titles/SCHEMA.md`). To suspend it all the same, put a recipe without that line in
+`DIR/home/.config/ferestre/titles`. The script's own help lists the other verbs.
 
 **`tools/wait-for-install.sh`** blocks until the install queue finishes
 another title, then prints `installed: <ID>.json`, or `queue empty`. Run it

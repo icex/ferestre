@@ -4,15 +4,21 @@
 //! The window's Stop does this first (`ferestre-gui`'s `stop`), and a launch
 //! does it for the in-game bar (`bar`). Nothing here ends a title: what to do
 //! about one that stays open is the caller's decision.
+//!
+//! A Store title's main program is loaded from memory, and Wine has no name
+//! for it: `taskkill /IM` does not find it, and only its helpers would hear.
+//! Wine's own programs all have a name, so what has none is the title, and is
+//! asked by its Windows process ID ([`Asking`]).
 
 use crate::running::{own_uid, processes_in, WineProcess, CHANNEL_FD};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -22,28 +28,121 @@ pub const ASK_LIMIT: Duration = Duration::from_secs(10);
 /// `taskkill` has [`ASK_LIMIT`], and finding what to ask takes a moment more.
 const VIEW_ANSWER: Duration = Duration::from_secs(15);
 
-/// The `taskkill` that asks every one of `found` to close, run as the first of
-/// them would be. `None` when there is nothing to ask.
-pub fn close_command(wine: &Path, found: &[WineProcess]) -> Option<Command> {
-    let first = found.first()?;
+fn as_the_title(wine: &Path, env: &[(OsString, OsString)]) -> Command {
     let mut command = Command::new(wine);
-    command.arg("taskkill");
-    let mut named: Vec<String> = Vec::new();
-    for process in found {
-        if !named.iter().any(|n| n.eq_ignore_ascii_case(&process.image)) {
-            named.push(process.image.clone());
-        }
-    }
-    for image in &named {
-        command.arg("/IM").arg(image);
-    }
     command
         .env_clear()
-        .envs(first.env.iter().map(|(k, v)| (k, v)))
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir("/")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    Some(command)
+    command
+}
+
+/// Their image names, each once.
+fn names(found: &[WineProcess]) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for process in found {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&process.image)) {
+            names.push(&process.image);
+        }
+    }
+    names
+}
+
+/// A title being asked to close: `taskkill` by name, and if that does not find
+/// every name, `tasklist` and a `taskkill` for what has none. What still runs
+/// of it is ended when this is dropped.
+pub struct Asking {
+    /// A `wine` to run something beside the title with.
+    wine: Box<dyn Fn() -> Command + Send>,
+    child: Child,
+    step: Step,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    ByName,
+    Listing,
+    ById,
+}
+
+impl Asking {
+    /// Run `taskkill` for `images` with what `wine` makes. `None` if it does
+    /// not start.
+    pub fn begin(images: &[&str], wine: impl Fn() -> Command + Send + 'static) -> Option<Asking> {
+        let words = images.iter().flat_map(|image| ["/IM", *image]);
+        let words: Vec<_> = std::iter::once("taskkill").chain(words).collect();
+        let child = begin(wine().args(words)).ok()?;
+        Some(Asking {
+            wine: Box::new(wine),
+            child,
+            step: Step::ByName,
+        })
+    }
+
+    /// Go on with it. Returns whether it is done.
+    pub fn is_done(&mut self) -> bool {
+        let next = match (self.child.try_wait(), self.step) {
+            (Ok(None), _) => return false,
+            // It exits non-zero too when an image has no window to close, which
+            // is common and says nothing about the ones that did.
+            (Ok(Some(status)), Step::ByName) if !status.success() => {
+                let mut list = (self.wine)();
+                list.args(["tasklist", "/FO", "CSV", "/NH"]);
+                (begin(list.stdout(Stdio::piped())), Step::Listing)
+            }
+            (Ok(Some(_)), Step::Listing) => {
+                // It has all been written, and fits in a pipe. Another program
+                // may hold that open, so its end is not waited for.
+                let mut text = vec![0; 1 << 16];
+                let out = self.child.stdout.as_mut().and_then(|out| {
+                    // Safety: a descriptor that is open here.
+                    unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+                    out.read(&mut text).ok()
+                });
+                let read = out.unwrap_or(0);
+                let ids = nameless(&String::from_utf8_lossy(&text[..read]));
+                if ids.is_empty() {
+                    return true;
+                }
+                let words = ids.iter().flat_map(|id| ["/PID", id]);
+                let mut kill = (self.wine)();
+                (begin(kill.arg("taskkill").args(words)), Step::ById)
+            }
+            _ => return true,
+        };
+        let (Ok(child), step) = next else {
+            return true;
+        };
+        (self.child, self.step) = (child, step);
+        false
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // Safety: a signal to the process group `begin` created, whose
+            // leader has not been reaped.
+            unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn begin(command: &mut Command) -> std::io::Result<Child> {
+    command.stdin(Stdio::null()).process_group(0).spawn()
+}
+
+/// The Windows process IDs of what has no name in `tasklist /FO CSV /NH`.
+fn nameless(list: &str) -> Vec<String> {
+    list.lines()
+        .filter_map(|line| line.strip_prefix("\"\",\"")?.split('"').next())
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The window's end of a launch's stop channel: a socket pair, the other end
@@ -182,10 +281,10 @@ pub fn ask_to_close(server: &Path, prefix: &Path, channel: Option<&Channel>) -> 
 /// close, with `wine`. Blocking; returns whether anything was asked.
 pub fn ask(wine: &Path, found: &[WineProcess], channel: Option<&Channel>) -> bool {
     let mut asked = false;
-    if let Some(mut command) = close_command(wine, found) {
-        // taskkill exits non-zero when one of the images has no window to
-        // close, which is common and says nothing about the ones that did.
-        asked |= finishes(&mut command, ASK_LIMIT);
+    if let Some(first) = found.first() {
+        let (wine, env) = (wine.to_path_buf(), first.env.clone());
+        let images = names(found);
+        asked |= finishes(&images, move || as_the_title(&wine, &env), ASK_LIMIT);
     }
     if let Some(channel) = channel {
         asked |= channel.ask(wine, VIEW_ANSWER) == Some(true);
@@ -193,47 +292,95 @@ pub fn ask(wine: &Path, found: &[WineProcess], channel: Option<&Channel>) -> boo
     asked
 }
 
-/// Run `command` in a process group of its own and wait for it. False when it
-/// did not start, or was still running after `limit` and was killed.
-fn finishes(command: &mut Command, limit: Duration) -> bool {
-    let Ok(mut child) = command.stdin(Stdio::null()).process_group(0).spawn() else {
+/// Ask `images` to close and wait for it. False when that did not start, or was
+/// still going on after `limit` and was given up.
+fn finishes(images: &[&str], wine: impl Fn() -> Command + Send + 'static, limit: Duration) -> bool {
+    let Some(mut asking) = Asking::begin(images, wine) else {
         return false;
     };
     let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            _ => break,
+    while !asking.is_done() {
+        if Instant::now() >= deadline {
+            return false;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    // Safety: a signal to the process group this call created, whose leader
-    // has not been reaped.
-    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
-    false
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The `taskkill` runs with the environment of the first process, its
+    /// prefix included, and names every image once.
+    #[test]
+    fn a_title_is_asked_in_its_own_environment_and_each_name_once() {
+        let process = |image: &str| WineProcess {
+            pid: 1,
+            image: image.into(),
+            env: vec![
+                ("WINEPREFIX".into(), "/games/x/pfx/".into()),
+                ("WINEFSYNC".into(), "1".into()),
+            ],
+        };
+        let found = ["Game.exe", "game.EXE", "Helper.exe"].map(process);
+        assert_eq!(names(&found), ["Game.exe", "Helper.exe"]);
+        let command = as_the_title(Path::new("/opt/proton/files/bin/wine"), &found[0].env);
+        let env: Vec<_> = command.get_envs().collect();
+        assert_eq!(env.len(), 2, "{env:?}");
+        assert!(env.contains(&("WINEPREFIX".as_ref(), Some("/games/x/pfx/".as_ref()))));
+        assert!(env.contains(&("WINEFSYNC".as_ref(), Some("1".as_ref()))));
+    }
+
+    /// A `wine` that writes down what it runs, for each `finishes`.
+    fn fake(dir: &Path, body: &str) -> impl Fn() -> Command + Send + 'static {
+        let script = format!("echo \"$*\" >> {}/calls; {body}", dir.display());
+        move || {
+            let mut command = Command::new("sh");
+            command.args(["-c", &script, "wine"]);
+            command
+        }
+    }
+
+    #[test]
+    fn a_title_that_wine_has_no_name_for_is_asked_by_its_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = || std::fs::read_to_string(tmp.path().join("calls")).unwrap();
+        let list = r#"case "$1$2" in taskkill/IM) exit 128;; tasklist*)
+            printf '"steam.exe","32","Console","1","9 K"\r\n"","244","Console","1","873,612 K"\r\n'
+            printf '"","260","Console","1","1 K"\r\n';; esac"#;
+        let limit = Duration::from_secs(10);
+        assert!(finishes(
+            &["Game.exe", "Helper.exe"],
+            fake(tmp.path(), list),
+            limit
+        ));
+        assert_eq!(
+            calls(),
+            "taskkill /IM Game.exe /IM Helper.exe\ntasklist /FO CSV /NH\n\
+             taskkill /PID 244 /PID 260\n"
+        );
+        // Nothing more is asked of one that was found, or where all have names.
+        std::fs::remove_file(tmp.path().join("calls")).unwrap();
+        assert!(finishes(&["Game.exe"], fake(tmp.path(), "exit 0"), limit));
+        assert!(finishes(&["Game.exe"], fake(tmp.path(), "exit 1"), limit));
+        assert_eq!(
+            calls(),
+            "taskkill /IM Game.exe\ntaskkill /IM Game.exe\ntasklist /FO CSV /NH\n"
+        );
+    }
+
     #[test]
     fn a_taskkill_that_hangs_is_ended_and_counts_as_nothing_asked() {
-        let mut quick = Command::new("sh");
-        quick.args(["-c", "exit 3"]);
-        assert!(finishes(&mut quick, Duration::from_secs(10)));
+        let tmp = tempfile::tempdir().unwrap();
+        let limit = Duration::from_secs(10);
+        assert!(finishes(&["Game.exe"], fake(tmp.path(), "exit 3"), limit));
         let started = Instant::now();
-        let mut stuck = Command::new("sleep");
-        stuck.arg("30");
-        assert!(!finishes(&mut stuck, Duration::from_millis(200)));
+        let stuck = fake(tmp.path(), "sleep 30");
+        assert!(!finishes(&["Game.exe"], stuck, Duration::from_millis(200)));
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(!finishes(
-            &mut Command::new("/nonexistent/wine"),
-            Duration::from_secs(1)
-        ));
+        let missing = || Command::new("/nonexistent/wine");
+        assert!(!finishes(&["Game.exe"], missing, limit));
     }
 }

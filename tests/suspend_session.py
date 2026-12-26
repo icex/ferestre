@@ -20,6 +20,7 @@ Needs cgroup v2 with a systemd login, KWin 6 with Xwayland, dbus-daemon, and
 GTK 4 for Python. Skipped, with exit status 77, where one of them is missing.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -41,21 +42,28 @@ KWIN = ('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting')
 # The game.
 
 def game(folder, name):
-    """Runs as `C:\\Game\\StandIn.exe` with WINEPREFIX set, as Wine's would."""
+    """Runs as `C:\\Game\\StandIn.exe` with WINEPREFIX set, as Wine's would.
+    A file beside it can give it a real game's habit: see `like`."""
     import gi
+    gi.require_version('Gdk', '4.0')
     gi.require_version('Gtk', '4.0')
-    from gi.repository import GLib, Gtk
+    from gi.repository import Gdk, GLib, Gtk
     out = Path(folder) / 'out'
+    habit = (Path(folder) / 'habit').read_text() if (Path(folder) / 'habit').exists() else ''
     server = subprocess.Popen(['/opt/files/bin/wineserver', '100000'], executable='sleep', start_new_session=True)
     memory = os.urandom(1 << 20) * (MEGABYTES // 2) + bytes(range(256)) * (MEGABYTES // 2 << 12)
     memory = bytearray(memory)
     digest = hashlib.sha256(memory).hexdigest()
     loop = GLib.MainLoop()
-    count = 0
+    count, last = 0, time.monotonic()
 
     def beat():
-        nonlocal count
-        count += 1
+        nonlocal count, last
+        now, before = time.monotonic(), last
+        if habit == 'brittle' and now - before > 1:
+            server.kill()
+            os._exit(44)
+        count, last = count + 1, now
         (out / 'beat').write_text(str(count))
         if (out / 'verify').exists():
             (out / 'verify').unlink()
@@ -68,12 +76,30 @@ def game(folder, name):
         loop.quit()
         return True
 
+    def close(*_):
+        def shown():
+            return not window.get_surface().get_state() & Gdk.ToplevelState.SUSPENDED and save()
+        if habit == 'patient':
+            GLib.timeout_add(20, lambda: not shown())
+            return True
+        return save()
+
+    def active(*_):
+        if habit == 'restless' and not window.is_active():
+            GLib.timeout_add(19, lambda: window.unminimize())
+
+    def state(surface, _):
+        if surface.get_state() & Gdk.ToplevelState.MINIMIZED:
+            (out / 'saw-minimised').touch()
+
     window = Gtk.Window(title=name, default_width=640, default_height=360)
     window.set_child(Gtk.Label(label='A stand-in for a game'))
-    window.connect('close-request', save)
+    window.connect('close-request', close)
+    window.connect('notify::is-active', active)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, save)
     GLib.timeout_add(20, beat)
     window.present()
+    window.get_surface().connect('notify::state', state)
     (out / 'pid').write_text(str(os.getpid()))
     loop.run()
     server.kill()
@@ -114,6 +140,8 @@ def outside(options):
                    '--binaries', str(Path(options.binaries).resolve())]
         if options.window:
             command += ['--window', str(Path(options.window).resolve())]
+        if options.only:
+            command += ['--only', options.only]
         try:
             return subprocess.call(command)
         finally:
@@ -209,7 +237,8 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
         assert self.desktop or not list(Path('/tmp').iterdir()), "this is the desktop's own /tmp"
         x11.mkdir(exist_ok=True)
         x11.chmod(0o1777)
-        self.desktop = self.start('kwin', [
+        # For the test of the bar, which is clicked.
+        self.desktop = self.start('kwin', env={'KWIN_WAYLAND_NO_PERMISSION_CHECKS': '1'}, command=[
             'kwin_wayland', '--virtual', '--width', '1280', '--height', str(self.height), '--no-lockscreen',
             '--no-global-shortcuts', '--no-kactivities', '--xwayland', '--socket', 'suspend-test',
             str(self.root / 'bin/x11')])
@@ -247,7 +276,16 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
             answer = self.call('gdbus', 'call', '--session', '--dest', 'org.kde.KWin', '--object-path', path,
                                '--method', method, *args)
             return answer.stdout
-        number = call('/Scripting', 'org.kde.kwin.Scripting.loadScript', str(file), name).strip('(),\n ')
+        # KWin may give it the number of a script that is still there.
+        taken = call('/Scripting', 'org.freedesktop.DBus.Introspectable.Introspect')
+        for spare in range(9):
+            number = call('/Scripting', 'org.kde.kwin.Scripting.loadScript', str(file), name).strip('(),\n ')
+            if f'"Script{number}"' not in taken:
+                break
+            call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name)
+            call('/Scripting', 'org.kde.kwin.Scripting.loadScript', str(file), f'{name}-{spare}')
+        for unused in range(spare):
+            call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', f'{name}-{unused}')
         if number:
             call(f'/Scripting/Script{number}', 'org.kde.kwin.Script.run')
 
@@ -324,6 +362,7 @@ exec /usr/bin/gdbus "$@"
         self.config.mkdir(parents=True, exist_ok=True)
         (self.config / 'settings.toml').write_text(f'[in-game-bar]\nenabled = {str(bar).lower()}\n' + settings)
         self.describe('standin', PRODUCT, NAME, SLUG)
+        (root / 'games/standin/habit').unlink(missing_ok=True)
         script(root / 'no-bar', '#!/bin/sh\nexit 1\n')
         client = root / 'client'
         script(client / 'xodus-cli', '#!/bin/sh\nexit 1\n')
@@ -341,6 +380,7 @@ exec /usr/bin/gdbus "$@"
         """A game with a recipe, of which there may be more than one."""
         folder = self.session.root / 'games' / folder
         (folder / 'out').mkdir(parents=True, exist_ok=True)
+        (folder / 'out/pid').unlink(missing_ok=True)
         (folder / 'StandIn.exe').write_text('')
         (folder / 'name').write_text(name)
         (self.config / 'titles').mkdir(exist_ok=True)
@@ -358,6 +398,14 @@ executable = "StandIn.exe"
 state = "untested"
 summary = "Private fixture"
 ''')
+
+    def like(self, habit):
+        """How a real game takes it. 'restless': it moves its window as it loses
+        the focus, and Wine then maps that again (Stardew Valley). 'patient': it
+        closes only once it has shown another picture (Minecraft for Windows).
+        'brittle': it ends when time has passed (Minecraft Dungeons II)."""
+        (self.session.root / 'games/standin/habit').write_text(habit)
+        return self
 
     def begin(self, wait_for_scope=True, **env):
         log = open(self.session.root / 'run.log', 'ab')
@@ -436,6 +484,19 @@ summary = "Private fixture"
         except (OSError, ValueError):
             return False
 
+    @contextlib.contextmanager
+    def stranger(self):
+        """A process of the prefix outside the scope: Wine from an earlier start."""
+        prefix = (Path(f'/proc/{self.pid}/environ').read_bytes().split(b'WINEPREFIX=')[1].split(b'\0')[0]).decode()
+        other = subprocess.Popen(['C:\\windows\\system32\\services.exe', '1000'], executable='sleep',
+                                 env={'WINEPREFIX': prefix, 'PATH': os.environ['PATH']})
+        try:
+            time.sleep(0.2)
+            yield
+        finally:
+            other.kill()
+            other.wait()
+
     def ferestre(self, *args, **env):
         return self.session.call(self.cli, *args, env=env)
 
@@ -510,6 +571,67 @@ def suspends_and_resumes(check, session, binaries, backend):
     return launch
 
 
+def never_sees_that_it_is_minimised(check, session, binaries):
+    launch = Launch(session, binaries, 'x11').like('restless').begin()
+    for number in range(1, 6):
+        done = launch.ferestre('suspend', SLUG)
+        check(f'a game that brings its window back is suspended all the same ({number})',
+              done.returncode == 0 and launch.stands_still() and launch.window()['min'], done.stderr)
+        done = launch.ferestre('resume', SLUG)
+        window = launch.window()
+        check(f'and goes on in front ({number})', done.returncode == 0 and launch.runs() and window['active']
+              and not window['min'], (done.stderr, window))
+    check('it never saw that it was minimised', not (launch.out / 'saw-minimised').exists())
+    os.kill(launch.pid, signal.SIGTERM)
+    launch.process.wait(30)
+
+
+def two_come_back_in_any_order(check, session, binaries):
+    launch = Launch(session, binaries)
+    launch.describe('other', 'LOCAL-OTHER', 'Other Game', 'local-other')
+    launch.begin()
+    started = session.root / 'games/other/out/pid'
+    with open(session.root / 'other.log', 'wb') as out:
+        other = subprocess.Popen([launch.cli, 'run', 'LOCAL-OTHER'], env=session.env, stdout=out, stderr=out,
+                                 start_new_session=True)
+    look = "tell(workspace.windowList().filter(w => w.normalWindow).map(w => [w.caption, w.minimized, w.active]))"
+
+    def shown():
+        return {name: (not hidden, active) for name, hidden, active in session.kwin(look)}
+    wait(lambda: started.exists() and 'Other Game' in shown(), 'the other game')
+    names = {SLUG: NAME, 'local-other': 'Other Game'}
+    for first, second in ((SLUG, 'local-other'), ('local-other', SLUG)):
+        for title in (first, second):
+            done = launch.ferestre('suspend', title)
+            assert done.returncode == 0, done.stderr
+        check('two are suspended', sorted(launch.suspended()[0]) == sorted(names.values()))
+        for title in (first, second):
+            done = launch.ferestre('resume', title)
+            check(f'{names[title]} is back with its window, suspended {"first" if title == first else "last"}',
+                  done.returncode == 0 and shown()[names[title]] == (True, True), (done.stderr, shown()))
+    for game, process in ((launch.pid, launch.process), (int(started.read_text()), other)):
+        os.kill(game, signal.SIGTERM)
+        process.wait(30)
+
+
+def a_game_that_does_not_cope_is_told(check, session, binaries):
+    launch = Launch(session, binaries).like('brittle').begin()
+    (session.root / 'notified').write_text('')
+    launch.put_aside()
+    time.sleep(1)
+    launch.ferestre('resume', SLUG)
+    code = launch.process.wait(30)
+    told = (session.root / 'notified').read_text()
+    check('a game that ends as it goes on is told', code == 44 and 'ended just after it was resumed' in told,
+          (code, told))
+    launch = Launch(session, binaries).begin().put_aside()
+    (session.root / 'notified').write_text('')
+    launch.ferestre('end', SLUG)
+    launch.process.wait(30)
+    told = (session.root / 'notified').read_text()
+    check('but not one that was asked to close', told == '', told)
+
+
 def wakes_from_the_taskbar(check, launch):
     check('it is suspended again', launch.ferestre('suspend', SLUG).returncode == 0 and launch.stands_still())
     launch.session.kwin('const w = game(); workspace.activeWindow = w; tell(true)')
@@ -532,19 +654,11 @@ def keeps_running_without_room(check, launch):
 
 
 def refuses_with_a_stranger(check, launch):
-    """A process of the prefix outside the scope: Wine from an earlier start."""
-    prefix = (Path(f'/proc/{launch.pid}/environ').read_bytes().split(b'WINEPREFIX=')[1].split(b'\0')[0]).decode()
-    other = subprocess.Popen(['C:\\windows\\system32\\services.exe', '1000'], executable='sleep',
-                             env={'WINEPREFIX': prefix, 'PATH': os.environ['PATH']})
-    try:
-        time.sleep(0.2)
+    with launch.stranger():
         done = launch.ferestre('suspend', SLUG)
         check('a prefix that is not all in the scope is left alone',
               done.returncode == 1 and 'Another program' in done.stderr and launch.runs(), done.stderr)
         check('with its window where it was', not launch.window()['min'])
-    finally:
-        other.kill()
-        other.wait()
 
 
 def closes_with_a_save(check, launch):
@@ -643,7 +757,7 @@ def leaves_other_windows_alone(check, launch):
 
 def closes_when_the_desktop_asks(check, session, binaries, backend):
     """Close in the taskbar. KWin asks the window, which cannot answer."""
-    launch = Launch(session, binaries, backend).begin().put_aside()
+    launch = Launch(session, binaries, backend).like('patient').begin().put_aside()
     start = time.monotonic()
     session.kwin('game().closeWindow(); tell(true)')
     launch.process.wait(30)
@@ -877,6 +991,67 @@ def is_suspended_from_the_bar(check, session, binaries):
     overlay.close()
 
 
+def is_suspended_with_the_real_bar(check, session, binaries):
+    """The bar's own window, and a click on its button."""
+    overlay = binaries / 'ferestre-overlay'
+    if not overlay.exists():
+        return print('not tried: the real in-game bar, which is not built', flush=True)
+    sys.path.insert(0, str(ROOT / 'tests/overlay'))
+    from wayland_input import KWinInput
+    events = session.root / 'overlay-events.log'
+    script(session.root / 'bin/overlay', f"""#!/bin/sh
+exec {overlay} "$@" >> {events} 2>> {session.root}/overlay.log
+""")
+    env = {'FERESTRE_OVERLAY': str(session.root / 'bin/overlay')}
+    launch = Launch(session, binaries, 'x11', bar=True).begin(**env)
+
+    def said():
+        lines = events.read_text().splitlines() if events.exists() else []
+        return [json.loads(line) for line in lines if line.startswith('{')]
+    pointer = KWinInput(str(session.run_dir / 'suspend-test'))
+
+    def press_suspend():
+        """Open the bar and click on the button. Returns why the bar closed."""
+        for _ in range(5):
+            seen = len(said())
+
+            def after(event):
+                return next((e for e in said()[seen:] if e.get('event') == event), None)
+            launch.ferestre('bar', 'toggle')
+            try:
+                opened = wait(lambda: after('opened'), 'the bar opens', limit=3)
+                break
+            except AssertionError:      # It does not know the game yet.
+                pass
+        time.sleep(.5)
+        # Suspend is in the middle of Session's card.
+        left, top, width, _ = opened['widgets']['Session']
+        pointer.absolute(left + width // 2, top + 215, None)
+        time.sleep(.2)
+        pointer.button(True)
+        time.sleep(.08)
+        pointer.button(False)
+        return wait(lambda: after('closed'), 'the bar closes', limit=5)['reason']
+    for number in range(1, 4):
+        why = press_suspend()
+        check(f'Suspend in the bar is pressed ({number})', why == 'suspend', why)
+        # The bar looks for the game's window for a while after it has closed.
+        time.sleep(2)
+        check(f'and the game stays suspended ({number})', launch.suspended()[0] == [NAME] and launch.stands_still()
+              and launch.window()['min'], (session.root / 'run.log').read_text(errors='replace')[-500:])
+        launch.ferestre('resume', SLUG)
+        check(f'until it is resumed ({number})', launch.runs() and launch.window()['active'])
+    with launch.stranger():
+        (session.root / 'notified').write_text('')
+        why = press_suspend()
+        wait(lambda: 'Another program' in (session.root / 'notified').read_text(), 'the refusal')
+        window = wait(lambda: (w := launch.window()) and w['active'] and w, 'the game has the focus again')
+        check('a refusal from the bar is told, and the game is in front', why == 'suspend' and not window['min']
+              and launch.runs(), (why, window))
+    launch.ferestre('end', SLUG)
+    launch.process.wait(30)
+
+
 def is_off_until_turned_on(check, session, binaries):
     launch = Launch(session, binaries, settings='').begin(wait_for_scope=False)
     outside = Path(f'/proc/{launch.process.pid}/cgroup').read_text()
@@ -901,6 +1076,15 @@ def inside(options):
             print(f'all {check.count} checks passed', flush=True)
             return 0
         x11 = json.loads(wait(lambda: (root / 'x11').exists() and (root / 'x11').read_text(), 'Xwayland'))
+        if options.only:
+            session.env.update(x11)
+            for name in options.only.split(','):
+                test = globals()[name]
+                backends = ('x11', 'wayland') if 'backend' in test.__code__.co_varnames[:4] else (None,)
+                for backend in backends:
+                    test(check, session, binaries, *([backend] if backend else []))
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
         is_off_until_turned_on(check, session, binaries)
         for backend in ('x11', 'wayland'):
             if backend == 'x11':
@@ -924,8 +1108,12 @@ def inside(options):
         works_with_a_full_disk(check, session, binaries)
         is_found_without_its_record(check, session, binaries)
         refuses_what_it_must(check, session, binaries)
+        never_sees_that_it_is_minimised(check, session, binaries)
+        two_come_back_in_any_order(check, session, binaries)
+        a_game_that_does_not_cope_is_told(check, session, binaries)
         says_when_little_memory_is_left(check, session, binaries)
         is_suspended_from_the_bar(check, session, binaries)
+        is_suspended_with_the_real_bar(check, session, binaries)
         stands_still_with_its_gamescope(check, session, binaries)
         for backend in ('x11', 'wayland'):
             closes_when_the_desktop_asks(check, session, binaries, backend)
@@ -954,6 +1142,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--binaries', default='target/debug', help='where ferestre and ferestre-gui are')
     parser.add_argument('--window', metavar='DIR', help='test the window instead, with screenshots in DIR')
+    parser.add_argument('--only', metavar='NAME,...', help='only these tests, by the names of their functions: those '
+                        'that take no launch')
     parser.add_argument('--keep', metavar='DIR', help='copy the logs there')
     parser.add_argument('--inside', help=argparse.SUPPRESS)
     options = parser.parse_args()

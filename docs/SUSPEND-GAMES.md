@@ -9,9 +9,9 @@ after that.
 > lost at a restart, shutdown or sign-out, which an Xbox's is not. It can also be
 > lost when memory runs out.
 
-> **Not tried with real games yet.** So far only small test programs have been
-> suspended: no Windows game, nothing under Wine or Proton, nothing that uses
-> video memory, and not while the computer slept.
+> **Tried with only three games**, on one computer with an AMD graphics card, and
+> not while the computer slept. [What came of it](#tried-with-real-games) is
+> below. Another game may not go on, so try it first where little is at stake.
 
 ## Suspend and resume
 
@@ -20,8 +20,8 @@ after that.
   its page.
 - In a terminal: `ferestre suspend GAME`.
 
-The game's window is minimised, and the game stands still: none of its programs
-get processor time. Its memory is then moved out of the way.
+The game stands still, and its window is minimised: none of its programs get
+processor time. Its memory is then moved out of the way.
 
 To go on, choose **Resume** on its card, bring its window back from the taskbar,
 or run `ferestre resume GAME`. `ferestre suspended` lists the suspended games.
@@ -45,7 +45,8 @@ signed out. Resume it or end it first.
 Settings says it for your computer:
 
 - **Compressed memory (zram).** The quickest to come back from, but still in
-  memory: how much is freed depends on the game.
+  memory: how much is freed depends on the game. With the three games below it was
+  between 0.5 and 1 GB, of the 1.3 to 3 GB that each had in memory.
 - **A disk.** Frees the most. Coming back can take long for a big game, because
   its memory is read in small pieces: on one computer between 49 and 330 MiB
   arrived each second. Unless your swap is encrypted, what the game had in memory
@@ -54,8 +55,9 @@ Settings says it for your computer:
   program, a suspended game only stands still. Its memory stays in use.
 
 If less than 4 GB would be free with the game suspended, it is resumed again and
-Ferestre says so. The graphics card's memory counts too, because the next game
-pushes it into the computer's.
+Ferestre says so. What a game has on the graphics card stays there, up to 1.7 GB
+in the games below, until the next game needs the room and pushes it into the
+computer's memory. So that counts too.
 
 ## Which games cannot
 
@@ -64,6 +66,8 @@ The button is grey then, and says why.
 - Games with anti-cheat, which may take the pause for cheating. Ferestre looks for
   it in the game's folder and eight folders deep; one that it does not know is
   not found.
+- Minecraft Dungeons II, which ends itself when it goes on after more than about
+  a minute.
 - Games that Steam or Epic starts, or that run with Steam's overlay.
 - Games that run in a separate view of their files, such as Halo Infinite.
 - Everything outside of KDE Plasma on Wayland, for now.
@@ -76,8 +80,9 @@ The button is grey then, and says why.
 ## What to know
 
 - **Online play is disconnected.** The server sees you leave.
-- A game may not cope with the time that has passed. Try it with a game where
-  little is at stake.
+- A game may not cope with the time that has passed, and end itself. If one ends
+  just after you resumed it, Ferestre says so. Pause a game for some minutes once,
+  after a save, before you rely on it.
 - A game that runs through X11, as most do, can end if a mouse is connected or
   removed while it is suspended.
 - Signing out or shutting down ends a suspended game. The desktop asks it to
@@ -92,3 +97,25 @@ The button is grey then, and says why.
 - Time spent suspended does not count as played in the in-game bar, you are not
   shown as playing, and the computer may go to sleep. Sleep with a suspended game
   has not been tried, so save before that too.
+
+## Tried with real games
+
+On 26 December 2026, off-screen in a private KWin 6.8 session, with an RX 9070,
+32 GB of memory and compressed memory (zram) as swap:
+
+| Game | Pauses it went on after | Memory in use | On the graphics card |
+|---|---|---|---|
+| Stardew Valley (X11) | up to 62 minutes, in a loaded save | 3.1 GB to 24 MB, about 0.6 GB more free | 178 to 174 MB |
+| Minecraft for Windows (X11) | a bit over a minute | 1.3 GB to 18 MB, about 0.8 GB more free | stays at 1.06 GB |
+| Minecraft for Windows (Wayland) | up to 7.6 minutes | 2 GB to 16 MB, about 0.9 GB more free | stays at 1.06 GB |
+| Minecraft Dungeons II (X11) | 55 seconds; it ended itself after each of five pauses of 62 seconds or more | 2.2 GB to 37 MB, about 0.9 GB more free | stays at 1.7 GB |
+
+- A game stood still after about a third of a second. The first time it took 1 to
+  2 seconds until its memory was out of the way, and about 0.4 seconds after that.
+- It ran again within 50 ms, mostly within 17, and its picture was usually there
+  within 0.1 seconds.
+- Picture, sound and keyboard or mouse worked afterwards. Of the two Minecrafts only
+  the menus were used, so no world and no online match was suspended.
+- Two suspended games went on in either order.
+- Not tried: a controller, fullscreen, HDR or Gamescope with a real game, a sleep
+  or sign-out meanwhile, and a pause of more than about an hour.

@@ -36,6 +36,7 @@ use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
@@ -51,8 +52,10 @@ const FREE_TO_PLAY_ENV: &str = "FERESTRE_SUSPEND_FREE_TO_PLAY_MB";
 
 const FREEZES_WITHIN: Duration = Duration::from_secs(5);
 const ENDS_WITHIN: Duration = Duration::from_secs(5);
-/// For the game to see that it was minimised.
+/// For the game to see that it lost the focus.
 const SETTLES: Duration = Duration::from_millis(300);
+/// A game that ends this soon after it went on may not cope with the pause.
+const COPES_AFTER: u64 = 15;
 /// How long one suspend or resume may wait for another.
 const LOCK_WAIT: Duration = Duration::from_secs(15);
 
@@ -115,6 +118,9 @@ pub struct Record {
     /// Seconds it was suspended before that.
     #[serde(default)]
     pub away: u64,
+    /// When it was last resumed, unless that was to close it.
+    #[serde(default)]
+    resumed_at: Option<u64>,
     /// The player ended it without letting it close.
     #[serde(default)]
     pub ended: bool,
@@ -168,6 +174,12 @@ impl Record {
     fn is_lost(&self) -> bool {
         self.cgroup().is_some_and(|group| group.is_frozen())
             && !(self.has_desktop() && self.game.is_none_or(Process::is_there))
+    }
+
+    /// Whether it went on only a moment ago, and nobody asked it to close.
+    fn has_just_gone_on(&self) -> bool {
+        self.resumed_at
+            .is_some_and(|at| seconds_since(at) < COPES_AFTER)
     }
 
     /// It runs again: add the time it stood still.
@@ -233,8 +245,9 @@ pub struct Games {
 /// What came of [`Games::suspend`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Suspended {
-    /// It is suspended, and this many bytes of its memory were moved out.
-    Yes { moved: u64 },
+    /// It is suspended. This many bytes of its memory were moved out, and that
+    /// left so many more to use: less, as what is compressed takes room too.
+    Yes { moved: u64, freed: u64 },
     /// Somebody resumed it while its memory was being moved.
     GoesOn,
 }
@@ -357,7 +370,10 @@ impl Games {
     pub fn suspend(&self, id: &str, frozen: impl FnOnce()) -> Result<Suspended> {
         let cgroup = self.freeze(id)?;
         frozen();
+        let available = || room::available(Path::new("/proc")).unwrap_or(0);
+        let before = available();
         let moved = cgroup.reclaim();
+        let freed = available().saturating_sub(before);
         if !cgroup.is_frozen() {
             return Ok(Suspended::GoesOn);
         }
@@ -371,7 +387,7 @@ impl Games {
                 }
             );
         }
-        Ok(Suspended::Yes { moved })
+        Ok(Suspended::Yes { moved, freed })
     }
 
     fn freeze(&self, id: &str) -> Result<Cgroup> {
@@ -389,10 +405,11 @@ impl Games {
         let game = whole(&pids, &record.prefix)?;
         let unit = record.unit();
         let mut kwin = Kwin::connect(&self.scripts, &unit)?;
-        let owners = kwin
-            .hide(&pids)
+        kwin.owners(&pids)
+            .and_then(|owners| own_windows(&owners, &record.prefix))
             .with_context(|| format!("{} was not suspended", record.name))?;
-        let done = own_windows(&owners, &record.prefix).and_then(|()| {
+        let mut suspend = || -> Result<()> {
+            kwin.leave(&pids)?;
             std::thread::sleep(SETTLES);
             record.game = Process::of(game);
             record.desktop = kwin.pid().and_then(Process::of);
@@ -401,16 +418,17 @@ impl Games {
             cgroup
                 .freeze(FREEZES_WITHIN)
                 .context("a part of it did not stop in time")?;
-            // The player may have brought a window back just now, or the game
-            // has opened another one.
-            let hidden = kwin.are_hidden(&cgroup.processes())?;
-            ensure!(hidden, "its window came back");
+            let pids = cgroup.processes();
+            kwin.hide(&pids)?;
+            // The player may have brought a window back just now, or one the
+            // game had asked for has come up.
+            ensure!(kwin.are_hidden(&pids)?, "its window came back");
             Ok(())
-        });
-        if let Err(error) = done {
-            let _ = cgroup.thaw(FREEZES_WITHIN);
+        };
+        if let Err(error) = suspend() {
             kwin.forget();
             let _ = kwin.show(&pids);
+            let _ = cgroup.thaw(FREEZES_WITHIN);
             let error = error.context(format!("{} was not suspended", record.name));
             self.settle(record);
             return Err(error);
@@ -420,8 +438,17 @@ impl Games {
 
     /// Let the game of launch `id` go on, and bring its window to the front.
     pub fn resume(&self, id: &str) -> Result<()> {
+        self.go_on(id, Some(unix_seconds()))
+    }
+
+    /// The same for a game that is about to be asked to close.
+    pub fn resume_to_close(&self, id: &str) -> Result<()> {
+        self.go_on(id, None)
+    }
+
+    fn go_on(&self, id: &str, resumed_at: Option<u64>) -> Result<()> {
         let _lock = self.lock()?;
-        let record = self.read(id).context("There is no such game")?;
+        let mut record = self.read(id).context("There is no such game")?;
         let cgroup = record.cgroup().context("The game has ended")?;
         if record.is_lost() {
             self.bury(&record);
@@ -430,16 +457,17 @@ impl Games {
                 record.name
             );
         }
-        cgroup
-            .thaw(FREEZES_WITHIN)
-            .with_context(|| format!("{} did not go on", record.name))?;
-        // It runs. A desktop that does not answer leaves only its window
-        // minimised.
+        // Its windows first: see `kwin`. A desktop that does not answer leaves
+        // them minimised.
         let unit = record.unit();
         if let Ok(mut kwin) = Kwin::connect(&self.scripts, &unit) {
             kwin.forget();
             let _ = kwin.show(&cgroup.processes());
         }
+        cgroup
+            .thaw(FREEZES_WITHIN)
+            .with_context(|| format!("{} did not go on", record.name))?;
+        record.resumed_at = resumed_at;
         self.settle(record);
         Ok(())
     }
@@ -503,7 +531,7 @@ impl Games {
     pub fn wake_prefix(&self, prefix: &Path) {
         for game in self.suspended() {
             if running::same_dir(&game.record.prefix, prefix) {
-                if let Err(error) = self.resume(&game.record.id) {
+                if let Err(error) = self.resume_to_close(&game.record.id) {
                     eprintln!("-- {error:#}");
                 }
             }
@@ -679,8 +707,9 @@ pub fn refusal(
     game_dir: &Path,
     executable: &str,
     keeps_steam_overlay: bool,
+    known_problem: Option<&str>,
     requested: impl Fn(&str) -> Option<String>,
-) -> Option<&'static str> {
+) -> Option<String> {
     // Not being able to look counts as found.
     let protected = !anticheat::detect(game_dir, executable).is_empty()
         || anticheat::is_within(game_dir, LEVELS).unwrap_or(true)
@@ -688,15 +717,16 @@ pub fn refusal(
             .iter()
             .any(|runtime| anticheat::needed(runtime, game_dir, executable))
         || requested(anticheat::LIBRARY_ENV).is_some_and(|value| !value.is_empty());
-    if protected {
+    let why = if protected {
         Some("This game uses anti-cheat, which may take the pause for cheating.")
     } else if requested("FERESTRE_IMAGE_VIEW").is_some_and(|view| view == "real-path") {
         Some("This game runs in a separate view of its files and cannot be suspended.")
     } else if keeps_steam_overlay {
         Some("A game started with Steam's overlay cannot be suspended.")
     } else {
-        None
-    }
+        known_problem
+    };
+    why.map(str::to_string)
 }
 
 /// The launch's own end: the record, for as long as `ferestre run` lives.
@@ -705,6 +735,8 @@ pub struct Launch {
     id: String,
     unit: String,
     scoped: bool,
+    /// The launch was asked to end the game.
+    stopped: AtomicBool,
 }
 
 impl Launch {
@@ -728,6 +760,7 @@ impl Launch {
             desktop: None,
             suspended_at: None,
             away: 0,
+            resumed_at: None,
             ended: false,
         };
         let unit = record.unit();
@@ -740,6 +773,7 @@ impl Launch {
             id: record.id,
             unit,
             scoped: record.refused.is_none(),
+            stopped: AtomicBool::new(false),
             games: games.clone(),
         })
     }
@@ -806,11 +840,13 @@ impl Launch {
         Ok(())
     }
 
-    /// Resume the game if it is suspended: see [`Games::wake_prefix`].
+    /// The game is about to be asked to close. Resume it if it is suspended: see
+    /// [`Games::wake_prefix`].
     pub fn wake(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
         let suspended = self.record().and_then(|record| record.cgroup());
         if suspended.is_some_and(|group| group.is_frozen()) {
-            if let Err(error) = self.games.resume(&self.id) {
+            if let Err(error) = self.games.resume_to_close(&self.id) {
                 eprintln!("-- {error:#}");
             }
         }
@@ -844,6 +880,8 @@ impl Launch {
             Ended::ByThePlayer
         } else if record.suspended_at.is_some() {
             Ended::WhileSuspended
+        } else if record.has_just_gone_on() && !self.stopped.load(Ordering::Relaxed) {
+            Ended::AfterResume
         } else {
             Ended::ByItself
         }
@@ -857,6 +895,9 @@ pub enum Ended {
     ByThePlayer,
     /// Something else ended it: the system out of memory, say.
     WhileSuspended,
+    /// A moment after it was resumed: some games end themselves when they find
+    /// that time has passed.
+    AfterResume,
     /// So did a sign-out. Nobody can be told now: the record is kept for the
     /// next Ferestre to say it.
     WithTheDesktop,
@@ -868,6 +909,14 @@ pub enum Ended {
 /// What to say about a game that ended while it was suspended.
 pub fn lost_text(name: &str) -> String {
     format!("{name} was ended while suspended. Progress since its last save is lost.")
+}
+
+/// What to say about a game that ended just after it was resumed.
+pub fn after_resume_text(name: &str) -> String {
+    format!(
+        "{name} ended just after it was resumed. If you did not close it, it does not cope with \
+         being suspended, and what it had not saved is lost."
+    )
 }
 
 /// The same where nobody saw it end: the player may have brought it back from

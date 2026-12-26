@@ -280,7 +280,7 @@ pub(crate) fn confirm_end(ui: &Ui, product_id: &str, name: &str) {
                 tell(&ui, &format!("{error:#}."));
             }
         } else if answer == "close" {
-            if let Err(error) = run(&ui, move |games| games.resume(&id)).await {
+            if let Err(error) = run(&ui, move |games| games.resume_to_close(&id)).await {
                 return tell(&ui, &format!("{error:#}."));
             }
             let key = product_id.to_ascii_uppercase();
@@ -475,8 +475,9 @@ fn explain(ui: &Ui) {
             "This is like Quick Resume on an Xbox, but a suspended game is lost at a restart, \
              shutdown or sign-out. It stays in this computer's memory, and may also be lost when \
              that runs out. Save in the game before you suspend it.\n\nOnline play is disconnected. Games with anti-cheat cannot \
-             be suspended.\n\nThis is experimental. So far it has been tried only with small test \
-             programs, and not while the computer sleeps: a game may not go on as it should.",
+             be suspended.\n\nThis is experimental. It has been tried with only a few games, and not \
+             while the computer sleeps. A game may not go on as it should, or end itself after a \
+             longer pause.",
         ),
     );
     dialog.add_response("ok", "OK");
