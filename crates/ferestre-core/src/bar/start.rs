@@ -82,7 +82,7 @@ const ENVIRONMENT: &[&str] = &[
 
 /// Starts of the overlay for one launch, the first included.
 const MOST_STARTS: u32 = 3;
-const LOOK_EVERY: Duration = Duration::from_millis(500);
+pub(super) const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// The overlay's exit code when this desktop cannot show it.
 const UNAVAILABLE: i32 = 1;
 /// The log is started afresh above this.
@@ -245,13 +245,29 @@ impl Program {
 /// `session` lasts. An overlay that is already there is used; two started at
 /// once settle it between them. When the session ends it waits for the thread,
 /// which leaves no process behind.
-pub fn keep_overlay(session: &mut Session, program: Program) -> std::io::Result<()> {
+///
+/// `tell` is called at most once, with the reason, when a game with a Wayland
+/// window does without the bar: it cannot be shown over that, or not at all.
+pub fn keep_overlay(
+    session: &mut Session,
+    program: Program,
+    tell: impl FnOnce(&str) + Send + 'static,
+) -> std::io::Result<()> {
     let watch = session.watch();
     let thread = std::thread::Builder::new()
         .name("bar-start".into())
         .spawn(move || {
-            if let Err(why) = keep(&watch, &program) {
-                eprintln!("-- the in-game bar is not there: {why}");
+            let mut tell = Some(tell);
+            let kept = keep(&watch, &program, |why| {
+                if let Some(tell) = tell.take() {
+                    tell(why);
+                }
+            });
+            let Err(why) = kept else { return };
+            eprintln!("-- the in-game bar is not there: {why}");
+            // The overlay can have given up before the game's window is chosen.
+            if let Some(tell) = tell.filter(|_| watch.comes_to_a_wayland_window()) {
+                tell(&format!("The bar did not start: {why}."));
             }
         })?;
     session.wait_for(thread);
@@ -375,7 +391,7 @@ fn has_manager(watch: &Watch, program: &Program) -> bool {
         .is_ok_and(|child| finish(child, watch).is_some_and(|status| status.success()))
 }
 
-fn keep(watch: &Watch, program: &Program) -> Result<(), String> {
+fn keep(watch: &Watch, program: &Program, tell: impl FnOnce(&str)) -> Result<(), String> {
     let mut starts = 0;
     let mut manager = None;
     let mut running: Option<Started> = None;
@@ -383,9 +399,10 @@ fn keep(watch: &Watch, program: &Program) -> Result<(), String> {
     let mut wait = LOOK_EVERY;
     while !watch.ends_within(wait) {
         wait = LOOK_EVERY;
-        if watch.out_of_reach() {
+        if let Some(why) = watch.out_of_reach() {
             watch.withdraw();
-            return Err("it cannot be shown over a game with a Wayland window".into());
+            tell(why);
+            return Err(format!("{why} The Xbox button is the Library's"));
         }
         if let Some(started) = &mut running {
             match started.ended(watch) {
@@ -598,7 +615,7 @@ mod tests {
                 pid.display()
             ),
         );
-        keep_overlay(&mut session, program).unwrap();
+        keep_overlay(&mut session, program, |_| {}).unwrap();
         wait_for("it was not started", || {
             std::fs::read_to_string(&pid).is_ok_and(|pid| pid.ends_with('\n'))
         });
@@ -614,7 +631,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = program(dir.path(), "kill -SEGV $$");
         let session = session(dir.path());
-        keep(&session.watch(), &program).unwrap_err();
+        keep(&session.watch(), &program, |_| {}).unwrap_err();
         assert_eq!(starts(&program), MOST_STARTS as usize);
     }
 
@@ -623,12 +640,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut program = program(dir.path(), "exit 1");
         let session = session(dir.path());
-        assert!(keep(&session.watch(), &program)
+        assert!(keep(&session.watch(), &program, |_| {})
             .unwrap_err()
             .contains("overlay.log"));
         assert_eq!(starts(&program), 1);
         program.path = dir.path().join("missing");
-        assert!(keep(&session.watch(), &program)
+        assert!(keep(&session.watch(), &program, |_| {})
             .unwrap_err()
             .contains("missing"));
     }
@@ -637,9 +654,9 @@ mod tests {
     fn a_running_overlay_is_used_and_replaced_when_it_goes() {
         let dir = tempfile::tempdir().unwrap();
         let program = program(dir.path(), "exec sleep 5");
-        let overlay = Overlay::start(dir.path(), || {}).unwrap().unwrap();
+        let overlay = Overlay::start(dir.path(), false, || {}).unwrap().unwrap();
         let mut session = session(dir.path());
-        keep_overlay(&mut session, program.clone()).unwrap();
+        keep_overlay(&mut session, program.clone(), |_| {}).unwrap();
         std::thread::sleep(LOOK_EVERY * 3);
         assert_eq!(starts(&program), 0, "there was one already");
         drop(overlay);
@@ -647,27 +664,94 @@ mod tests {
         drop(session);
     }
 
-    /// What `scripts/game-session.py` leaves in the folder.
+    /// Has `scripts/game-session.py` say that the game's window is no X11 one.
+    fn wayland(run: &Path, said: &str) -> PathBuf {
+        let root = std::fs::read_dir(root(run)).unwrap().flatten();
+        let folder = root.map(|entry| entry.path()).find(|path| path.is_dir());
+        let folder = folder.unwrap();
+        std::fs::write(folder.join(WAYLAND_FILE), said).unwrap();
+        folder
+    }
+
     #[test]
     fn a_game_with_a_wayland_window_gives_the_bar_up_for_good() {
         let dir = tempfile::tempdir().unwrap();
         let program = program(dir.path(), "");
-        let overlay = Overlay::start(dir.path(), || {}).unwrap().unwrap();
+        let overlay = Overlay::start(dir.path(), false, || {}).unwrap().unwrap();
         let session = session(dir.path());
         wait_for("the launch was not taken", || {
             !overlay.launches().is_empty()
         });
-        let folder = overlay.folder(&overlay.launches()[0].id).unwrap();
-        std::fs::write(folder.join(WAYLAND_FILE), "").unwrap();
-        assert!(keep(&session.watch(), &program)
-            .unwrap_err()
-            .contains("Wayland"));
+        let folder = wayland(dir.path(), "");
+        let mut told = Vec::new();
+        let said = keep(&session.watch(), &program, |why| told.push(why.to_string()));
+        assert!(said.unwrap_err().contains("Wayland window"));
+        assert!(told[0].contains("KDE Plasma 6.8"), "{told:?}");
         wait_for("the overlay still has it", || overlay.launches().is_empty());
         // It does not come back to an overlay that is there, nor start one.
         std::thread::sleep(LOOK_EVERY * 3);
         assert!(overlay.launches().is_empty());
         assert_eq!(starts(&program), 0);
         assert!(folder.is_dir(), "the game still has its folder");
+    }
+
+    /// What the player is told about an overlay that does not start.
+    fn told_without_a_bar(script: &str, window: impl FnOnce(&Path)) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let program = program(dir.path(), script);
+        let mut session = session(dir.path());
+        let (tell, told) = std::sync::mpsc::channel();
+        keep_overlay(&mut session, program, move |why| {
+            tell.send(why.to_string()).unwrap();
+        })
+        .unwrap();
+        window(dir.path());
+        std::thread::sleep(LOOK_EVERY * 4);
+        drop(session);
+        told.iter().collect()
+    }
+
+    #[test]
+    fn without_a_bar_a_game_with_a_wayland_window_says_so() {
+        let told = told_without_a_bar("exit 1", |run| {
+            wayland(run, "");
+        });
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("overlay.log says why"), "{told:?}");
+        // Setup steps can come first, and take their time.
+        let late = |run: &Path| {
+            std::thread::sleep(LOOK_EVERY * 3);
+            wayland(run, "");
+        };
+        assert_eq!(told_without_a_bar("exit 1", late).len(), 1);
+        // As before, the launch log alone has it.
+        assert!(told_without_a_bar("exit 1", |_| {}).is_empty());
+    }
+
+    #[test]
+    fn an_overlay_that_finds_wayland_windows_keeps_such_a_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = program(dir.path(), "exec sleep 30");
+        let mut session = session(dir.path());
+        wayland(dir.path(), "");
+        let (tell, told) = std::sync::mpsc::channel();
+        keep_overlay(&mut session, program.clone(), move |why| {
+            tell.send(why.to_string()).unwrap();
+        })
+        .unwrap();
+        // Only an overlay can say that it does not.
+        wait_for("none was started", || starts(&program) == 1);
+        let overlay = Overlay::start(dir.path(), true, || {}).unwrap().unwrap();
+        wait_for("the launch was not taken", || {
+            !overlay.launches().is_empty()
+        });
+        std::thread::sleep(LOOK_EVERY * 3);
+        assert_eq!(overlay.launches().len(), 1);
+        assert!(told.try_recv().is_err());
+        // Unless nobody can tell whose window it is.
+        wayland(dir.path(), "hidden");
+        wait_for("the overlay still has it", || overlay.launches().is_empty());
+        assert!(told.recv().unwrap().contains("Gamescope"));
     }
 
     #[test]
@@ -678,7 +762,7 @@ mod tests {
         let watch = session.watch();
         drop(session);
         let asked = Instant::now();
-        keep(&watch, &program).unwrap();
+        keep(&watch, &program, |_| {}).unwrap();
         assert!(asked.elapsed() < LOOK_EVERY);
         assert_eq!(starts(&program), 0);
     }

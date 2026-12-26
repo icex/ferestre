@@ -9292,7 +9292,7 @@ summary = "Runs."
 
         ferestre_core::settings::set_in_game_bar(paths.config_dir(), true).unwrap();
         let mut plan = launch::plan(&prepared.recipe, &prepared.dirs, &prepared.options);
-        let overlay = Overlay::start(&run, || {}).unwrap().unwrap();
+        let overlay = Overlay::start(&run, false, || {}).unwrap().unwrap();
         let bar = prepare(&paths, &|| true);
         // So that none is ever started from here, however slow this machine.
         std::fs::remove_file(&program).unwrap();

@@ -225,6 +225,11 @@ fn look(proc_root: &Path, pid: u32) -> Option<Seen> {
     (start_time(proc_root, pid) == Some(started)).then_some(seen)
 }
 
+/// Whether a process runs a Windows program.
+pub(super) fn is_windows_program(proc_root: &Path, pid: u32) -> bool {
+    look(proc_root, pid).is_some_and(|seen| seen.windows)
+}
+
 fn parent(proc_root: &Path, pid: u32) -> Option<u32> {
     let stat = std::fs::read(proc_root.join(pid.to_string()).join("stat")).ok()?;
     let after = stat.iter().rposition(|b| *b == b')')?;

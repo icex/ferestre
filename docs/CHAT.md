@@ -122,8 +122,8 @@ count as one.
 - **Every desktop** needs a moment to give the bar the keyboard back, and a busy
   one more than that. The bar should wait for a second before it takes itself for
   "switched away from".
-- **`blurred`**: on Wayland the bar cannot see a Wayland window that took the
-  keyboard from the chat, and stays open if it ignores this.
+- **`blurred`**: over a game with an X11 window the bar cannot see a Wayland
+  window that took the keyboard from the chat, and stays open if it ignores this.
 - **X11 and GNOME**: the bar must not raise its window while the chat shows, and
   lets go of its pointer grab over the chat and of the keyboard on `focused`.
 - **A game that minimizes itself without the focus** (exclusive Direct3D 9): the

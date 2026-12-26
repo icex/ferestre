@@ -117,7 +117,14 @@ pub fn start(
         count_frames(plan, paths, of);
         let started = overlay_program(paths)
             .ok_or_else(|| std::io::Error::other("ferestre-overlay is not installed"))
-            .and_then(|program| keep_overlay(session, program));
+            .and_then(|program| {
+                let title = format!("No in-game bar in {}", of.recipe.title.name);
+                keep_overlay(session, program, move |why| {
+                    // Nobody reads the launch log during a game.
+                    let body = format!("{why} The Xbox button opens Ferestre.");
+                    crate::notify_desktop(&title, &body);
+                })
+            });
         if let Err(e) = started {
             eprintln!("-- the in-game bar is not there: {e}");
         }

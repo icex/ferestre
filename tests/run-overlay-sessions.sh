@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the in-game bar over a fullscreen Wine window on KWin, Sway, GNOME Shell
-# and X11, each in a container of its own. Nothing opens on this desktop.
+# and X11, each in a container of its own. Nothing opens on this desktop. The
+# wayland runs are over a game with a Wayland window (tests/overlay_wayland.py).
 #
 #   tests/run-overlay-sessions.sh                     all sessions, all variants
 #   tests/run-overlay-sessions.sh gnome kwin-mixed    only these
@@ -16,11 +17,14 @@
 # runs that end in -runtime start the game with its Wine, and are left out
 # without one. It lets go of the pointer and the focus at other times than the
 # distribution's Wine, so a change to how the bar takes them needs these runs.
+# wayland-gamescope needs a graphics card.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-/var/tmp/ferestre-overlay-test}
 IMAGE=${IMAGE:-ferestre-bar-overlay-test}
+# With a KWin that tells its windows, which Ubuntu's does not.
+ARCH_IMAGE=${ARCH_IMAGE:-ferestre-bar-overlay-arch}
 JOBS=${JOBS:-2}
 
 # name | arguments of tests/overlay_session.py
@@ -56,6 +60,9 @@ kwin-runtime|--session kwin --extras --wine /runtime/files/bin/wine
 sway-runtime|--session sway --extras --wine /runtime/files/bin/wine
 gnome-runtime|--session gnome --extras --wine /runtime/files/bin/wine
 x11-runtime|--session x11 --extras --wine /runtime/files/bin/wine
+wayland-wine|--window wine
+wayland-gamescope|--window gamescope
+wayland-none|--window none
 "
 
 if [ "${1:-}" = --list ]; then
@@ -68,6 +75,11 @@ limits=(--cpu-shares 64 --memory 8g --user "$(id -u):$(id -g)" -e HOME=/tmp)
 gpu=()
 for node in /dev/dri/renderD*; do
     [ -e "$node" ] && gpu=(--device "$node" --group-add "$(stat -c %g "$node")") && break
+done
+# Gamescope looks for the card itself, too.
+cards=()
+for node in /dev/dri/card* /dev/dri/renderD*; do
+    [ -e "$node" ] && cards+=(--device "$node" --group-add "$(stat -c %g "$node")")
 done
 
 runtime=()
@@ -82,16 +94,26 @@ if [ -z "${SKIP_BUILD:-}" ]; then
             cargo test --locked -j 4 -p ferestre-overlay
             x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/game.exe tests/overlay/game.c \
                 -ld3d9 -lgdi32 -luser32'
+    if [ $# -eq 0 ] || [[ " $* " = *" wayland-"[wg]* ]]; then
+        nice -n 19 docker build -t "$ARCH_IMAGE" -f "$REPO/tests/overlay/Dockerfile.arch" "$REPO/tests/overlay"
+        nice -n 19 docker run --rm --init --name "ferestre-bar-overlay-build-arch-$$" "${limits[@]}" --cpus 4 \
+            -v "$REPO:/src:ro" -v "$WORK:/work" -e CARGO_TARGET_DIR=/work/target-arch -e CARGO_HOME=/work/cargo \
+            -w /src "$ARCH_IMAGE" cargo build --locked -j 4 -p ferestre-overlay
+    fi
 fi
 
 one() {
-    local name=$1 out=$WORK/out/$1
+    local name=$1 out=$WORK/out/$1 image=$IMAGE target=target test=overlay_session devices=("${gpu[@]}")
+    case $name in
+    wayland-none) test=overlay_wayland ;;
+    wayland-*) test=overlay_wayland image=$ARCH_IMAGE target=target-arch devices=("${cards[@]}") ;;
+    esac
     rm -rf "$out"
     mkdir -p "$out"
     # shellcheck disable=SC2086 # the arguments are words
-    if docker run --rm --init --name "ferestre-bar-overlay-$name-$$" "${limits[@]}" "${gpu[@]}" "${runtime[@]}" --cpus 2 \
-        --shm-size 1g --tmpfs /tmp/.X11-unix:mode=1777 -e SLOW="${SLOW:-1}" -v "$REPO:/src:ro" -v "$WORK:/work" "$IMAGE" \
-        timeout 900 python3 /src/tests/overlay_session.py --overlay /work/target/debug/ferestre-overlay \
+    if docker run --rm --init --name "ferestre-bar-overlay-$name-$$" "${limits[@]}" "${devices[@]}" "${runtime[@]}" --cpus 2 \
+        --shm-size 1g --tmpfs /tmp/.X11-unix:mode=1777 -e SLOW="${SLOW:-1}" -v "$REPO:/src:ro" -v "$WORK:/work" "$image" \
+        timeout 900 python3 "/src/tests/$test.py" --overlay "/work/$target/debug/ferestre-overlay" \
         --game /work/game.exe --out "/work/out/$name" $2 >"$out/output.txt" 2>&1; then
         case $2 in
         *--known-failure*) echo "known failure $name" ;;
@@ -112,6 +134,10 @@ while IFS='|' read -r name arguments; do
     found=$((found + 1))
     if [[ $name = *-runtime ]] && [ -z "${RUNTIME:-}" ]; then
         echo "left out $name: RUNTIME is not set"
+        continue
+    fi
+    if [ "$name" = wayland-gamescope ] && [ ${#cards[@]} -eq 0 ]; then
+        echo "left out $name: there is no graphics card"
         continue
     fi
     if [ "$running" -ge "$JOBS" ]; then

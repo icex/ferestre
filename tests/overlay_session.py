@@ -150,6 +150,7 @@ class Session:
 
 class KWin(Session):
     own_sizes = False
+    free = {'KWIN_WAYLAND_NO_PERMISSION_CHECKS': '1'}
 
     def start(self):
         from wayland_input import KWinInput
@@ -164,8 +165,7 @@ class KWin(Session):
                     '--height', str(self.pixels[0][1]), '--output-count', str(len(self.scales)), '--no-lockscreen',
                     '--no-global-shortcuts', '--no-kactivities', '--socket', 'ferestre-test',
                     str(probe)],
-                   KWIN_WAYLAND_NO_PERMISSION_CHECKS='1',
-                   KWIN_SCREENSHOT_NO_PERMISSION_CHECKS='1')
+                   KWIN_SCREENSHOT_NO_PERMISSION_CHECKS='1', **self.free)
         self.session_env(found)
         self.env['WAYLAND_DISPLAY'] = 'ferestre-test'
         if self.scales != [1]:
@@ -179,9 +179,13 @@ class KWin(Session):
 
     def switch_native(self):
         """With a KWin script, as X11 cannot ask for a Wayland window."""
-        script = self.runtime / 'switch.js'
-        script.write_text('workspace.activeWindow = workspace.windowList().find('
-                          'w => w.caption === "Ferestre test window");')
+        self.script('workspace.activeWindow = workspace.windowList().find('
+                    'w => w.caption === "Ferestre test window");')
+
+    def script(self, text):
+        self.scripts = getattr(self, 'scripts', 0) + 1
+        script = self.runtime / f'script-{self.scripts}.js'
+        script.write_text(text)
         for call in (('/Scripting', 'org.kde.kwin.Scripting.loadScript', f'string:{script}'),
                      ('/Scripting', 'org.kde.kwin.Scripting.start')):
             subprocess.run(['dbus-send', '--session', '--print-reply', '--dest=org.kde.KWin', *call],

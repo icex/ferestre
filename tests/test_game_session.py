@@ -433,6 +433,21 @@ class SessionProcessTests(unittest.TestCase):
                                         env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_bar_is_told_whose_window_it_is(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-session-bar-') as directory:
+            env = {'FERESTRE_BAR_DIR': directory}
+            session.no_x11_window(env)
+            self.assertEqual((Path(directory) / 'wayland').read_text(), '')
+            session.no_x11_window(env, os.getpid())
+            started = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
+            self.assertEqual((Path(directory) / 'wayland').read_text(), f'{os.getpid()} {started}')
+            # A process whose environment is not for this user, as that of a
+            # Gamescope with file capabilities.
+            gone = subprocess.Popen(['true'])
+            gone.wait()
+            session.no_x11_window(env, gone.pid)
+            self.assertEqual((Path(directory) / 'wayland').read_text(), 'hidden')
+
     def test_inherited_images_and_stop_channel_survive_game_session(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-session-fds-') as directory:
             root = Path(directory)

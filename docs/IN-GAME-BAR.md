@@ -260,11 +260,28 @@ as the key of a row, never as a text. To try it without an account see
 - Games that Steam or the Epic Games Launcher starts do not get the bar, also
   when you start them from Ferestre's Library. Nor do games started with Steam's
   overlay kept.
-- A game whose window belongs to Wayland itself does not get the bar, which looks
-  for X11 windows. That is one on Wine's Wayland driver (Forza Horizon 6 on KDE
-  Plasma and GNOME, or any game with **Native Wayland** in its launch settings)
-  and one that Ferestre shows through Gamescope in a Wayland session (Fallout).
-  The launch log says so, and the Xbox button stays the Library's.
+- Some games have a window that belongs to Wayland itself and not to X11: those on
+  Wine's Wayland driver (Forza Horizon 6 on KDE Plasma and GNOME, or any game with
+  **Native Wayland** in its launch settings) and those that Ferestre shows through
+  Gamescope in a Wayland session (Fallout, or Cyberpunk 2077 with HDR). Over these
+  the bar works on **KDE Plasma 6.8 and newer**, with the gtk4-layer-shell library.
+  - Anywhere else, on GNOME, Sway or an older Plasma, they do not get the bar. A
+    notification says so when the game starts, and so does the launch log. The
+    Xbox button stays the Library's. The same happens on any desktop when the
+    bar's program does not start.
+  - The same goes for a Gamescope with file capabilities (`getcap` names them;
+    some distributions set `cap_sys_nice`). Linux then hides whose it is.
+  - If such a game minimizes itself without the keyboard, the bar closes and
+    brings it back. The way around that, further up, is for X11 windows only.
+  - A program that the game starts outside Wine, such as a browser for a sign-in,
+    is not the game: the bar does not open over its window.
+  - If the game closes its window and shows no other within two seconds, an open
+    bar closes. Pinned widgets come back with the next window.
+  - A game inside a Gamescope of your own, from a wrapper, does not get the bar.
+    Ferestre does not know of that one, so there is no notification either.
+  - With two games at once, one of which minimizes itself without the keyboard,
+    the bar is set up for that one until it ends. It does not open over the other
+    if that has a Wayland window.
 - On Sway before 1.10, which Ubuntu 24.04 has, there is no Discord. That Sway would
   show it under the bar.
 - Controllers work in the bar with every Proton. A runtime with

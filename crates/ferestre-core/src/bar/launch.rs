@@ -167,6 +167,12 @@ impl Session {
     }
 }
 
+/// Why there is no bar over a game with a Wayland window.
+const NOT_HERE: &str = "This game has a Wayland window. The bar can be shown over one only on \
+                        KDE Plasma 6.8 or newer, with gtk4-layer-shell.";
+const HIDDEN: &str = "The system started Gamescope with special rights, which hide that its \
+                      window is this game's.";
+
 pub(super) struct Watch(Arc<Shared>);
 
 impl Watch {
@@ -191,10 +197,28 @@ impl Watch {
         state.ended
     }
 
-    /// Whether the game's window is one that the overlay cannot find, as
-    /// `scripts/game-session.py` says once it has chosen the display path.
-    pub(super) fn out_of_reach(&self) -> bool {
-        self.0.folder.join(WAYLAND_FILE).exists()
+    /// Why the bar cannot be shown over the game's window, if so. For one that
+    /// is not an X11 one it is the overlay's to say, once there is one.
+    pub(super) fn out_of_reach(&self) -> Option<&'static str> {
+        if !has_wayland_window(&self.0.folder) {
+            return None;
+        }
+        if std::fs::read(self.0.folder.join(WAYLAND_FILE)).is_ok_and(|said| said == b"hidden") {
+            return Some(HIDDEN);
+        }
+        let state = self.0.lock();
+        (state.registered && !state.wayland_windows).then_some(NOT_HERE)
+    }
+
+    /// Wait until the game turns out to have a Wayland window. `false` if the
+    /// launch ends without one.
+    pub(super) fn comes_to_a_wayland_window(&self) -> bool {
+        while !has_wayland_window(&self.0.folder) {
+            if self.ends_within(super::start::LOOK_EVERY) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Take the launch back from the overlay, for good. The Xbox button is the
@@ -219,6 +243,8 @@ struct State {
     ended: bool,
     /// An overlay has taken the launch, and is still connected.
     registered: bool,
+    /// That one can be shown over a Wayland window.
+    wayland_windows: bool,
     /// The connection to the overlay, to end it from another thread.
     stream: Option<UnixStream>,
 }
@@ -311,9 +337,13 @@ impl Shared {
         while let Some(line) = lines.next(None) {
             // A message this version does not know is not for it.
             match serde_json::from_slice(&line) {
-                Ok(FromOverlay::Registered { .. }) => {
+                Ok(FromOverlay::Registered {
+                    wayland_windows, ..
+                }) => {
                     ended = Ended::Registered;
-                    self.lock().registered = true;
+                    let mut state = self.lock();
+                    state.registered = true;
+                    state.wayland_windows = wayland_windows;
                 }
                 Ok(FromOverlay::Refused { .. }) => return Ended::Refused,
                 Ok(FromOverlay::Stop { request, id }) if id == self.launch.id => {

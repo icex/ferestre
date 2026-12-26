@@ -1,12 +1,12 @@
 //! Finding the window of the game a panel belongs to.
 //!
-//! Wine's windows are X11 windows on every desktop covered here, so one lookup
-//! serves both display methods. A launch whose game gets a Wayland window
-//! instead takes itself back. The active window is accepted only if the
-//! process behind it carries this launch's directory in its environment.
-//! Anything less certain means the panel does not open.
+//! Wine's windows are X11 windows, unless it uses its Wayland driver or runs in
+//! Gamescope: see [`crate::windows`] for those. So one lookup serves both
+//! display methods. The active window is accepted only if the process behind it
+//! carries this launch's directory in its environment. Anything less certain
+//! means the panel does not open.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -38,7 +38,7 @@ impl Rect {
         })
     }
 
-    fn area(self) -> i64 {
+    pub fn area(self) -> i64 {
         i64::from(self.width) * i64::from(self.height)
     }
 
@@ -57,7 +57,7 @@ impl Rect {
     }
 }
 
-/// An output, as X11 describes it.
+/// An output, as the side describes it that the window is from.
 #[derive(Clone, Debug)]
 pub struct Output {
     pub name: String,
@@ -75,12 +75,31 @@ pub fn output_of(window: Rect, outputs: &[Output]) -> Option<(Output, Rect)> {
 /// Left, top, width and height of a part of a window.
 pub type Part = (i16, i16, u16, u16);
 
+/// A window, and who knows it by this number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowId {
+    X11(Window),
+    /// The number is this program's own: see [`crate::kwin`].
+    Kwin(u32),
+}
+
+impl WindowId {
+    pub fn x11(self) -> Option<Window> {
+        match self {
+            WindowId::X11(id) => Some(id),
+            WindowId::Kwin(_) => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GameWindow {
-    pub id: Window,
+    pub id: WindowId,
     pub output: Output,
-    /// The part of the window on that output, in X11 pixels.
+    /// The part of the window on that output, in the units of its place.
     pub visible: Rect,
+    /// The folder of the launch it belongs to.
+    pub folder: PathBuf,
 }
 
 pub struct Lookup {
@@ -193,9 +212,10 @@ impl Lookup {
         let (output, visible) =
             output_of(window, &self.outputs()?).context("the game is on no output")?;
         Ok(GameWindow {
-            id,
+            id: WindowId::X11(id),
             output,
             visible,
+            folder: bar_dir.into(),
         })
     }
 
@@ -309,10 +329,10 @@ impl Lookup {
 
     /// Whether a screen locker is over the game: another program's unmanaged
     /// window hides all of it, and the keyboard is taken.
-    pub fn is_locked_over(&self, game: &GameWindow) -> bool {
+    pub fn is_locked_over(&self, game: Window, visible: Rect) -> bool {
         let covered = self
-            .frame_of(game.id)
-            .and_then(|top| self.is_covered(Some(top), &[game.visible]));
+            .frame_of(game)
+            .and_then(|top| self.is_covered(Some(top), &[visible]));
         covered.unwrap_or(false) && self.keyboard_is_taken().unwrap_or(false)
     }
 
@@ -469,7 +489,7 @@ impl Lookup {
 
 /// Whether a process was started with this launch's directory. Another user's
 /// process cannot be read, and so never matches.
-fn belongs_to(proc: &Path, pid: u32, bar_dir: &Path) -> bool {
+pub fn belongs_to(proc: &Path, pid: u32, bar_dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(environ) = std::fs::read(proc.join(pid.to_string()).join("environ")) else {
         return false;

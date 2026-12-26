@@ -167,7 +167,7 @@ in one line. `ferestre doctor` does not check any of this.
 
 | | Used for | Without it |
 |---|---|---|
-| `libgtk4-layer-shell.so.0` | the bar over a Wayland game, on desktops with layer-shell such as KDE Plasma and Sway | the bar goes through XWayland; on Sway there is no bar, and Settings says why |
+| `libgtk4-layer-shell.so.0` | the bar over a Wayland game, on desktops with layer-shell such as KDE Plasma and Sway | the bar goes through XWayland, and not over a game with a Wayland window; on Sway there is no bar, and Settings says why |
 | `libgtk-layer-shell.so.0` | the same for Discord, whose window is on GTK 3 | no Discord where the bar uses layer-shell |
 | `libSDL2-2.0.so.0` | the controller, [below](#sdl2-for-playstation-controllers) | the bar is for the keyboard and mouse |
 | `libpulse.so.0` | a game's volume. Wine plays its sound through it, so a desktop with sound in games has it | the bar says that the volume is unavailable |

@@ -35,6 +35,7 @@ mod chat;
 mod draw;
 mod game;
 mod keyboard;
+mod kwin;
 mod layer;
 mod layout;
 mod lock;
@@ -52,6 +53,7 @@ mod theme;
 mod ui;
 mod watchdog;
 mod widgets;
+mod windows;
 mod x11;
 
 use std::path::PathBuf;
@@ -224,6 +226,13 @@ fn run() -> Result<()> {
             bar::Shell::X11(Box::new(grabber))
         }
     };
+    // While it is an X11 window for one game's sake, it can become a
+    // layer-shell one again for the next.
+    let kwin = (backend == Backend::Layer || service::is_for_focus())
+        .then(kwin::Kwin::connect)
+        .flatten();
+    let wayland_windows = kwin.is_some();
+    let kwin = kwin.filter(|_| backend == Backend::Layer);
     let main_loop = glib::MainLoop::new(None, false);
     let (send, mut controls) = unbounded();
     let one = options.bar_dir.clone();
@@ -236,12 +245,13 @@ fn run() -> Result<()> {
                 sources: Rc::new(service::Told),
                 pads: pads::Source::Own(hold.clone()),
                 hold: hold.clone(),
+                kwin,
                 settings: None,
             },
             None,
         ),
         None => {
-            let Some(workers) = service::start(&send)? else {
+            let Some(workers) = service::start(&send, wayland_windows)? else {
                 emit(json!({"event": "already-running"}));
                 return Ok(());
             };
@@ -250,6 +260,7 @@ fn run() -> Result<()> {
                 sources: workers.clone(),
                 pads: pads::Source::Shared(feed.clone()),
                 hold: hold.clone(),
+                kwin,
                 settings: Some(workers.dirs.config.clone()),
             };
             (links, Some(workers))
@@ -314,6 +325,7 @@ fn run() -> Result<()> {
                     bar.restart_when_idle();
                 }
                 Control::Look => {
+                    bar.restart_for_wayland();
                     for update in workers.iter().flat_map(|all| all.look_at_accounts()) {
                         bar.update(update);
                     }
@@ -329,7 +341,11 @@ fn run() -> Result<()> {
         service::end(&bar, workers.as_ref());
         quit.quit();
     });
-    emit(json!({"event": "ready", "backend": backend.name()}));
+    emit(json!({
+        "event": "ready",
+        "backend": backend.name(),
+        "wayland_windows": wayland_windows,
+    }));
     main_loop.run();
     Ok(())
 }

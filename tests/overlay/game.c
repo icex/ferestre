@@ -3,11 +3,13 @@
  * one monitor, hides the cursor, confines it to its window, and writes
  * down every way a real game could notice the keyboard and mouse.
  *
- *   game.exe <log file> [monitor index | x,y,width,height] [look] [d3d9]
+ *   game.exe <log file> [monitor index | x,y,width,height] [look] [d3d9] [remake]
  *
  *   look   puts the cursor back in the middle on every frame it is in front,
  *          as a camera does
  *   d3d9   draws through an exclusive fullscreen Direct3D 9 device
+ *   remake   on B hides its window and shows it again, and on W four seconds
+ *          later. Wine's Wayland driver makes another window for that
  *
  * Log lines are "<ms> <kind> <value>":
  *   key, char, button, move    window messages
@@ -16,6 +18,7 @@
  *   async   a key or button that GetAsyncKeyState says is down or up
  *   active, foreground, clip, minimized   state, when it changes
  *   drawn  how many frames there were, a few times a second
+ *   remade  the window is there again
  */
 #define COBJMACROS
 #include <windows.h>
@@ -27,7 +30,8 @@
 static FILE *out;
 static HWND window;
 static RECT monitor;
-static int want_monitor, look;
+static int want_monitor, look, remake;
+static DWORD remake_at;
 static IDirect3DDevice9 *device;
 static D3DPRESENT_PARAMETERS params;
 
@@ -53,7 +57,9 @@ static LRESULT CALLBACK window_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
 {
     switch (msg)
     {
-    case WM_KEYDOWN: case WM_SYSKEYDOWN: put( "key", "%02x down", (int)wp ); break;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: put( "key", "%02x down", (int)wp );
+        if (remake && (wp == 'B' || wp == 'W')) remake_at = GetTickCount() + (wp == 'W' ? 4000 : 0);
+        break;
     case WM_KEYUP: case WM_SYSKEYUP: put( "key", "%02x up", (int)wp ); break;
     case WM_CHAR: put( "char", "%02x", (int)wp ); break;
     case WM_LBUTTONDOWN:
@@ -182,6 +188,7 @@ int main( int argc, char **argv )
     {
         if (!strcmp( argv[i], "look" )) look = 1;
         else if (!strcmp( argv[i], "d3d9" )) d3d9 = 1;
+        else if (!strcmp( argv[i], "remake" )) remake = 1;
         else if (sscanf( argv[i], "%ld,%ld,%d,%d", &place.left, &place.top, &width, &height ) != 4)
             want_monitor = atoi( argv[i] );
     }
@@ -226,6 +233,15 @@ int main( int argc, char **argv )
             if (msg.message == WM_QUIT) return 0;
             TranslateMessage( &msg );
             DispatchMessageA( &msg );
+        }
+        if (remake_at && (int)(GetTickCount() - remake_at) >= 0)
+        {
+            remake_at = 0;
+            ShowWindow( window, SW_HIDE );
+            Sleep( 200 );
+            ShowWindow( window, SW_SHOW );
+            SetForegroundWindow( window );
+            put( "remade", "1" );
         }
         poll_state();
         draw( frame++ );

@@ -47,6 +47,7 @@ struct Shared {
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     connections: AtomicUsize,
     ended: AtomicBool,
+    wayland_windows: bool,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -65,12 +66,14 @@ struct Requests {
 
 impl Overlay {
     /// Listen for launches in this login's `XDG_RUNTIME_DIR`. `None` when
-    /// another overlay already does.
+    /// another overlay already does. `wayland_windows`: it can also be shown
+    /// over a game with one of those; without that such a launch leaves.
     ///
     /// `changed` is called, from a thread of this module's, after a launch
     /// is added or ends; [`Overlay::launches`] says what there is now.
     pub fn start(
         runtime_dir: &Path,
+        wayland_windows: bool,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Option<Overlay>> {
         let root = private_root(runtime_dir)?;
@@ -89,6 +92,7 @@ impl Overlay {
             entries: Mutex::default(),
             connections: AtomicUsize::new(0),
             ended: AtomicBool::new(false),
+            wayland_windows,
             changed: Box::new(changed),
         });
         let accepting = listener.try_clone()?;
@@ -258,7 +262,11 @@ impl Shared {
             }
             entries.insert(id.clone(), Arc::clone(&entry));
         }
-        if send(&stream, &FromOverlay::Registered { version: VERSION }).is_ok() {
+        let registered = FromOverlay::Registered {
+            version: VERSION,
+            wayland_windows: self.wayland_windows,
+        };
+        if send(&stream, &registered).is_ok() {
             (self.changed)();
             while let Some(line) = lines.next(None) {
                 if let Ok(FromLaunch::StopResult { request, result }) =
@@ -356,7 +364,7 @@ mod tests {
     }
 
     fn start(run: &Path) -> Overlay {
-        Overlay::start(run, || {})
+        Overlay::start(run, false, || {})
             .unwrap()
             .expect("no other overlay")
     }
@@ -398,13 +406,13 @@ mod tests {
         let run = tempfile::tempdir().unwrap();
         let changes = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&changes);
-        let overlay = Overlay::start(run.path(), move || {
+        let overlay = Overlay::start(run.path(), false, move || {
             count.fetch_add(1, Ordering::SeqCst);
         })
         .unwrap()
         .unwrap();
         assert!(
-            Overlay::start(run.path(), || {}).unwrap().is_none(),
+            Overlay::start(run.path(), false, || {}).unwrap().is_none(),
             "a second overlay took the first one's place"
         );
         let first = register(run.path());

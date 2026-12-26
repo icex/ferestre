@@ -63,6 +63,11 @@ pub fn compositor_is_kwin() -> bool {
 }
 
 fn compositor_has(wanted: &str) -> Result<bool> {
+    Ok(globals(compositor()?)?.iter().any(|name| name == wanted))
+}
+
+/// A connection of its own to the running Wayland compositor.
+pub fn compositor() -> Result<UnixStream> {
     let display = std::env::var_os("WAYLAND_DISPLAY").context("WAYLAND_DISPLAY is not set")?;
     let mut path = PathBuf::from(display);
     if path.is_relative() {
@@ -72,7 +77,7 @@ fn compositor_has(wanted: &str) -> Result<bool> {
     let stream = UnixStream::connect(&path).with_context(|| path.display().to_string())?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-    Ok(globals(stream)?.iter().any(|name| name == wanted))
+    Ok(stream)
 }
 
 /// Asks a compositor for its registry and returns the interface names.

@@ -62,10 +62,10 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_real_path_image_view.py`, `test_caller_ids_image_view.py` | the private real-path view of a licensed image (needs unprivileged user namespaces) |
 | `test_proton_wine_shim.py`, `test_launch_gdk.py`, `test_fix_xcurl.py`, `test_install_xodus_proton.py` | the launch scripts in `scripts/` |
 | `test_run_already_running.py` | `ferestre run` refuses, with exit code 4, a title already running in its prefix (a fake `FakeGame.exe` in a throwaway prefix under `/var/tmp`), or one another `run` is still starting (it holds `<prefix>/.ferestre-run.lock`); `--force` does not get past it, `--dry-run` does not check; the refusal is appended to the launch log and, outside the window, sent to a fake `gdbus` as a desktop notification |
-| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat |
+| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat; a game with a Wayland window keeps the bar only if the overlay finds such windows, and otherwise one notification says that there is none |
 | `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. The portal acts as KDE's does, or as GNOME's: it sends presses only to a session that has bound the shortcut, and KDE's never asks twice, so its settings have to open. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
 | `test_keep_awake_watch.py` | `ferestre keep-awake-watch` on a private D-Bus with a fake desktop and a fake Epic game: it asks for the screen while the game runs, lets go after, and runs once per user |
-| `test_game_session.py` | display path, HDR and performance-profile selection |
+| `test_game_session.py` | display path, HDR and performance-profile selection, and what the in-game bar is told about the game's window |
 | `test_build_dlssnr.py` | `scripts/build-dlssnr.sh`: the pinned DLSSNR-AMD commit, OptiScaler and ReShade and nothing else in their place, the packaged layout, and no NVIDIA model in it |
 | `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins (and that `NOTICE` and the docs name the pinned versions, also in the `guards` workflow), signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices or the made-up site is refused; and no client is packed without its licence and its source |
 | `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in Wine's drivers for controllers and for X11, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
@@ -266,6 +266,27 @@ RUNTIME=/path/to/ferestre-runtime-… tests/run-overlay-sessions.sh x11-runtime 
 
 On X11 they also check that the game gets no raw mouse input while the panel is
 open, which needs a runtime with `input.bar-suppress`.
+
+The `wayland-` runs are over a game whose window belongs to Wayland, which only
+KWin 6.8 and newer tells the bar about. `tests/overlay_wayland.py` puts the same
+game on Wine's Wayland driver (`wayland-wine`) or inside Gamescope
+(`wayland-gamescope`, which needs a graphics card), in an image with such a KWin
+(`tests/overlay/Dockerfile.arch`). It does the cycles, the crash and the hang as
+above. Then it starts the bar as a launch does, and checks:
+
+- pinned widgets, and that they hide behind another window and come back;
+- that a window with the game's title but from another process is refused, and
+  one of a program that the game started, also beside a game with an X11 window;
+- a game that hides its window and shows it again, which is another window then;
+- another desktop, minimizing, a game that minimizes itself, the lock and sleep
+  signals, the chat and the end of the game;
+- that a bar set up for a game that minimizes itself goes back to layer-shell for
+  a Wayland window;
+- that nothing of a killed bar stays in KWin.
+
+`wayland-none` is on Ubuntu's older KWin, where the bar has to say that it finds
+no such windows. The frame rate, HDR on a real screen and controllers are not
+part of these runs.
 
 There is no real monitor, mouse or graphics-heavy game, so it does not replace a
 try on a desktop.

@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use ferestre_core::bar::hold::{self, Hold};
 use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::trigger::{ChatEnd, Shortcut};
-use ferestre_core::bar::{Launch, PAD_CAPABILITY};
+use ferestre_core::bar::{has_wayland_window, Launch, PAD_CAPABILITY};
 use ferestre_core::frames::Reader;
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
@@ -23,7 +23,8 @@ use serde_json::json;
 
 use crate::backend::compositor_is_kwin;
 use crate::chat::{CallState, Chat, FromChat, Handed, Known, Output, ToChat};
-use crate::game::{GameWindow, Lookup, Part, Rect};
+use crate::game::{GameWindow, Lookup, Part, Rect, WindowId};
+use crate::kwin::Kwin;
 use crate::layer::LayerShell;
 use crate::layout::{Kind, Store};
 use crate::lock::{self, Locked};
@@ -34,6 +35,7 @@ use crate::state::{Achievement, Request, Sources, Update};
 use crate::sway::Sway;
 use crate::ui::{PadSupport, Ui};
 use crate::widgets::{microphone_sign, unlock_notice, Act, Call, ChatPhase, Counted};
+use crate::windows::Windows;
 use crate::x11::{Focus, Grabber};
 use crate::{emit, service, theme, Options};
 
@@ -67,6 +69,8 @@ const MINIMIZES_WITHIN: u32 = 20;
 /// For so many ticks in a row, as the window can be gone before the desktop
 /// says that another one is on screen.
 const GONE_FOR: u32 = 4;
+/// So many ticks a game whose Wayland window went away has to show another.
+const NEXT_WITHIN: u32 = 20;
 /// The panel can be without the focus for a moment, so it takes so many looks
 /// in a row to say that the player is somewhere else. With a chat it takes
 /// more: on the way into it and back the keyboard can move well before the bar
@@ -117,6 +121,8 @@ pub struct Links {
     pub sources: Rc<dyn Sources>,
     pub pads: pads::Source,
     pub hold: Hold,
+    /// Tells of the Wayland windows, where that is possible.
+    pub kwin: Option<Rc<Kwin>>,
     /// The folder with Ferestre's settings, which say what else closes the bar.
     /// Not in a test.
     pub settings: Option<PathBuf>,
@@ -196,7 +202,7 @@ pub struct Bar {
     /// Set by `--input`: for every game.
     always_keep_focus: bool,
     keep_focus: Cell<bool>,
-    lookup: Lookup,
+    lookup: Windows,
     sway: Option<Sway>,
     /// The window of Xbox's page that was there when the bar opened, on Sway.
     old_page: Cell<Option<u64>>,
@@ -237,12 +243,14 @@ pub struct Bar {
     ticks: Cell<u32>,
     /// For how many ticks the game's window has been off the screen.
     hidden: Cell<u32>,
+    /// So many ticks it has had no window at all.
+    without: Cell<u32>,
     pads: RefCell<Option<Pads>>,
     chat: RefCell<ChatSide>,
     /// The window's parts, where it is cut to them.
     cut: RefCell<Option<Vec<Part>>>,
     /// When the chat's window went away with the keyboard in it: see
-    /// [`Bar::let_game_catch_up`].
+    /// [`Bar::let_game_catch_up`]. Or the game showed another window.
     chat_gone: Cell<Option<Instant>>,
     /// After that a layer-shell window let go of the keyboard for a moment.
     asks_anew: Cell<bool>,
@@ -278,7 +286,8 @@ type Restart = Box<dyn Fn(Option<&'static str>)>;
 
 impl Bar {
     pub fn new(options: &Options, shell: Shell, links: Links) -> Result<Rc<Self>> {
-        let lookup = Lookup::connect().context("no X11 display to find the game on")?;
+        let x11 = Lookup::connect().context("no X11 display to find the game on")?;
+        let lookup = Windows::new(x11, links.kwin.clone());
         theme::install(&gdk::Display::default().context("no display")?);
         let own: Rc<OnceCell<Weak<Bar>>> = Rc::default();
         let to = own.clone();
@@ -337,6 +346,7 @@ impl Bar {
             unfocused: Cell::new(0),
             ticks: Cell::new(0),
             hidden: Cell::new(0),
+            without: Cell::new(0),
             pads: RefCell::new(None),
             chat: RefCell::default(),
             cut: RefCell::new(None),
@@ -422,7 +432,7 @@ impl Bar {
         });
         self.window.add_controller(events);
         let bar = Rc::downgrade(self);
-        let own_session = matches!(self.shell, Shell::X11(_)) && !self.lookup.nested;
+        let own_session = matches!(self.shell, Shell::X11(_)) && !self.lookup.x11.nested;
         lock::watch(own_session, move |signal| {
             let Some(bar) = bar.upgrade() else { return };
             if bar.locked.borrow_mut().hear(signal, Instant::now()) {
@@ -468,7 +478,7 @@ impl Bar {
     /// under its lock screen by itself.
     fn is_locked(&self, game: &GameWindow) -> bool {
         let said = self.locked.borrow().is_locked(Instant::now());
-        said || (!self.lookup.nested && self.lookup.is_locked_over(game))
+        said || (!self.lookup.x11.nested && self.lookup.is_locked_over(game))
     }
 
     /// Nobody may hear the player behind a lock screen, and the chat may not
@@ -498,7 +508,7 @@ impl Bar {
                 bar.locker.set(false);
                 return glib::ControlFlow::Break;
             }
-            if !bar.lookup.nested {
+            if !bar.lookup.x11.nested {
                 bar.look_for_locker();
             }
             bar.look_for_game();
@@ -550,7 +560,7 @@ impl Bar {
         let game = open.or_else(|| self.pin_game.borrow().clone());
         let there = match game.filter(|game| self.lookup.exists(game.id)) {
             Some(game) => self.lookup.is_locked_over(&game),
-            None => self.lookup.is_locked_without(),
+            None => self.lookup.x11.is_locked_without(),
         };
         if self.locker.replace(there) == there {
             return;
@@ -690,7 +700,7 @@ impl Bar {
                 Ok((game, dir.clone(), launch.context("no launch")?))
             }
             Games::Registered(overlay) => {
-                let (_, pid) = self.lookup.active_process()?;
+                let pid = self.lookup.active_process()?;
                 let launch = overlay
                     .launch_of(pid)
                     .context("the active window is not a game Ferestre started")?;
@@ -788,7 +798,7 @@ impl Bar {
                 // them. Until it knows its parts it has none.
                 let parts = (!see_through).then(Vec::new);
                 if let Some(id) = grabber.id(&self.window) {
-                    self.lookup.cut(id, parts.as_deref())?;
+                    self.lookup.x11.cut(id, parts.as_deref())?;
                 }
                 self.cut.replace(parts);
             }
@@ -814,11 +824,12 @@ impl Bar {
         self.reopen.set(false);
         self.ticks.set(0);
         self.hidden.set(0);
+        self.without.set(0);
         self.resting.set(false);
         self.refused.set(0);
         self.pad_used.set(Instant::now());
         // With desktops of their own, outputs can differ from the start.
-        let desktop = self.lookup.current_desktop();
+        let desktop = self.lookup.current_desktop(game.id);
         let there = desktop.is_none_or(|now| !self.lookup.is_on_another(game.id, now));
         self.desktop.set((desktop, there));
         self.game.replace(Some(game));
@@ -878,10 +889,36 @@ impl Bar {
     }
 
     /// Games in exclusive fullscreen minimize themselves without the focus.
-    /// The launch says so, or it was seen to happen.
+    /// The launch says so, or it was seen to happen. Over a Wayland window only
+    /// layer-shell works, which takes the focus.
     pub fn wants_keep_focus(&self, launch: &Launch) -> bool {
-        launch.provides(KEEP_FOCUS_CAPABILITY)
-            || self.ui.needs_keep_focus(&launch.product_id, &launch.id)
+        let wants = launch.provides(KEEP_FOCUS_CAPABILITY)
+            || self.ui.needs_keep_focus(&launch.product_id, &launch.id);
+        wants && !self.has_wayland_window(launch)
+    }
+
+    fn has_wayland_window(&self, launch: &Launch) -> bool {
+        match &self.links.games {
+            Games::One(dir) => has_wayland_window(dir),
+            Games::Registered(overlay) => overlay
+                .folder(&launch.id)
+                .is_some_and(|dir| has_wayland_window(&dir)),
+        }
+    }
+
+    /// Back to layer-shell for a game that turned out to have a Wayland window,
+    /// unless another one needs the X11 method.
+    pub fn restart_for_wayland(&self) {
+        let Games::Registered(overlay) = &self.links.games else {
+            return;
+        };
+        let launches = overlay.launches();
+        if launches
+            .iter()
+            .any(|launch| self.has_wayland_window(launch))
+        {
+            self.restart_if_unneeded();
+        }
     }
 
     /// Whether a launch wants the X11 method, or the player is busy.
@@ -1419,7 +1456,7 @@ impl Bar {
             return self.chat_gone.set(None);
         }
         let game = self.game.borrow().as_ref().map(|game| game.id);
-        let in_front = self.lookup.active_client();
+        let in_front = game.and_then(|game| self.lookup.active_client(game));
         if in_front.is_some() && in_front != game {
             return;
         }
@@ -1436,12 +1473,12 @@ impl Bar {
                 self.take_input(grabber);
                 self.unfocused.set(0);
             }
-            Shell::X11(grabber) if self.lookup.nested && self.ticks.get().is_multiple_of(2) => {
+            Shell::X11(grabber) if self.lookup.x11.nested && self.ticks.get().is_multiple_of(2) => {
                 // GNOME can miss one of these changes, and then gives the keys
                 // to a window of its own. In an X11 session the keys follow the
                 // focus, and a window manager would give that to the game again.
-                let active = self.lookup.active().ok().flatten();
-                if active != game && active != grabber.id(&self.window) {
+                let active = self.lookup.x11.active().ok().flatten();
+                if active != game.and_then(WindowId::x11) && active != grabber.id(&self.window) {
                     grabber.renew_focus(&self.window);
                 }
             }
@@ -1666,7 +1703,7 @@ impl Bar {
             .collect();
         if *before != parts {
             if let Some(id) = grabber.id(&self.window) {
-                let _ = self.lookup.cut(id, Some(&parts));
+                let _ = self.lookup.x11.cut(id, Some(&parts));
             }
             *before = parts;
         }
@@ -1690,7 +1727,7 @@ impl Bar {
         self.watch_call();
         let game = self.pin_game.borrow().clone();
         if self.phase.get() == Phase::Closed && !self.pins_watched.get() {
-            if let Some(game) = game.filter(|game| self.lookup.exists(game.id)) {
+            if let Some(game) = game.filter(|game| !self.lookup.is_over(game)) {
                 self.show_pins(game);
             }
         }
@@ -1699,7 +1736,7 @@ impl Bar {
     /// Desktops keep notifications from fullscreen games, so this is all that
     /// shows a player with the bar closed that somebody can hear them. It stays
     /// also over what they go to from the game.
-    fn mind_sign(&self, screen: &Screen, area: Rect, game: u32) {
+    fn mind_sign(&self, screen: &Screen, area: Rect, game: WindowId) {
         let heard = {
             let call = self.ui.call.borrow();
             call.state == CallState::Active && !call.muted
@@ -1758,7 +1795,7 @@ impl Bar {
             else {
                 return glib::ControlFlow::Break;
             };
-            if !bar.lookup.exists(id) || (bar.pins.borrow().is_empty() && !calling(&bar)) {
+            if bar.lookup.is_over(&game) || (bar.pins.borrow().is_empty() && !calling(&bar)) {
                 bar.drop_pins();
                 return glib::ControlFlow::Break;
             }
@@ -1767,8 +1804,12 @@ impl Bar {
                 bar.show_pins_after_lock(game.clone());
                 return glib::ControlFlow::Break;
             }
+            if let Some(next) = bar.lookup.next_of(&game) {
+                bar.show_pins(next);
+                return glib::ControlFlow::Break;
+            }
             bar.mind_sign(&screen, area, id);
-            let in_front = bar.lookup.active_client();
+            let in_front = bar.lookup.active_client(id);
             // Only over the game, and not over what the player went to.
             let shown = in_front == Some(id) && bar.lookup.is_shown(id);
             for pin in &*bar.pins.borrow() {
@@ -1790,7 +1831,7 @@ impl Bar {
 
     /// Brings the pinned widgets back once nothing is locked and the player is
     /// in the game again.
-    fn show_pins_after_lock(self: &Rc<Self>, game: GameWindow) {
+    fn show_pins_after_lock(self: &Rc<Self>, mut game: GameWindow) {
         self.drop_pins();
         if self.ui.pinned().is_empty() {
             return;
@@ -1805,10 +1846,14 @@ impl Bar {
             else {
                 return glib::ControlFlow::Break;
             };
-            if !bar.lookup.exists(game.id) {
+            if bar.lookup.is_over(&game) {
                 return glib::ControlFlow::Break;
             }
-            let back = bar.lookup.active_client() == Some(game.id) && bar.lookup.is_shown(game.id);
+            if let Some(next) = bar.lookup.next_of(&game) {
+                game = next;
+            }
+            let back =
+                bar.lookup.active_client(game.id) == Some(game.id) && bar.lookup.is_shown(game.id);
             if !back || bar.is_locked(&game) {
                 return glib::ControlFlow::Continue;
             }
@@ -1871,7 +1916,7 @@ impl Bar {
         };
         // The open bar's page would dim it.
         let own = match &self.shell {
-            Shell::X11(grabber) if open => grabber.id(&self.window),
+            Shell::X11(grabber) if open => grabber.id(&self.window).map(WindowId::X11),
             _ => None,
         };
         let shown = self.put_up(&screen, notice.upcast_ref(), at, own.unwrap_or(game.id));
@@ -1890,22 +1935,22 @@ impl Bar {
 
     /// Shows a widget or a notice. On X11 it takes its place just over this
     /// window first, so that it is under a screen locker that has just come.
-    fn put_up(&self, screen: &Screen, child: &gtk::Widget, at: Rect, over: u32) -> Passive {
+    fn put_up(&self, screen: &Screen, child: &gtk::Widget, at: Rect, over: WindowId) -> Passive {
         let passive = Passive::new(&self.shell, screen, child, at);
         if let Shell::X11(grabber) = &self.shell {
-            if let Some(id) = grabber.id(passive.window()) {
+            if let Some((id, over)) = grabber.id(passive.window()).zip(over.x11()) {
                 WidgetExt::display(passive.window()).sync();
-                let _ = self.lookup.put_over(id, over);
+                let _ = self.lookup.x11.put_over(id, over);
             }
         }
         passive.set_shown(true);
         passive
     }
 
-    fn keep_over(&self, passive: &Passive, client: u32) {
+    fn keep_over(&self, passive: &Passive, client: WindowId) {
         if let Shell::X11(grabber) = &self.shell {
-            if let Some(id) = grabber.id(passive.window()) {
-                let _ = self.lookup.keep_over(id, client);
+            if let Some((id, client)) = grabber.id(passive.window()).zip(client.x11()) {
+                let _ = self.lookup.x11.keep_over(id, client);
             }
         }
     }
@@ -1937,7 +1982,7 @@ impl Bar {
     /// without the game. The panel itself is in neither list.
     fn other_is_active(&self) -> bool {
         let game = self.game.borrow().as_ref().map(|game| game.id);
-        if let (Some(sway), Some(game)) = (&self.sway, game) {
+        if let (Some(sway), Some(WindowId::X11(game))) = (&self.sway, game) {
             if sway.shows(game) == Some(false) {
                 return true;
             }
@@ -1945,15 +1990,15 @@ impl Bar {
         if game.is_some_and(|game| self.is_elsewhere(game)) {
             return true;
         }
-        let active = self.lookup.active_client();
+        let active = game.and_then(|game| self.lookup.active_client(game));
         active.is_some() && active != game
     }
 
     /// Whether the desktop changed to one without the game. The panel is on
     /// every desktop, and KWin says so nowhere else.
-    fn is_elsewhere(&self, game: u32) -> bool {
+    fn is_elsewhere(&self, game: WindowId) -> bool {
         let (before, was_there) = self.desktop.get();
-        let now = self.lookup.current_desktop();
+        let now = self.lookup.current_desktop(game);
         was_there && now != before && now.is_some_and(|now| self.lookup.is_on_another(game, now))
     }
 
@@ -1969,7 +2014,8 @@ impl Bar {
             Shell::X11(_) if self.keep_focus.get() => {
                 // The game should have it.
                 let game = self.game.borrow().as_ref().map(|game| game.id);
-                self.chat.borrow().blurred && self.lookup.active_client() != game
+                let in_front = game.and_then(|game| self.lookup.active_client(game));
+                self.chat.borrow().blurred && in_front != game
             }
             Shell::X11(grabber) => self.focus.get().is_some() && !grabber.has_focus(&self.window),
         }
@@ -2027,7 +2073,8 @@ impl Bar {
     /// that nobody else misses them while nobody is.
     fn mind_grabs(self: &Rc<Self>, grabber: &Grabber) {
         // A Wayland compositor locks the screen whatever XWayland's programs do.
-        let idle = !self.lookup.nested && self.lookup.idle().is_some_and(|idle| idle > IDLE_LIMIT);
+        let idle =
+            !self.lookup.x11.nested && self.lookup.x11.idle().is_some_and(|idle| idle > IDLE_LIMIT);
         if idle {
             return self.rest(grabber);
         }
@@ -2067,7 +2114,7 @@ impl Bar {
             let notice = notice.as_ref().and_then(|n| grabber.id(n.window()));
             match notice.zip(grabber.id(&self.window)) {
                 Some((notice, own)) => {
-                    let _ = self.lookup.raise_both(notice, own);
+                    let _ = self.lookup.x11.raise_both(notice, own);
                 }
                 None => grabber.raise(&self.window),
             }
@@ -2085,9 +2132,10 @@ impl Bar {
         if !self.resting.replace(true) {
             self.chat.borrow_mut().pointer = false;
             self.refused.set(0);
-            if let (true, Some(game)) = (self.keep_focus.get(), &*self.game.borrow()) {
+            let game = self.game.borrow().as_ref().and_then(|game| game.id.x11());
+            if let (true, Some(game)) = (self.keep_focus.get(), game) {
                 // It has the focus, and would get the key that wakes the bar.
-                let _ = self.lookup.hold_keys(game.id);
+                let _ = self.lookup.x11.hold_keys(game);
             }
         }
         if self.is_locked_now(self.ticks.get().is_multiple_of(5)) {
@@ -2099,8 +2147,9 @@ impl Bar {
 
     fn stop_resting(&self) {
         if self.resting.take() && self.keep_focus.get() {
-            if let Some(game) = &*self.game.borrow() {
-                let _ = self.lookup.release_keys(game.id);
+            let game = self.game.borrow().as_ref().and_then(|game| game.id.x11());
+            if let Some(game) = game {
+                let _ = self.lookup.x11.release_keys(game);
             }
         }
     }
@@ -2115,7 +2164,9 @@ impl Bar {
         }
         let game = self.game.borrow().clone();
         game.is_some_and(|game| self.is_locked(&game))
-            || (closely && !self.lookup.nested && self.lookup.keyboard_is_taken().unwrap_or(false))
+            || (closely
+                && !self.lookup.x11.nested
+                && self.lookup.x11.keyboard_is_taken().unwrap_or(false))
     }
 
     /// A place in X11 pixels, against the chat's window.
@@ -2152,11 +2203,27 @@ impl Bar {
             self.ui.show_clock();
         }
         self.follow_page();
-        let game = self.game.borrow().as_ref().map(|game| game.id);
-        if !game.is_some_and(|id| self.lookup.exists(id)) {
+        let game = self.game.borrow().clone();
+        let next = game.as_ref().and_then(|game| self.lookup.next_of(game));
+        if next.is_some() {
+            self.game.replace(next.clone());
+            // The desktop puts it in front.
+            self.chat_gone.set(Some(Instant::now()));
+        }
+        let Some(game) = next.or(game) else {
+            return self.finish_close("game-gone");
+        };
+        if !self.lookup.exists(game.id) {
+            let without = self.without.get() + 1;
+            self.without.set(without);
+            if without < NEXT_WITHIN && !self.lookup.is_over(&game) {
+                return;
+            }
             return self.finish_close("game-gone");
         }
-        if let Some(id) = game.filter(|_| self.minds_minimizing()) {
+        self.without.set(0);
+        if self.minds_minimizing() {
+            let id = game.id;
             if !self.lookup.is_shown(id) {
                 let hidden = self.hidden.get() + 1;
                 self.hidden.set(hidden);
@@ -2207,6 +2274,11 @@ impl Bar {
     /// The game went away when the bar took the focus. The next time the bar
     /// leaves the focus alone.
     fn learn_keep_focus(self: &Rc<Self>) {
+        let game = self.game.borrow().as_ref().map(|game| game.id);
+        if let Some(WindowId::Kwin(_)) = game {
+            // There is no other way to be over this one.
+            return self.finish_close("minimized");
+        }
         if let Some((product, launch)) = self.game_ids() {
             self.ui.saw_minimize(&product, &launch);
         }
@@ -2425,7 +2497,8 @@ impl Bar {
         // During a call it is also where to look for a screen locker.
         self.pin_game.replace(game.clone());
         match (reason, game.clone()) {
-            ("quit" | "game-gone", _) | (_, None) => {}
+            ("quit", _) | (_, None) => {}
+            ("game-gone", Some(game)) if self.lookup.is_over(&game) => {}
             // Without the input something may be over everything, such as a
             // screen locker.
             ("locked" | "no-input", Some(game)) => self.show_pins_after_lock(game),
@@ -2449,7 +2522,7 @@ impl Bar {
         if matches!(self.shell, Shell::X11(_)) && !self.keep_focus.get() {
             // The game's connection to X11 is another one than GTK's.
             WidgetExt::display(&self.window).sync();
-            let _ = self.lookup.offer_focus(game.id);
+            self.offer_focus(game.id);
         }
         // Xbox's page is about to come up and has the focus then.
         let wait = if reason == "page" {
@@ -2460,9 +2533,15 @@ impl Bar {
         self.watch_return(game.id, wait);
     }
 
+    fn offer_focus(&self, game: WindowId) {
+        if let Some(game) = game.x11() {
+            let _ = self.lookup.x11.offer_focus(game);
+        }
+    }
+
     /// Sees to it that the game is in front again, unless the player picks
     /// something else.
-    fn watch_return(self: &Rc<Self>, game: u32, wait: Duration) {
+    fn watch_return(self: &Rc<Self>, game: WindowId, wait: Duration) {
         let bar = self.clone();
         let started = Instant::now() + wait;
         let mut asked = false;
@@ -2470,7 +2549,7 @@ impl Bar {
             if bar.phase.get() != Phase::Closed {
                 return glib::ControlFlow::Break;
             }
-            let active = bar.lookup.active_client();
+            let active = bar.lookup.active_client(game);
             let back = active == Some(game) && bar.lookup.is_shown(game);
             let other = active.is_some_and(|id| id != game);
             if !other && Instant::now() < started {
@@ -2493,9 +2572,9 @@ impl Bar {
                 // that minimized itself has to be asked for, and once more
                 // when it is back on screen.
                 asked = true;
-                let _ = bar.lookup.activate(game);
+                bar.lookup.activate(game);
                 if matches!(bar.shell, Shell::X11(_)) && bar.lookup.is_shown(game) {
-                    let _ = bar.lookup.offer_focus(game);
+                    bar.offer_focus(game);
                 }
                 return glib::ControlFlow::Continue;
             }

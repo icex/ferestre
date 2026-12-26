@@ -382,15 +382,24 @@ summary = "Private fixture"
         self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(run.returncode, 0, self.errors())
 
+    def notifications(self):
+        """What the desktop would have shown."""
+        calls = self.home / "gdbus-calls"
+        return calls.read_text().splitlines() if calls.exists() else []
+
     def test_a_game_with_a_wayland_window_leaves_the_bar_and_the_xbox_button(self):
-        """The overlay finds games by their X11 windows only, and keeps the
-        Xbox button for as long as it has a launch."""
+        """Such an overlay finds games by their X11 windows only, and keeps the
+        Xbox button for as long as it has a launch. One from before there was
+        another kind does not say so."""
+        (self.home / "bin").mkdir()
+        self.script(self.home / "bin/gdbus", f'#!/bin/sh\necho "$*" >> "{self.home}/gdbus-calls"\n')
+        self.env["PATH"] = f"{self.home}/bin:{self.env['PATH']}"
         overlay = self.overlay()
         run = self.launch()
         launch = overlay.accept()["launch"]
         overlay.send(type="registered", version=1)
         game = self.seen(run)["pid"]
-        self.assertNotIn("a game with a Wayland window", self.errors())
+        self.assertNotIn("Wayland window", self.errors())
         # As scripts/game-session.py does, which this game did not go through.
         (self.root / launch["id"] / "wayland").touch()
         self.assertIsNone(overlay.read(), "the launch is still there")
@@ -398,10 +407,27 @@ summary = "Private fixture"
         with self.assertRaises(TimeoutError, msg="the launch came back"):
             overlay.accept()
         self.assertTrue(self.running(game))
-        self.assertIn("a game with a Wayland window", self.errors())
+        self.assertIn("This game has a Wayland window", self.errors())
+        told = self.notifications()
+        self.assertEqual(len(told), 1, told)
+        self.assertIn(f"No in-game bar in {NAME}", told[0])
+        self.assertIn("KDE Plasma 6.8 or newer", told[0])
+        self.assertIn("The Xbox button opens Ferestre.", told[0])
         self.end_game()
         self.assertEqual(run.wait(25), 0, self.errors())
         self.assertEqual(self.folders(), [])
+
+    def test_an_overlay_that_finds_wayland_windows_keeps_the_game(self):
+        overlay = self.overlay()
+        run = self.launch()
+        launch = overlay.accept()["launch"]
+        overlay.send(type="registered", version=1, wayland_windows=True)
+        self.seen(run)
+        (self.root / launch["id"] / "wayland").touch()
+        overlay.stream.settimeout(3)
+        with self.assertRaises(TimeoutError, msg="the launch left"):
+            overlay.read()
+        self.assertNotIn("Wayland window", self.errors())
 
     def test_a_killed_launch_ends_its_entry_and_the_next_clears_its_folder(self):
         overlay = self.overlay()

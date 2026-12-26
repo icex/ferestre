@@ -1,0 +1,11 @@
+# KDE Plasma as new as a player's: from KWin 6.8 on the bar can find a game's
+# Wayland window. Ubuntu's KWin, in the other image, is older than that. See
+# tests/run-overlay-sessions.sh. Gamescope needs a graphics card, and its driver.
+# D-Bus looks up its user, whose number is only known when a container starts.
+FROM archlinux:latest
+RUN pacman -Syu --noconfirm --needed \
+        base-devel rust pkgconf gtk4 mingw-w64-gcc \
+        kwin libkscreen xorg-xwayland gtk4-layer-shell gamescope wine \
+        mesa vulkan-intel vulkan-radeon vulkan-swrast dbus procps-ng python python-gobject python-pillow \
+        python-xlib ttf-dejavu \
+    && rm -rf /var/cache/pacman/pkg && chmod 666 /etc/passwd

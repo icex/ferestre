@@ -38,7 +38,7 @@ fn main() {
         glib::MainContext::default().block_on(ferestre_trigger::look_again(&dirs));
         return say(json!(ferestre_trigger::state(&dirs.state)));
     }
-    let Some(overlay) = Overlay::start(&dirs.runtime, || {}).expect("the socket") else {
+    let Some(overlay) = Overlay::start(&dirs.runtime, false, || {}).expect("the socket") else {
         return say(json!({"event": "second"}));
     };
     let env: Vec<String> = std::env::vars().map(|(name, _)| name).collect();

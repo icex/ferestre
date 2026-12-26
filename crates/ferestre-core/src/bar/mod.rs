@@ -22,7 +22,10 @@
 //!         view.sock                   where the launch listens for its
 //!                                     real-path image view, if it has one
 //!         wayland                     made by `scripts/game-session.py` when
-//!                                     the game's window is not an X11 one
+//!                                     the game's window is not an X11 one.
+//!                                     Empty for one of Wine's; else whose
+//!                                     it is, as "<pid> <start time>", or
+//!                                     "hidden" when nobody can tell
 //! ```
 //!
 //! Messages are JSON objects, one per line. The launch speaks first, with
@@ -87,6 +90,26 @@ const MAX_CAPABILITIES: usize = 256;
 /// keep Steam's own overlay, which would open over it.
 pub fn eligible(enabled: bool, options: &crate::launch::Options) -> bool {
     enabled && !options.steam_integration
+}
+
+/// Whether the game of the launch with this folder has a Wayland window, as
+/// `scripts/game-session.py` says once it has chosen the display path.
+pub fn has_wayland_window(folder: &Path) -> bool {
+    folder.join(WAYLAND_FILE).exists()
+}
+
+/// Whether process `pid`, which was given this launch's folder, shows the game
+/// in its Wayland window. What a game starts outside Wine, such as a browser,
+/// inherits the folder too. So it is a Windows program, or the Gamescope that
+/// `scripts/game-session.py` started.
+pub fn shows_game(proc_root: &Path, folder: &Path, pid: u32) -> bool {
+    let Ok(said) = std::fs::read_to_string(folder.join(WAYLAND_FILE)) else {
+        return false;
+    };
+    if said.is_empty() {
+        return audio::is_windows_program(proc_root, pid);
+    }
+    start_time(proc_root, pid).is_some_and(|started| said == format!("{pid} {started}"))
 }
 
 /// The bar's folder in a login's `XDG_RUNTIME_DIR`.
@@ -298,17 +321,15 @@ enum FromLaunch {
 enum FromOverlay {
     Registered {
         version: u32,
+        /// It finds a game's Wayland window as well. Not said by an overlay
+        /// from before there was that.
+        #[serde(default)]
+        wayland_windows: bool,
     },
     /// The entry was not taken, and the connection ends.
-    Refused {
-        version: u32,
-        reason: String,
-    },
+    Refused { version: u32, reason: String },
     /// Ask launch `id`'s game to close.
-    Stop {
-        request: u64,
-        id: String,
-    },
+    Stop { request: u64, id: String },
 }
 
 /// The version of a first message, read before the rest of it, which another

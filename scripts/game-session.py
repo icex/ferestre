@@ -511,14 +511,27 @@ def run_steam(command, env, app_id):
         hold.close()
 
 
-def no_x11_window(env):
-    """Tell the launch that the game's window is not an X11 one, which is the
-    only kind the in-game bar can find: it then gives the bar up, and with it
-    the Xbox button (crates/ferestre-core/src/bar/launch.rs)."""
+def no_x11_window(env, gamescope=None):
+    """Tell the launch that the game's window is not an X11 one. Not every
+    desktop lets the in-game bar find it: the launch then gives the bar up, and
+    with it the Xbox button (crates/ferestre-core/src/bar/launch.rs).
+
+    The bar knows the window by its process: one of Wine's, or this Gamescope.
+    One with file capabilities hides its environment, and then nothing can."""
     folder = env.get('FERESTRE_BAR_DIR')
     if folder:
+        said = ''
+        if gamescope is not None:
+            process = Path(f'/proc/{gamescope}')
+            try:
+                (process / 'environ').read_bytes()
+                # The 22nd field. The second one can hold brackets and spaces.
+                started = (process / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+                said = f'{gamescope} {started}'
+            except OSError:
+                said = 'hidden'
         try:
-            (Path(folder) / 'wayland').touch()
+            (Path(folder) / 'wayland').write_text(said)
         except OSError as error:
             print(f'-- the in-game bar was not told about the display path: {error}', file=sys.stderr)
 
@@ -552,7 +565,7 @@ def run(command, env, screen, performance_only=False):
             if nested is not None:
                 selected = nested
                 if env.get('WAYLAND_DISPLAY'):
-                    no_x11_window(env)
+                    no_x11_window(env, compositor.process.pid)
                 resolution = scaled_resolution(env, screen)
                 if resolution is not None:
                     print(f":: scaling {resolution[0]}x{resolution[1]} fullscreen through Gamescope", file=sys.stderr)

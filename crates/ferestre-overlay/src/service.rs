@@ -130,7 +130,11 @@ pub struct Workers {
 }
 
 /// Registers this process as the login's bar. Nothing if there is one.
-pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
+/// `wayland_windows`: it can be shown over those too.
+pub fn start(
+    send: &UnboundedSender<Control>,
+    wayland_windows: bool,
+) -> Result<Option<Rc<Workers>>> {
     let paths = Paths::from_env()?;
     let runtime = paths
         .var("XDG_RUNTIME_DIR")
@@ -141,7 +145,7 @@ pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
         state: paths.state_dir().into(),
     };
     let changed = send.clone();
-    let overlay = Overlay::start(&dirs.runtime, move || {
+    let overlay = Overlay::start(&dirs.runtime, wayland_windows, move || {
         let _ = changed.unbounded_send(Control::Launches);
     })?;
     Ok(overlay.map(|overlay| {
