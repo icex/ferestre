@@ -118,7 +118,10 @@ fn upscalers(game_dir: &Path) -> Vec<String> {
                 continue;
             };
             if kind.is_dir() {
-                if depth < MAX_DEPTH {
+                let name = entry.file_name();
+                // What waits there is the person's, not the game's.
+                let kept = name == super::apply::BACKUP_DIR || name == super::apply::KEPT_DIR;
+                if depth < MAX_DEPTH && !kept {
                     pending.push((entry.path(), depth + 1));
                 }
                 continue;
@@ -295,6 +298,12 @@ mod tests {
         write(&game.path().join("bin/FFX_FSR2_API_X64.DLL"), b"x");
         write(&game.path().join("bin/libxess.dll"), b"x");
         write(&game.path().join("bin/ffx_fsr2_api_x64.pdb"), b"x");
+        write(
+            &game
+                .path()
+                .join(".ferestre-dlssnr-kept/added/nvngx_dlss.dll"),
+            b"the person's",
+        );
         write(
             &game.path().join("a/b/c/d/e/f/g/h/i/nvngx_dlss.dll"),
             b"too deep",

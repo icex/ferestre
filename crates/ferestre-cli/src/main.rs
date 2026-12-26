@@ -870,6 +870,17 @@ fn neural_disable(
     Ok(ExitCode::SUCCESS)
 }
 
+/// When a game is removed: where the person's files went that an anti-cheat took
+/// out with the mod. They stay, and nothing else would name them.
+fn neural_kept(paths: &Paths, product_id: &str) {
+    for dir in neural::apply::kept(&neural::Context::from_paths(paths), product_id, None) {
+        eprintln!(
+            "-- what you changed in its neural rendering is still in {}",
+            dir.display()
+        );
+    }
+}
+
 fn api_name(api: neural::detect::Api) -> &'static str {
     use neural::detect::Api;
     match api {
@@ -962,6 +973,10 @@ fn neural_status(
             Some(Ok(())) => json!({"ok": true}),
             Some(Err(e)) => json!({"ok": false, "error": e}),
         },
+        "kept": neural::apply::kept(ctx, &product_id, o.entry.as_ref())
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>(),
         "models": models_json(&o.models),
         "package_ready": o.package_ready,
         "hardware": hardware_json(&o.hardware),
@@ -1017,6 +1032,12 @@ fn render_neural_status(doc: &Value) -> String {
             installed if installed["ok"] == true => {
                 let _ = writeln!(out, "  install: whole");
             }
+            _ if doc["hardware"]["supported"] == false => {
+                let _ = writeln!(
+                    out,
+                    "  install: paused; the next launch on a supported GPU installs it again"
+                );
+            }
             installed => {
                 let _ = writeln!(
                     out,
@@ -1024,6 +1045,14 @@ fn render_neural_status(doc: &Value) -> String {
                     text(&installed["error"])
                 );
             }
+        }
+        for dir in doc["kept"].as_array().into_iter().flatten().map(text) {
+            let until = if dir.ends_with(neural::apply::KEPT_DIR) {
+                " (until you turn neural rendering off)"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "  kept for you: {dir}{until}");
         }
         let detected = &doc["detected"];
         let route = detected["route"].as_str().unwrap_or("none; pass --route");
@@ -2770,6 +2799,7 @@ fn uninstall_title(
         // Its id comes from its name: a game added later under the same name
         // must be asked about its anti-cheat again.
         neural::state::forget_game(paths.config_dir(), &product_id)?;
+        neural_kept(paths, &product_id);
         if cli.json {
             print_json(&json!({
                 "schema": JSON_SCHEMA,
@@ -2938,6 +2968,7 @@ fn uninstall_title(
     if !removal.keep_files {
         neural::state::forget(paths.config_dir(), &product_id)?;
     }
+    neural_kept(paths, &product_id);
     if removal.keep_files {
         eprintln!("   the files are still in {}", dir.display());
     }
@@ -5088,7 +5119,8 @@ fn add_neural_rendering(plan: &mut launch::Plan, entry: &neural::state::Entry, e
 
 /// Before a launch: the anti-cheat gate and the install check, then the
 /// launch env only when the mod is present and allowed. Only a mod that an
-/// anti-cheat now forbids and that could not be taken out stops the launch.
+/// anti-cheat or the GPU now forbids and that could not be taken out stops the
+/// launch.
 fn neural_before_launch(
     plan: &mut launch::Plan,
     ctx: &neural::Context,
@@ -10927,6 +10959,49 @@ fi
         let text = render_neural_status(&neural_status(&cli(), &paths, &ctx, None).unwrap());
         assert!(text.contains("9NBLGGH2JHXJ  optiscaler"), "{text}");
         assert!(text.contains("0.0.9 (ready)"), "{text}");
+    }
+
+    #[test]
+    fn status_says_where_a_persons_files_wait() {
+        let (home, ctx, dir) = neural_xbox_home("neural-kept");
+        let paths = home.paths();
+        let status =
+            || render_neural_status(&neural_status(&cli(), &paths, &ctx, Some(GAME)).unwrap());
+        neural_turn_on(&ctx, GAME, &dir, Network::SilverAardwold);
+        std::fs::write(dir.join("dlssnr-amd.ini"), b"mine").unwrap();
+        assert!(!status().contains("kept for you"), "{}", status());
+
+        let vendor = home.root().join("drm/card0/device/vendor");
+        std::fs::write(&vendor, "0x10de\n").unwrap();
+        let launch = || {
+            let mut plan = empty_plan(&[], &[]);
+            neural_before_launch(&mut plan, &ctx, GAME, &dir, "Game.exe").unwrap();
+        };
+        launch();
+        let text = status();
+        assert!(text.contains("install: paused"), "{text}");
+        let kept = dir.join(apply::KEPT_DIR);
+        let line = format!(
+            "kept for you: {} (until you turn neural rendering off)\n",
+            kept.display()
+        );
+        assert!(text.contains(&line), "{text}");
+
+        std::fs::write(&vendor, "0x1002\n").unwrap();
+        std::fs::write(dir.join("Randgrid.sys"), b"").unwrap();
+        launch();
+        assert!(!kept.exists());
+        let text = status();
+        let kept = ctx.root.join("kept").join(GAME);
+        assert!(text.contains("neural rendering: off"), "{text}");
+        assert!(
+            text.contains(&format!("kept for you: {}\n", kept.display())),
+            "{text}"
+        );
+        // Removing the game does not delete them.
+        record(&paths, GAME, &dir);
+        uninstall(&paths, GAME, YES).unwrap();
+        assert!(kept.join("dlssnr-amd.ini.user").is_file());
     }
 
     #[test]

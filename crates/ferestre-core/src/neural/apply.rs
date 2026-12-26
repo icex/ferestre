@@ -10,7 +10,9 @@
 //!
 //! An install over Ferestre's own earlier one (a newer package, or files a
 //! game update took away) keeps the person's settings and what they added to
-//! the mod's folders, although `install.sh` writes fresh ones.
+//! the mod's folders, although `install.sh` writes fresh ones. So does a launch
+//! that takes the mod out: these files wait in [`KEPT_DIR`]. A run may be cut
+//! off or the disk full at any step, so they are moved, never deleted.
 //!
 //! The anti-cheat gate runs on enable and before every launch: a kernel-level
 //! anti-cheat Proton cannot run refuses outright, any other needs an
@@ -35,19 +37,19 @@ pub const BACKUP_DIR: &str = ".ferestre-dlssnr-backup";
 pub const INSTALL_MANIFEST: &str = "dlssnr-amd-install.txt";
 const BACKUP_MANIFEST: &str = "manifest.json";
 const BACKUP_SCHEMA: u32 = 1;
+/// Beside [`BACKUP_DIR`], what the person changed in the mod or added to it. It
+/// waits there from before `install.sh` runs until the next install gives it
+/// back. Only turning the mod off by hand deletes it.
+pub const KEPT_DIR: &str = ".ferestre-dlssnr-kept";
 const INI: &str = "dlssnr-amd.ini";
 const OPTISCALER_INI: &str = "OptiScaler.ini";
-/// The person's `dlssnr-amd.ini`, kept across a reinstall (which writes a
-/// fresh one).
-const KEPT_INI: &str = "dlssnr-amd.ini.user";
-/// The settings of OptiScaler and ReShade, which load the mod. A reinstall
-/// writes them afresh too.
-const HOST_INIS: [&str; 3] = [OPTISCALER_INI, "ReShade.ini", "ReShadePreset.ini"];
+/// The settings of the mod, and of OptiScaler and ReShade, which load it. An
+/// install writes them afresh.
+const INIS: [&str; 4] = [INI, OPTISCALER_INI, "ReShade.ini", "ReShadePreset.ini"];
 /// The one value in `OptiScaler.ini` the mod does not work without, as
 /// [`ini_key`] has it: OptiScaler loads the mod as a plugin.
 const NEEDED: (&str, &str) = ("plugins", "loadasiplugins");
-/// Where, inside [`BACKUP_DIR`], the person's files from the mod's folders wait
-/// while `install.sh` empties and fills these.
+/// Where, inside [`KEPT_DIR`], the person's files from the mod's folders wait.
 const ADDED: &str = "added";
 /// Where the ones that could not go back stay.
 const ADDED_OLD: &str = "added.old";
@@ -205,7 +207,7 @@ fn read_backup(exe_dir: &Path) -> Result<Option<BackupManifest>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => bail!("{}: {e}", path.display()),
     };
-    let manifest: BackupManifest =
+    let mut manifest: BackupManifest =
         serde_json::from_str(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?;
     if manifest.schema != BACKUP_SCHEMA {
         bail!(
@@ -214,7 +216,32 @@ fn read_backup(exe_dir: &Path) -> Result<Option<BackupManifest>> {
             manifest.schema
         );
     }
+    // [`put_back`] runs without the install manifest. What it moved back before
+    // it was cut off is the game's again.
+    if !there(&exe_dir.join(INSTALL_MANIFEST)) {
+        manifest
+            .saved
+            .retain(|s| there(&path.with_file_name(&s.path)));
+    }
     Ok(Some(manifest))
+}
+
+/// Whether [`BACKUP_DIR`] is there with anything in it. The manifest is first
+/// in and last out, so an empty folder, or one with a half-written manifest, is
+/// what a run that was cut off left.
+fn has_backup(exe_dir: &Path) -> bool {
+    let dir = exe_dir.join(BACKUP_DIR);
+    match std::fs::read_dir(&dir) {
+        Ok(mut entries) => {
+            entries.any(|e| e.map_or(true, |e| !half_written(&e.file_name().to_string_lossy())))
+        }
+        Err(_) => there(&dir),
+    }
+}
+
+/// Whether a name in [`BACKUP_DIR`] is a temporary file of [`write_backup`].
+fn half_written(name: &str) -> bool {
+    name.starts_with(".manifest.json.")
 }
 
 fn write_backup(exe_dir: &Path, manifest: &BackupManifest) -> Result<()> {
@@ -244,12 +271,28 @@ fn names(files: &[RouteFile]) -> BTreeSet<String> {
     files.iter().map(|f| f.name.clone()).collect()
 }
 
+/// Whether something is there, a link that leads nowhere included.
+fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// Whether two regular files have the same bytes.
 fn same_bytes(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).ok();
+    size(a) == size(b) && copy_of(a, b)
+}
+
+/// Whether `a` is a copy of the file `b`, or the first part of one, as an
+/// `install.sh` that was cut off leaves it.
+fn copy_of(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
         return false;
     };
-    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+    if !ma.is_file() || !mb.is_file() || ma.len() > mb.len() {
         return false;
     }
     let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
@@ -262,7 +305,6 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
             return false;
         };
         if n == 0 {
-            // Same length, so the other is at its end too.
             return true;
         }
         if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
@@ -345,13 +387,27 @@ pub fn backup(exe_dir: &Path, files: &[RouteFile], package: &str, route: Route) 
             );
         }
     }
-    let (mut saved, mut absent, installed) = previous
-        .map(|p| (p.saved, p.absent, p.installed))
-        .unwrap_or_default();
+    let fresh = !there(&dir);
+    let mut manifest = previous.unwrap_or(BackupManifest {
+        schema: BACKUP_SCHEMA,
+        package: String::new(),
+        route,
+        saved: Vec::new(),
+        absent: Vec::new(),
+        installed: BTreeMap::new(),
+    });
+    manifest.package = package.to_string();
     let listed = installed_names(exe_dir);
-    let fresh = !dir.exists();
-    std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
     let result = (|| -> Result<()> {
+        // Before any copy, so that a run cut off here is no damaged backup, and
+        // what is back in the game's folder is not in it any more.
+        write_backup(exe_dir, &manifest)?;
+        let BackupManifest {
+            saved,
+            absent,
+            installed,
+            ..
+        } = &mut manifest;
         for file in files {
             if file.name == BACKUP_DIR || saved.iter().any(|s| s.path == file.name) {
                 continue;
@@ -368,16 +424,15 @@ pub fn backup(exe_dir: &Path, files: &[RouteFile], package: &str, route: Route) 
             // The package's copy, or the one an earlier install wrote (the
             // package may have changed since).
             let ours = copies_this_file
-                && (file
-                    .source
-                    .as_deref()
-                    .is_some_and(|source| same_bytes(&here, source))
-                    || installed.get(&file.name).is_some_and(|hash| {
-                        meta.is_file()
-                            && crate::updater::sha256_file(&here).is_ok_and(|h| &h == hash)
-                    }));
+                && (file.source.as_deref().is_some_and(|source| {
+                    same_bytes(&here, source) || (was_absent && copy_of(&here, source))
+                }) || installed.get(&file.name).is_some_and(|hash| {
+                    meta.is_file() && crate::updater::sha256_file(&here).is_ok_and(|h| &h == hash)
+                }));
             let foreign = if was_absent {
-                copies_this_file && !listed.contains(&file.name) && !ours
+                // The person changes these: [`set_aside`] keeps them.
+                let settings = !installed.is_empty() && INIS.contains(&file.name.as_str());
+                copies_this_file && !listed.contains(&file.name) && !ours && !settings
             } else if file.only_if_absent {
                 // `install.sh` leaves the game's own copy alone.
                 continue;
@@ -406,14 +461,6 @@ pub fn backup(exe_dir: &Path, files: &[RouteFile], package: &str, route: Route) 
             });
             absent.retain(|a| a != &file.name);
         }
-        let manifest = BackupManifest {
-            schema: BACKUP_SCHEMA,
-            package: package.to_string(),
-            route,
-            saved: saved.clone(),
-            absent: absent.clone(),
-            installed: installed.clone(),
-        };
         write_backup(exe_dir, &manifest)
     })();
     if result.is_err() && fresh {
@@ -422,21 +469,18 @@ pub fn backup(exe_dir: &Path, files: &[RouteFile], package: &str, route: Route) 
     result
 }
 
-/// Remember the sha256 of each file the install just copied from the
-/// package, in the backup manifest.
+/// Remember the sha256 of each file the install just wrote, in the backup
+/// manifest. `install.sh` changes some of the package's as it copies them.
 fn record_installed(exe_dir: &Path, files: &[RouteFile]) -> Result<()> {
     let Some(mut manifest) = read_backup(exe_dir)? else {
         return Ok(());
     };
     manifest.installed.clear();
+    let listed = installed_names(exe_dir);
     for file in files {
-        let Some(source) = file.source.as_deref().filter(|_| !file.dir) else {
-            continue;
-        };
-        if same_bytes(&exe_dir.join(&file.name), source) {
-            manifest
-                .installed
-                .insert(file.name.clone(), crate::updater::sha256_file(source)?);
+        if file.source.is_some() && !file.dir && listed.contains(&file.name) {
+            let hash = crate::updater::sha256_file(&exe_dir.join(&file.name))?;
+            manifest.installed.insert(file.name.clone(), hash);
         }
     }
     write_backup(exe_dir, &manifest)
@@ -471,6 +515,7 @@ fn validated(exe_dir: &Path, allowed: &BTreeSet<String>) -> Result<Option<Backup
     };
     match std::fs::symlink_metadata(&dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(_) if !has_backup(exe_dir) => return Ok(None),
         Err(e) => return Err(refuse(e.to_string())),
         Ok(meta) if !meta.is_dir() => return Err(refuse(format!("{BACKUP_DIR} is not a folder"))),
         Ok(_) => {}
@@ -500,7 +545,11 @@ fn validated(exe_dir: &Path, allowed: &BTreeSet<String>) -> Result<Option<Backup
     Ok(Some(manifest))
 }
 
-fn put_back(exe_dir: &Path, manifest: &BackupManifest) -> Result<()> {
+/// Put back what [`backup`] saved, remove what was not there before, and
+/// remove [`BACKUP_DIR`]. Cut off at any point, it goes on where it stopped.
+/// With `keep`, what an earlier Ferestre kept for the person in the backup
+/// moves to [`KEPT_DIR`].
+fn put_back(exe_dir: &Path, manifest: &BackupManifest, keep: bool) -> Result<()> {
     let dir = exe_dir.join(BACKUP_DIR);
     let result = (|| -> Result<()> {
         for saved in &manifest.saved {
@@ -513,7 +562,25 @@ fn put_back(exe_dir: &Path, manifest: &BackupManifest) -> Result<()> {
             let here = exe_dir.join(name);
             remove_any(&here).with_context(|| format!("cannot remove {}", here.display()))?;
         }
-        std::fs::remove_dir_all(&dir).with_context(|| format!("cannot remove {}", dir.display()))
+        let entries = std::fs::read_dir(&dir).and_then(|e| e.collect::<Result<Vec<_>, _>>());
+        for entry in entries.with_context(|| format!("{}", dir.display()))? {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == BACKUP_MANIFEST {
+                continue;
+            }
+            if keep && !half_written(&name) {
+                let kept = exe_dir.join(KEPT_DIR);
+                std::fs::create_dir_all(&kept)
+                    .and_then(|()| std::fs::rename(entry.path(), free_name(&kept.join(name))))
+            } else {
+                remove_any(&entry.path())
+            }
+            .with_context(|| format!("cannot move {}", entry.path().display()))?;
+        }
+        // Last: without it the folder is no backup any more.
+        std::fs::remove_file(dir.join(BACKUP_MANIFEST))
+            .and_then(|()| std::fs::remove_dir(&dir))
+            .with_context(|| format!("cannot remove {}", dir.display()))
     })();
     result.with_context(|| {
         format!(
@@ -522,16 +589,6 @@ fn put_back(exe_dir: &Path, manifest: &BackupManifest) -> Result<()> {
             dir.display()
         )
     })
-}
-
-/// Put back what [`backup`] saved, remove what was not there before, and
-/// remove [`BACKUP_DIR`]. `allowed` is the names the manifest's route writes;
-/// the whole manifest is checked before anything is deleted.
-pub fn restore(exe_dir: &Path, allowed: &BTreeSet<String>) -> Result<()> {
-    match validated(exe_dir, allowed)? {
-        Some(manifest) => put_back(exe_dir, &manifest),
-        None => Ok(()),
-    }
 }
 
 /// The last lines of the install log, for an error.
@@ -543,7 +600,26 @@ fn tail(log: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-fn run_script(package_dir: &Path, log: &Path, args: &[&std::ffi::OsStr]) -> Result<ExitStatus> {
+/// `install.sh` deletes a folder as `name/`, which empties the folder behind a
+/// link in its place. So links go first, and what they lead to stays.
+fn unlink_folders(exe_dir: &Path) -> Result<()> {
+    for name in installed_names(exe_dir) {
+        let path = exe_dir.join(name);
+        if is_link(&path) {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("cannot remove {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn run_script(
+    package_dir: &Path,
+    exe_dir: &Path,
+    log: &Path,
+    args: &[&std::ffi::OsStr],
+) -> Result<ExitStatus> {
+    use std::os::unix::process::CommandExt;
     if let Some(parent) = log.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("{}", parent.display()))?;
     }
@@ -554,8 +630,19 @@ fn run_script(package_dir: &Path, log: &Path, args: &[&std::ffi::OsStr]) -> Resu
         .with_context(|| format!("{}", log.display()))?;
     let err = out.try_clone()?;
     let script = package_dir.join("install.sh");
-    Command::new("bash")
+    unlink_folders(exe_dir)?;
+    let mut command = Command::new("bash");
+    // SAFETY: prctl is async-signal-safe, and nothing is allocated.
+    unsafe {
+        command.pre_exec(|| {
+            // Alone it would go on in a folder that the next run works in.
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    command
         .arg(&script)
+        .arg(exe_dir)
         .args(args)
         .stdin(Stdio::null())
         .stdout(out)
@@ -575,14 +662,13 @@ pub fn run_install(
     log: &Path,
 ) -> Result<()> {
     let args = [
-        exe_dir.as_os_str(),
         route.as_str().as_ref(),
         "--model".as_ref(),
         model.as_str().as_ref(),
         "--renodx".as_ref(),
         "--no-lumenite".as_ref(),
     ];
-    let failure = match run_script(package_dir, log, &args) {
+    let failure = match run_script(package_dir, exe_dir, log, &args) {
         Ok(status) if status.success() => return Ok(()),
         Ok(status) => format!("DLSSNR-AMD's install.sh failed ({status})"),
         Err(e) => format!("{e:#}"),
@@ -601,7 +687,7 @@ pub fn run_install(
 
 /// Upstream's `install.sh <exe dir> remove`.
 pub fn run_remove(package_dir: &Path, exe_dir: &Path, log: &Path) -> Result<()> {
-    let status = run_script(package_dir, log, &[exe_dir.as_os_str(), "remove".as_ref()])?;
+    let status = run_script(package_dir, exe_dir, log, &["remove".as_ref()])?;
     if !status.success() {
         bail!(
             "DLSSNR-AMD's install.sh remove failed ({status}); the log ({}) ends with:\n{}",
@@ -687,8 +773,7 @@ pub fn verify_as(
 
 /// Back up, run `install.sh`, and keep the person's settings and added files
 /// from an earlier install. On failure `install.sh`'s partial files are gone,
-/// the person's `dlssnr-amd.ini` is back, and their [`HOST_INIS`] and added
-/// files wait for the next try; the backup is left for the caller.
+/// theirs wait for the next try, and the backup is left for the caller.
 fn install(
     ctx: &Context,
     key: &str,
@@ -699,40 +784,47 @@ fn install(
     let files = files_for(package_dir, entry)?;
     let log = log_file(ctx, key);
     let before = Before::find(ctx, key, exe_dir, entry);
+    bring_along(ctx, key, exe_dir, &log)?;
     backup(exe_dir, &files, &entry.package, entry.route)?;
-    let backup_dir = exe_dir.join(BACKUP_DIR);
-    // The ini holds the settings for this mod unless it is one from before the
-    // first install (that one is saved and comes back on disable).
-    let ini_is_ours = read_backup(exe_dir)?
-        .is_some_and(|m| !m.installed.is_empty() || m.absent.iter().any(|a| a == INI));
-    let ini = exe_dir.join(INI);
-    let kept = backup_dir.join(KEPT_INI);
-    // After an install that did not finish, theirs is what that one kept.
-    let kept_before = unfinished(exe_dir) && kept.is_file();
-    if ini_is_ours && !kept_before && std::fs::symlink_metadata(&ini).is_ok_and(|m| m.is_file()) {
-        std::fs::copy(&ini, &kept).with_context(|| format!("cannot keep {}", ini.display()))?;
-    }
-    // `install.sh` replaces these files and deletes these folders whole, so
-    // without this it must not run.
-    set_inis_aside(exe_dir)?;
-    set_added_aside(exe_dir, before.as_ref(), package_dir, &files, entry.route)?;
-    let installed = run_install(package_dir, exe_dir, entry.route, entry.model, &log);
-    // Whether or not it worked: a failed run removed the ini with the rest.
-    let kept_back = if kept.is_file() {
-        std::fs::rename(&kept, &ini)
-            .with_context(|| format!("cannot put back your {}", ini.display()))
-    } else {
-        Ok(())
-    };
-    installed?;
-    kept_back?;
+    set_aside(exe_dir, before.as_ref(), package_dir, &files, entry.route)?;
+    run_install(package_dir, exe_dir, entry.route, entry.model, &log)?;
     use_proxy(exe_dir, entry)?;
-    apply_menu_key(ctx, exe_dir)?;
     record_installed(exe_dir, &files)?;
     let old_files = before.as_ref().map_or(&[][..], |b| &b.files);
     put_inis_back(exe_dir, old_files, &log);
+    apply_menu_key(ctx, exe_dir)?;
     put_added_back(exe_dir, before.is_some(), &log);
+    // Stays when something in it could not go back.
+    let _ = std::fs::remove_dir(exe_dir.join(KEPT_DIR));
     apply_optiscaler_key(exe_dir, entry.route)
+}
+
+/// The executable moved: what waits in its old folder comes along, and the
+/// entry says so, wherever this install ends. On another drive, or when this
+/// folder has an install of its own, it stays where it is.
+fn bring_along(ctx: &Context, key: &str, exe_dir: &Path, log: &Path) -> Result<()> {
+    let Some(old) = state::get(&ctx.config_dir, key)? else {
+        return Ok(());
+    };
+    let (from, to) = (old.install_dir.join(KEPT_DIR), exe_dir.join(KEPT_DIR));
+    if from == to || !there(&from) {
+        return Ok(());
+    }
+    if holds_ours(exe_dir) || std::fs::rename(&from, &to).is_err() {
+        note(
+            log,
+            &format!(
+                "what you changed in the mod before stays in {}",
+                from.display()
+            ),
+        );
+        return Ok(());
+    }
+    let here = Entry {
+        install_dir: exe_dir.to_path_buf(),
+        ..old
+    };
+    state::put(&ctx.config_dir, key, &here)
 }
 
 /// The package behind the install that is about to be replaced.
@@ -762,10 +854,13 @@ impl Before {
     }
 }
 
-/// Move what the person put into the mod's folders to where it waits: every
-/// file that is not the one the package before copied there. Without that
-/// package, every file the new one has no name for.
-fn set_added_aside(
+/// Move what is the person's to where it waits: the [`INIS`], every file in the
+/// mod's folders that is not the one a package copied there, and a file beside
+/// the executable that they put in the place of the mod's. When the package
+/// before is gone, every file in the folders that is not the new one's.
+/// `install.sh` replaces or deletes all of these, so without this it must not
+/// run.
+fn set_aside(
     exe_dir: &Path,
     before: Option<&Before>,
     package_dir: &Path,
@@ -773,45 +868,95 @@ fn set_added_aside(
     route: Route,
 ) -> Result<()> {
     let listed = installed_names(exe_dir);
-    let installed = read_backup(exe_dir)?.is_some_and(|m| !m.installed.is_empty());
-    let old_files = before.map_or(&[][..], |b| &b.files);
-    let folders: BTreeSet<&str> = old_files
-        .iter()
-        .chain(files)
-        // A folder from before the first install is in the backup.
-        .filter(|f| f.dir && (installed || listed.contains(&f.name)))
-        .map(|f| f.name.as_str())
-        .collect();
-    let new_package;
-    let known = match before {
-        Some(before) => &before.in_folders,
-        None => {
-            new_package = package::folder_files(package_dir, route)?;
-            &new_package
-        }
+    let (saved, absent, installed) = read_backup(exe_dir)?
+        .map(|m| (m.saved, m.absent, m.installed))
+        .unwrap_or_default();
+    // What is from before the first install is in the backup, or back already.
+    let ours = |name: &str| {
+        listed.contains(name)
+            || absent.iter().any(|a| a == name)
+            || (!installed.is_empty() && saved.iter().any(|s| s.path == name))
     };
+    let new_package = package::folder_files(package_dir, route)?;
     let theirs = |relative: &Path, path: &Path| {
         let name = relative.to_string_lossy().to_ascii_lowercase();
-        if package::made_here(&name) {
-            return false;
-        }
-        match known.get(&name) {
-            Some(source) => {
-                before.is_some()
-                    && !(std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-                        && same_bytes(path, source))
-            }
-            None => true,
-        }
+        let copied = |from: &BTreeMap<String, PathBuf>| {
+            !is_link(path) && from.get(&name).is_some_and(|source| copy_of(path, source))
+        };
+        !package::made_here(&name)
+            && !copied(&new_package)
+            && !before.is_some_and(|before| copied(&before.in_folders))
     };
-    for folder in folders {
-        // A link in the folder's place is only unlinked by `install.sh`.
-        if std::fs::symlink_metadata(exe_dir.join(folder)).is_ok_and(|m| m.is_dir()) {
+    let old_files = before.map_or(&[][..], |b| &b.files);
+    let all: Vec<&RouteFile> = old_files.iter().chain(files).collect();
+    let folders: BTreeSet<&str> = all
+        .iter()
+        .filter(|f| f.dir)
+        .map(|f| f.name.as_str())
+        .collect();
+    for folder in folders.into_iter().filter(|name| ours(name)) {
+        let here = exe_dir.join(folder);
+        if is_link(&here) {
+            move_one_aside(exe_dir, Path::new(folder))
+        } else if here.is_dir() {
             move_aside(exe_dir, Path::new(folder), &theirs)
-                .with_context(|| format!("cannot keep the files you added to {folder}"))?;
+        } else {
+            Ok(())
+        }
+        .with_context(|| format!("cannot keep the files you added to {folder}"))?;
+    }
+    let copies: BTreeSet<&str> = all
+        .iter()
+        .filter(|f| !f.dir && f.source.is_some())
+        .map(|f| f.name.as_str())
+        .chain(installed.keys().map(String::as_str))
+        // `install.sh` writes it whatever name OptiScaler gets.
+        .chain(["dxgi.dll"])
+        .collect();
+    for name in copies.into_iter().filter(|name| ours(name)) {
+        let here = exe_dir.join(name);
+        if INIS.contains(&name) || !there(&here) {
+            continue;
+        }
+        let replaced = match installed.get(name) {
+            Some(hash) => !crate::updater::sha256_file(&here).is_ok_and(|now| &now == hash),
+            None => !listed.contains(name),
+        };
+        let mut sources = all.iter();
+        if replaced
+            && !sources.any(|f| f.source.as_deref().is_some_and(|s| copy_of(&here, s)))
+            && !same_bytes(&here, &exe_dir.join(BACKUP_DIR).join(name))
+        {
+            move_one_aside(exe_dir, Path::new(name))
+                .with_context(|| format!("cannot keep your {name}"))?;
         }
     }
+    for name in INIS.into_iter().filter(|name| ours(name)) {
+        set_ini_aside(exe_dir, name).with_context(|| format!("cannot keep your {name}"))?;
+    }
     Ok(())
+}
+
+/// Move one of the [`INIS`] to where it waits. When one waits already, from an
+/// install that was cut off, that one goes back; this one may be the package's
+/// or newer than it, and stays as `<name>.old`.
+fn set_ini_aside(exe_dir: &Path, name: &str) -> std::io::Result<()> {
+    let here = exe_dir.join(name);
+    let mut to = waiting(exe_dir, name);
+    if !there(&here) || same_bytes(&here, &to) {
+        return Ok(());
+    }
+    if there(&to) {
+        to = free_name(&to.with_extension("old"));
+    }
+    std::fs::create_dir_all(exe_dir.join(KEPT_DIR))?;
+    // A link may not lead there from another folder.
+    if is_link(&here)
+        && std::fs::read(&here).is_ok_and(|bytes| crate::cache::write(&to, &bytes).is_ok())
+    {
+        return Ok(());
+    }
+    std::fs::rename(here, to)
 }
 
 /// Move the files in `folder` (relative to `exe_dir`) that are `theirs` to
@@ -827,20 +972,24 @@ fn move_aside(
         if entry.file_type()?.is_dir() {
             move_aside(exe_dir, &relative, theirs)?;
         } else if theirs(&relative, &entry.path()) {
-            let waiting = exe_dir.join(BACKUP_DIR).join(ADDED);
-            std::fs::create_dir_all(waiting.join(folder))?;
-            // One may wait there already, from an install that did not finish.
-            std::fs::rename(entry.path(), free_name(&waiting.join(&relative)))?;
+            move_one_aside(exe_dir, &relative)?;
         }
     }
     Ok(())
+}
+
+fn move_one_aside(exe_dir: &Path, relative: &Path) -> std::io::Result<()> {
+    let waiting = exe_dir.join(KEPT_DIR).join(ADDED).join(relative);
+    std::fs::create_dir_all(waiting.parent().unwrap_or(&waiting))?;
+    // One may wait there already, from an install that did not finish.
+    std::fs::rename(exe_dir.join(relative), free_name(&waiting))
 }
 
 /// `path`, or with the first number after it that makes it a new name.
 fn free_name(path: &Path) -> PathBuf {
     let mut free = path.to_path_buf();
     let mut number = 0;
-    while std::fs::symlink_metadata(&free).is_ok() {
+    while there(&free) {
         number += 1;
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{number}"));
@@ -850,11 +999,11 @@ fn free_name(path: &Path) -> PathBuf {
 }
 
 /// Move the waiting files into the folders just installed. One whose name the
-/// package has, or that cannot go back, stays in [`BACKUP_DIR`], and the log
+/// package has, or that cannot go back, stays in [`KEPT_DIR`], and the log
 /// says so. So do all of them when the package before is not `known`: they may
 /// be its files.
 fn put_added_back(exe_dir: &Path, known: bool, log: &Path) {
-    let waiting = exe_dir.join(BACKUP_DIR).join(ADDED);
+    let waiting = exe_dir.join(KEPT_DIR).join(ADDED);
     if !waiting.exists() {
         return;
     }
@@ -866,7 +1015,7 @@ fn put_added_back(exe_dir: &Path, known: bool, log: &Path) {
             return;
         }
     }
-    let mut kept = free_name(&exe_dir.join(BACKUP_DIR).join(ADDED_OLD));
+    let mut kept = free_name(&exe_dir.join(KEPT_DIR).join(ADDED_OLD));
     if std::fs::rename(&waiting, &kept).is_err() {
         kept = waiting;
     }
@@ -875,7 +1024,7 @@ fn put_added_back(exe_dir: &Path, known: bool, log: &Path) {
             log,
             &format!(
                 "the package that installed the mod before is gone, so files in its folders that \
-                 the new one does not have were moved to {}; put back the ones you added",
+                 are not the new one's were moved to {}; put back the ones you added or changed",
                 kept.display()
             ),
         );
@@ -894,7 +1043,7 @@ fn put_added_back(exe_dir: &Path, known: bool, log: &Path) {
 
 /// Move back what waits in `folder` (relative), and list in `left` what stays.
 fn move_back(exe_dir: &Path, folder: &Path, left: &mut Vec<PathBuf>) {
-    let waiting = exe_dir.join(BACKUP_DIR).join(ADDED).join(folder);
+    let waiting = exe_dir.join(KEPT_DIR).join(ADDED).join(folder);
     let Ok(entries) = std::fs::read_dir(waiting).and_then(|e| e.collect::<Result<Vec<_>, _>>())
     else {
         left.push(folder.to_path_buf());
@@ -929,6 +1078,10 @@ fn place(exe_dir: &Path, relative: &Path, from: &Path) -> std::io::Result<bool> 
             std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) && same_bytes(from, &to);
         return Ok(same);
     }
+    // Beside the executable it took the place of a file the mod no longer has.
+    if dir == exe_dir {
+        return Ok(false);
+    }
     std::fs::rename(from, &to)?;
     Ok(true)
 }
@@ -948,45 +1101,26 @@ fn named(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
         .map_or(exact, |e| e.path())
 }
 
-/// Where the person's copy of one of [`HOST_INIS`] waits while `install.sh`
-/// runs.
+/// Where the person's copy of one of the [`INIS`] waits.
 fn waiting(exe_dir: &Path, name: &str) -> PathBuf {
-    exe_dir.join(BACKUP_DIR).join(format!("{name}.user"))
+    exe_dir.join(KEPT_DIR).join(format!("{name}.user"))
 }
 
 /// Whether an install that did not finish left the person's inis or added
 /// files waiting. The inis in the game folder are not theirs then.
 fn unfinished(exe_dir: &Path) -> bool {
-    HOST_INIS.iter().any(|name| waiting(exe_dir, name).exists())
-        || exe_dir.join(BACKUP_DIR).join(ADDED).exists()
+    INIS.iter().any(|name| there(&waiting(exe_dir, name)))
+        || there(&exe_dir.join(KEPT_DIR).join(ADDED))
 }
 
-/// Copy the [`HOST_INIS`] of an earlier install to where they wait.
-fn set_inis_aside(exe_dir: &Path) -> Result<()> {
-    let listed = installed_names(exe_dir);
-    for name in HOST_INIS {
-        let copy = waiting(exe_dir, name);
-        if !listed.contains(name) || copy.exists() {
-            continue;
-        }
-        let kept = match std::fs::read(exe_dir.join(name)) {
-            Ok(bytes) => crate::cache::write(&copy, &bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        };
-        kept.with_context(|| format!("cannot keep your {name}"))?;
-    }
-    Ok(())
-}
-
-/// Bring the person's changes from the waiting [`HOST_INIS`] into the fresh
-/// ones. `before` is the files of the package that wrote the old ones. An ini
-/// this fails for is no reason to go without the mod: the fresh one stays as
-/// it is, the person's becomes `<name>.old`, and the log says so.
+/// Bring the person's changes from the waiting [`INIS`] into the fresh ones.
+/// `before` is the files of the package that wrote the old ones. An ini this
+/// fails for is no reason to go without the mod: the fresh one stays as it is,
+/// the person's becomes `<name>.old`, and the log says so.
 fn put_inis_back(exe_dir: &Path, before: &[RouteFile], log: &Path) {
-    for name in HOST_INIS {
+    for name in INIS {
         let theirs = waiting(exe_dir, name);
-        if !theirs.exists() {
+        if !there(&theirs) {
             continue;
         }
         let file = before.iter().find(|f| f.name == name);
@@ -995,7 +1129,7 @@ fn put_inis_back(exe_dir: &Path, before: &[RouteFile], log: &Path) {
                 let _ = std::fs::remove_file(&theirs);
             }
             Err(e) => {
-                let old = theirs.with_extension("old");
+                let old = free_name(&theirs.with_extension("old"));
                 let _ = std::fs::rename(&theirs, &old);
                 note(
                     log,
@@ -1010,18 +1144,23 @@ fn put_inis_back(exe_dir: &Path, before: &[RouteFile], log: &Path) {
 }
 
 /// Bring what the person changed in `theirs` into the fresh file in `exe_dir`:
-/// OptiScaler.ini value by value, because each version has other keys, and
-/// ReShade's files whole. `before` is the file as the old package has it.
+/// OptiScaler.ini value by value, because each version has other keys, and the
+/// others whole, by a rename that a full disk does not stop. `before` is the
+/// file as the old package has it; the mod's own ini is in no package.
 fn carry_over(name: &str, theirs: &Path, before: Option<PathBuf>, exe_dir: &Path) -> Result<()> {
+    let here = exe_dir.join(name);
+    if name == INI {
+        return Ok(std::fs::rename(theirs, here)?);
+    }
     let before = before.context("the package that installed it is gone")?;
     if same_bytes(theirs, &before) {
         return Ok(());
     }
-    let here = exe_dir.join(name);
-    let mut new = ini_text(theirs)?;
-    if name == OPTISCALER_INI {
-        new = with_their_values(&ini_text(&here)?, &new, &ini_text(&before)?);
+    let theirs_text = ini_text(theirs)?;
+    if name != OPTISCALER_INI {
+        return Ok(std::fs::rename(theirs, here)?);
     }
+    let new = with_their_values(&ini_text(&here)?, &theirs_text, &ini_text(&before)?);
     crate::cache::write(&here, new.as_bytes())
 }
 
@@ -1424,17 +1563,21 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
             req.executable
         );
     }
-    // Refused before anything is written: one install per game, one route.
-    if let Some(previous) = read_backup(&dir)? {
-        if previous.route != route {
-            bail!(
-                "neural rendering is installed in {} with the {} route; turn it off before choosing another",
-                dir.display(),
-                previous.route
-            );
-        }
+    // Refused before anything is written: one install per game, one route. What
+    // waits from a paused install is of its route too.
+    let old = entry_of(ctx, req.key, req.game_dir)?;
+    let backup = read_backup(&dir)?.map(|backup| backup.route);
+    let waits = old
+        .as_ref()
+        .filter(|old| there(&old.install_dir.join(KEPT_DIR)));
+    let previous = backup.or(waits.map(|old| old.route));
+    if let Some(previous) = previous.filter(|previous| *previous != route) {
+        bail!(
+            "neural rendering is set up for {name} with the {previous} route; turn it off before \
+             choosing another. That deletes what you changed in the mod or added to it"
+        );
     }
-    if let Some(old) = state::get(&ctx.config_dir, req.key)? {
+    if let Some(old) = &old {
         if old.install_dir != dir && holds_ours(&old.install_dir) {
             bail!(
                 "neural rendering for {name} is installed in {}; turn it off before installing it in {}",
@@ -1443,9 +1586,10 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
             );
         }
     }
-    // Only a backup this call starts is rolled back on failure: an earlier
-    // one belongs to the install already there.
-    let fresh = std::fs::symlink_metadata(dir.join(BACKUP_DIR)).is_err();
+    // On failure an install that is recorded stays for the next launch to
+    // repair. No launch does that for one that was cut off before.
+    let earlier = has_backup(&dir);
+    let recorded = earlier && old.is_some();
     let arch = if detected.bits == 32 {
         Arch::I686
     } else {
@@ -1489,9 +1633,8 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
         install_dir: dir.clone(),
         proxy: state::proxy(&ctx.config_dir, req.key)?.filter(|_| route == Route::Optiscaler),
     };
-    let allowed = allowed_names(ctx, &package_dir, route)?;
     let undo = |error: anyhow::Error| -> anyhow::Error {
-        if !fresh {
+        if recorded {
             return error.context(format!(
                 "the earlier install in {} was not removed and your files are still kept in {}; \
                  the next launch installs it again, or turn neural rendering off",
@@ -1499,7 +1642,9 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
                 dir.join(BACKUP_DIR).display()
             ));
         }
-        if let Err(e) = restore(&dir, &allowed) {
+        // What waited from a paused install may be back in place.
+        let keep = earlier || old.is_some();
+        if let Err(e) = take_out(ctx, req.key, &dir, Some(&entry), keep) {
             return error.context(format!("{e:#}"));
         }
         error
@@ -1508,9 +1653,6 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
         return Err(undo(error));
     }
     if let Err(error) = state::record(&ctx.config_dir, req.key, &entry, &newly) {
-        if fresh {
-            let _ = run_remove(&package_dir, &dir, &log_file(ctx, req.key));
-        }
         return Err(undo(error));
     }
     let mut warnings = hardware::check(&ctx.drm).warnings;
@@ -1528,37 +1670,91 @@ fn enable_with(ctx: &Context, req: &EnableRequest, found: &[Detection]) -> Resul
 }
 
 /// Turn neural rendering off for a game: `install.sh remove`, the person's
-/// files back, the entry forgotten. Any error leaves the entry in place.
+/// files back, what waits in [`KEPT_DIR`] deleted, the entry forgotten. Any
+/// error leaves the entry in place.
 pub fn disable(ctx: &Context, key: &str, game_dir: &Path, executable: &str) -> Result<()> {
     let _lock = lock(ctx, key)?;
-    disable_locked(ctx, key, game_dir, executable)
+    let entry = entry_of(ctx, key, game_dir)?;
+    // Without its recipe only the entry knows the folder.
+    let now = (!executable.is_empty()).then(|| exe_dir(game_dir, executable));
+    let dirs = mod_dirs(entry.as_ref(), now);
+    take_out_all(ctx, key, &dirs, entry.as_ref(), false)?;
+    for dir in dirs {
+        let kept = dir.join(KEPT_DIR);
+        remove_any(&kept).with_context(|| format!("cannot remove {}", kept.display()))?;
+    }
+    state::forget(&ctx.config_dir, key)
 }
 
-fn disable_locked(ctx: &Context, key: &str, game_dir: &Path, executable: &str) -> Result<()> {
-    let entry = state::get(&ctx.config_dir, key)?;
-    let dir = entry
-        .as_ref()
-        .map(|e| e.install_dir.clone())
-        .unwrap_or_else(|| exe_dir(game_dir, executable));
-    take_out(ctx, key, &dir, entry.as_ref())?;
-    state::forget(&ctx.config_dir, key)
+/// The entry of a game. When its folder was moved with the mod in it or with
+/// what waits, the entry follows: the executable may be elsewhere in it now.
+fn entry_of(ctx: &Context, key: &str, game_dir: &Path) -> Result<Option<Entry>> {
+    let Some(mut entry) = state::get(&ctx.config_dir, key)? else {
+        return Ok(None);
+    };
+    let old = entry.install_dir.clone();
+    if !there(&old) {
+        let inside = old.ancestors().filter_map(|a| old.strip_prefix(a).ok());
+        let now = inside
+            .map(|inside| game_dir.join(inside).components().collect::<PathBuf>())
+            .find(|dir| has_backup(dir) || there(&dir.join(KEPT_DIR)));
+        if let Some(now) = now {
+            entry.install_dir = now;
+            // Not written, it is found again the next time.
+            let _ = state::put(&ctx.config_dir, key, &entry);
+        }
+    }
+    Ok(Some(entry))
+}
+
+/// Where the mod may be: the folder it was installed in, and the one the
+/// executable is in `now`, when the game was moved or copied with it.
+fn mod_dirs(entry: Option<&Entry>, now: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = entry.map(|e| e.install_dir.clone()).into_iter().collect();
+    dirs.extend(now.filter(|now| !dirs.contains(now)));
+    dirs
+}
+
+/// [`take_out`] in each of the [`mod_dirs`].
+fn take_out_all(
+    ctx: &Context,
+    key: &str,
+    dirs: &[PathBuf],
+    entry: Option<&Entry>,
+    keep: bool,
+) -> Result<()> {
+    for dir in dirs {
+        // A copy of the game has a backup that names its install.
+        let entry = entry.filter(|e| &e.install_dir == dir || !e.install_dir.is_dir());
+        take_out(ctx, key, dir, entry, keep)?;
+    }
+    Ok(())
 }
 
 /// Whether a folder holds any of Ferestre's install or backup.
 fn holds_ours(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir.join(INSTALL_MANIFEST)).is_ok()
-        || std::fs::symlink_metadata(dir.join(BACKUP_DIR)).is_ok()
+    there(&dir.join(INSTALL_MANIFEST)) || has_backup(dir)
 }
 
 /// `install.sh remove` in `dir` and the person's files back, leaving the
 /// state alone. `entry` names the package and route; without one the backup
-/// manifest does.
-fn take_out(ctx: &Context, key: &str, dir: &Path, entry: Option<&Entry>) -> Result<()> {
+/// manifest does. With `keep`, for whatever the person did not ask for, what
+/// they changed or added waits in [`KEPT_DIR`].
+fn take_out(ctx: &Context, key: &str, dir: &Path, entry: Option<&Entry>, keep: bool) -> Result<()> {
+    if !has_backup(dir) {
+        // The empty folder of a run that was cut off.
+        let _ = remove_any(&dir.join(BACKUP_DIR));
+    }
     if !dir.is_dir() || !holds_ours(dir) {
         return Ok(());
     }
     let (version, arches, route) = match entry {
-        Some(e) => (e.package.clone(), vec![e.arch], e.route),
+        Some(e) => {
+            // An Enable with another route that was cut off left its own backup.
+            let backup = read_backup(dir).ok().flatten();
+            let route = backup.map_or(e.route, |m| m.route);
+            (e.package.clone(), vec![e.arch], route)
+        }
         None => match read_backup(dir)? {
             Some(m) => (m.package, Arch::ALL.to_vec(), m.route),
             None => return Ok(()),
@@ -1577,13 +1773,86 @@ fn take_out(ctx: &Context, key: &str, dir: &Path, entry: Option<&Entry>) -> Resu
     let allowed = allowed_names(ctx, &package_dir, route)?;
     // Checked whole before `install.sh remove` deletes anything.
     let backup = validated(dir, &allowed)?;
+    if keep {
+        let before = Before {
+            files: package::route_files(&package_dir, route)?,
+            in_folders: package::folder_files(&package_dir, route)?,
+        };
+        set_aside(dir, Some(&before), &package_dir, &[], route)?;
+    }
     if dir.join(INSTALL_MANIFEST).exists() {
         run_remove(&package_dir, dir, &log_file(ctx, key))?;
     }
     if let Some(manifest) = backup {
-        put_back(dir, &manifest)?;
+        put_back(dir, &manifest, keep)?;
     }
     Ok(())
+}
+
+/// Move [`KEPT_DIR`] out of the game's folder, where an anti-cheat may look, to
+/// a new folder that nothing brings back or deletes. `None` when none is there.
+fn move_out(ctx: &Context, key: &str, dir: &Path) -> Result<Option<PathBuf>> {
+    let kept = dir.join(KEPT_DIR);
+    if !there(&kept) {
+        return Ok(None);
+    }
+    let all = ctx.root.join("kept");
+    let to = free_name(&all.join(safe_key(key)));
+    let moved = std::fs::create_dir_all(&all).and_then(|()| {
+        // The game may be on another drive.
+        std::fs::rename(&kept, &to).or_else(|_| {
+            copy_tree(&kept, &to)
+                .and_then(|()| flush(&to))
+                .inspect_err(|_| {
+                    let _ = remove_any(&to);
+                })?;
+            // All of it is there now, so what cannot be deleted is no loss.
+            let _ = remove_any(&kept);
+            Ok(())
+        })
+    });
+    moved.with_context(|| format!("cannot move {} to {}", kept.display(), to.display()))?;
+    Ok(Some(to))
+}
+
+/// Write the drive `path` is on out, so that a full one is an error here.
+fn flush(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the descriptor belongs to `file`, which outlives the call.
+    if unsafe { libc::syncfs(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Where the person's files of a game wait: beside the paused install of
+/// `entry`, and where they went from a game with an anti-cheat.
+pub fn kept(ctx: &Context, key: &str, entry: Option<&Entry>) -> Vec<PathBuf> {
+    let beside = entry.map(|e| e.install_dir.join(KEPT_DIR));
+    let mut dirs: Vec<PathBuf> = beside.into_iter().filter(|dir| dir.is_dir()).collect();
+    let key = safe_key(key);
+    let out = std::fs::read_dir(ctx.root.join("kept"));
+    let mut out: Vec<PathBuf> = out
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // [`free_name`]
+            name.strip_prefix(&key).is_some_and(|rest| {
+                rest.is_empty()
+                    || rest
+                        .strip_prefix('.')
+                        .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+        })
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    dirs.extend(out);
+    dirs
 }
 
 /// What [`ensure_installed`] found or did before a launch.
@@ -1627,7 +1896,7 @@ fn ensure_with(
         Ok(lock) => lock,
         Err(e) => return Ensured::Skipped(format!("{e:#}")),
     };
-    let entry = match state::get(&ctx.config_dir, key) {
+    let entry = match entry_of(ctx, key, game_dir) {
         Ok(Some(entry)) if entry.enabled => entry,
         Ok(_) => return Ensured::NotEnabled,
         Err(e) => return Ensured::Skipped(format!("{e:#}")),
@@ -1637,31 +1906,50 @@ fn ensure_with(
         Err(e) => return Ensured::Skipped(format!("{e:#}")),
     };
     let dir = exe_dir(game_dir, executable);
+    let dirs = mod_dirs(Some(&entry), Some(dir.clone()));
+    let by_hand = format!(
+        "turn it off with: ferestre neural disable {key} (this deletes what you changed in it \
+         or added to it)"
+    );
     if let Some(reason) = gate_reason(&gate(found, &acknowledged)) {
-        if !holds_ours(&dir) && !holds_ours(&entry.install_dir) {
+        if !dirs
+            .iter()
+            .any(|dir| holds_ours(dir) || there(&dir.join(KEPT_DIR)))
+        {
             return Ensured::Skipped(reason);
         }
-        return match disable_locked(ctx, key, game_dir, executable) {
-            Ok(()) => Ensured::TakenOut(format!(
-                "{reason}; its files were taken out and yours put back"
-            )),
-            Err(e) => Ensured::Blocked(format!(
-                "{reason}, and its files could not be taken out: {e:#}"
-            )),
+        if let Err(e) = take_out_all(ctx, key, &dirs, Some(&entry), true) {
+            return Ensured::Blocked(format!(
+                "{reason}, and its files could not be taken out: {e:#}; {by_hand}"
+            ));
+        }
+        // The mod is out, so nothing from here on stops the game.
+        let mut done = format!("{reason}; its files were taken out and yours put back");
+        for dir in &dirs {
+            match move_out(ctx, key, dir) {
+                Ok(None) => {}
+                Ok(Some(to)) => done.push_str(&format!(
+                    "; what you changed in it or added to it is now in {}",
+                    to.display()
+                )),
+                Err(e) => {
+                    return Ensured::Skipped(format!("{done}; {e:#}; the next launch tries again"))
+                }
+            }
+        }
+        return match state::forget(&ctx.config_dir, key) {
+            Ok(()) => Ensured::TakenOut(done),
+            Err(e) => Ensured::Skipped(format!("{done}; {e:#}")),
         };
     }
     if let Some(reason) = hardware::gate(&ctx.drm) {
-        let mut taken = take_out(ctx, key, &entry.install_dir, Some(&entry));
-        if taken.is_ok() && dir != entry.install_dir {
-            taken = take_out(ctx, key, &dir, None);
-        }
-        return match taken {
+        return match take_out_all(ctx, key, &dirs, Some(&entry), true) {
             Ok(()) => Ensured::Paused(format!(
-                "{reason} It stays on for this game and comes back on a supported GPU."
+                "{reason} It stays on for this game and comes back on a supported GPU, \
+                 with what you changed in it."
             )),
             Err(e) => Ensured::Blocked(format!(
-                "{reason} Its files could not be taken out for this launch: {e:#}; \
-                 turn it off with: ferestre neural disable {key}"
+                "{reason} Its files could not be taken out for this launch: {e:#}; {by_hand}"
             )),
         };
     }
@@ -1692,7 +1980,7 @@ fn ensure_with(
     // Another DLL name: the old install comes out whole first, so a file of
     // the game's under the old name is back before the new one goes in.
     if entry.proxy != wanted && entry.install_dir == dir && holds_ours(&dir) {
-        if let Err(e) = take_out(ctx, key, &dir, Some(&entry)) {
+        if let Err(e) = take_out(ctx, key, &dir, Some(&entry), true) {
             return Ensured::Skipped(format!(
                 "OptiScaler could not be taken out to go in under another name: {e:#}"
             ));
@@ -1705,7 +1993,7 @@ fn ensure_with(
     // The executable moved to another folder: the old install comes out
     // first, so neither it nor the person's files kept beside it are lost.
     if entry.install_dir != dir && holds_ours(&entry.install_dir) {
-        if let Err(e) = take_out(ctx, key, &entry.install_dir, Some(&entry)) {
+        if let Err(e) = take_out(ctx, key, &entry.install_dir, Some(&entry), true) {
             return Ensured::Skipped(format!(
                 "the executable is now in {}, and neural rendering's earlier install in {} \
                  could not be taken out: {e:#}",
@@ -1748,7 +2036,15 @@ fn reinstall(
         install_dir: dir.to_path_buf(),
         ..entry.clone()
     };
-    install(ctx, key, &package_dir, dir, &entry)?;
+    if let Err(error) = install(ctx, key, &package_dir, dir, &entry) {
+        // Without the mod the game needs its own files back.
+        if !there(&dir.join(INSTALL_MANIFEST)) {
+            if let Err(e) = take_out(ctx, key, dir, Some(&entry), true) {
+                return Err(error.context(format!("{e:#}")));
+            }
+        }
+        return Err(error);
+    }
     state::put(&ctx.config_dir, key, &entry)?;
     Ok(entry)
 }
@@ -1899,8 +2195,9 @@ mod tests {
     }
 
     /// Emulates upstream `install.sh` at the pin: `remove` deletes what the
-    /// manifest lists; a route first removes a previous install, writes the
-    /// manifest, then the files, sets what `patch_ini.py` sets, and fails
+    /// manifest lists, the manifest first; a route first removes a previous
+    /// install, then lists each file once it is copied, a folder as `name/`,
+    /// which `rm -rf` follows when it is a link, sets what `patch_ini.py` sets, and fails
     /// after writing when the package has a `fail-with` file (as
     /// `patch_ini.py` would, part way).
     const INSTALL_SH: &str = r#"#!/bin/bash
@@ -1940,11 +2237,16 @@ case "$route" in
     [ -e "$dir/vulkan-1.dll" ] || pairs+=("$pkg/optiscaler/vulkan-1.dll|vulkan-1.dll") ;;
   *) echo "unknown route $route" >&2; exit 1 ;;
 esac
-{ for p in "${pairs[@]}"; do echo "${p#*|}"; done; echo dlssnr-amd.ini; } > "$manifest"
+echo dlssnr-amd-install.txt > "$manifest"
 for p in "${pairs[@]}"; do
   src="${p%%|*}"; dst="${p#*|}"
-  if [ -d "$src" ]; then mkdir -p "$dir/$dst"; cp -r "$src/." "$dir/$dst/"; else cp "$src" "$dir/$dst"; fi
+  if [ -d "$src" ]; then
+    mkdir -p "$dir/$dst"; cp -r "$src/." "$dir/$dst/"; echo "$dst/" >> "$manifest"
+  else
+    cp "$src" "$dir/$dst"; echo "$dst" >> "$manifest"
+  fi
 done
+echo dlssnr-amd.ini >> "$manifest"
 if [ "$route" = reshade-feeder-dx9 ] && [ -e "$pkg/vulkan/ReShadePreset-d3d9.ini" ]; then
   cp "$pkg/vulkan/ReShadePreset-d3d9.ini" "$dir/ReShadePreset.ini"
 fi
@@ -2444,9 +2746,8 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
             format!("{error:#}").contains("was not removed"),
             "{error:#}"
         );
-        assert_eq!(read(&w.game.join(INI)), b"mine");
+        assert_eq!(read(&waiting(&w.game, INI)), b"mine");
         assert_eq!(read(&w.game.join(BACKUP_DIR).join("dxgi.dll")), THEIRS);
-        assert!(!w.game.join(BACKUP_DIR).join(KEPT_INI).exists());
         assert!(w.entry().unwrap().enabled);
 
         std::fs::remove_file(&fail).unwrap();
@@ -2948,7 +3249,7 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
             w.pin("0.0.9.1", &[(OPTI_INI, fresh)]);
             w.update();
             assert_eq!(read(&w.game.join(OPTISCALER_INI)), fresh.as_bytes());
-            let old = w.game.join(BACKUP_DIR).join("OptiScaler.ini.old");
+            let old = w.game.join(KEPT_DIR).join("OptiScaler.ini.old");
             assert_eq!(read(&old), damaged);
             let log = w.log();
             assert!(log.contains("ferestre: OptiScaler.ini is"), "{log}");
@@ -3016,16 +3317,16 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
 
         // Ferestre was killed, and its install.sh ran to the end alone.
         write(&waiting(&w.game, "ReShade.ini"), b"mine=2\n");
-        write(&w.game.join(BACKUP_DIR).join(KEPT_INI), b"mine");
+        write(&waiting(&w.game, INI), b"mine");
         w.update();
         assert_eq!(read(&ini), b"mine=2\n");
         assert_eq!(read(&w.game.join(INI)), b"mine");
         assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
     }
 
-    /// The names in a folder of the backup, or none when it is not there.
-    fn kept(w: &World, folder: &str) -> Vec<String> {
-        let dir = w.game.join(BACKUP_DIR).join(folder);
+    /// The names in a folder of the kept files, or none when it is not there.
+    fn kept_in(w: &World, folder: &str) -> Vec<String> {
+        let dir = w.game.join(KEPT_DIR).join(folder);
         if dir.is_dir() {
             listing(&dir)
         } else {
@@ -3072,8 +3373,8 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
             assert_eq!(read(&lang), b"deutsch");
             assert!(!w.game.join("dlssnr-amd/optimized").exists());
             assert!(!w.game.join("dlssnr-amd/int4").exists());
-            assert_eq!(kept(&w, ADDED), Vec::<String>::new());
-            assert_eq!(kept(&w, ADDED_OLD), Vec::<String>::new());
+            assert_eq!(kept_in(&w, ADDED), Vec::<String>::new());
+            assert_eq!(kept_in(&w, ADDED_OLD), Vec::<String>::new());
             assert!(!w.log().contains("ferestre:"), "{}", w.log());
             assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
         }
@@ -3128,7 +3429,7 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         // where the person's is.
         assert_eq!(read(&folder.join("lib.dll")), b"2");
         assert_eq!(read(&folder.join("custom/README.txt")), b"how");
-        let old = w.game.join(BACKUP_DIR).join("added.old/OptiScaler");
+        let old = w.game.join(KEPT_DIR).join("added.old/OptiScaler");
         assert_eq!(read(&old.join("lib.dll")), b"swapped");
         assert_eq!(read(&old.join("Custom/readme.txt")), b"my notes");
         let log = w.log();
@@ -3143,7 +3444,7 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         w.pin("0.0.9.2", &[(LIBRARY, "3")]);
         w.update();
         assert_eq!(read(&old.join("lib.dll")), b"swapped");
-        let again = w.game.join(BACKUP_DIR).join("added.old.1/OptiScaler");
+        let again = w.game.join(KEPT_DIR).join("added.old.1/OptiScaler");
         assert_eq!(read(&again.join("lib.dll")), b"swapped again");
         assert_eq!(read(&folder.join("custom/mine/ffx/x.dll")), b"mine");
     }
@@ -3155,48 +3456,59 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         let shaders = w.game.join("reshade-shaders");
         write(&shaders.join("Mine.fx"), b"1");
         w.pin("0.0.9.1", &[("fail-with", "1")]);
-        for again in [b"2", b"3"] {
+        for _ in 0..2 {
             assert!(matches!(w.ensure(&[]), Ensured::Skipped(_)));
-            assert!(!shaders.exists());
-            write(&shaders.join("Mine.fx"), again);
+            assert_eq!(listing(&w.game), vec![KEPT_DIR, "Game.exe"]);
         }
-        // Killed after its install.sh ran: the new package's files are there.
         let new = "reshade/reshade-shaders/new.fx";
         w.pin("0.0.9.1", &[(new, "new")]);
-        write(&shaders.join("new.fx"), b"new");
+        w.update();
+        assert_eq!(listing(&shaders), vec!["Mine.fx", "new.fx", "x.fx"]);
+        assert_eq!(read(&shaders.join("Mine.fx")), b"1");
+        assert!(!w.game.join(KEPT_DIR).exists());
+
+        // Killed after its install.sh ran: the new package's files are there,
+        // one of them half.
+        let waiting = w.game.join(KEPT_DIR).join("added/reshade-shaders");
+        write(&waiting.join("Mine.fx"), b"2");
+        write(&shaders.join("new2.fx"), b"ne");
+        w.pin(
+            "0.0.9.2",
+            &[(new, "new"), (&new.replace("w.", "w2."), "new2")],
+        );
         w.update();
         assert_eq!(
             listing(&shaders),
-            vec!["Mine.fx", "Mine.fx.1", "Mine.fx.2", "new.fx", "x.fx"]
+            vec!["Mine.fx", "Mine.fx.1", "new.fx", "new2.fx", "x.fx"]
         );
-        for (name, contents) in [("Mine.fx", b"1"), ("Mine.fx.1", b"2"), ("Mine.fx.2", b"3")] {
-            assert_eq!(read(&shaders.join(name)), contents);
+        for (name, contents) in [("Mine.fx", "2"), ("Mine.fx.1", "1"), ("new2.fx", "new2")] {
+            assert_eq!(read(&shaders.join(name)), contents.as_bytes());
         }
-        assert_eq!(listing(&w.game.join(BACKUP_DIR)), vec![BACKUP_MANIFEST]);
-        // Files that still wait are reason enough to install again.
-        write(
-            &w.game.join(BACKUP_DIR).join("added/reshade-shaders/4.fx"),
-            b"4",
-        );
-        w.update();
-        assert_eq!(read(&shaders.join("4.fx")), b"4");
+        assert!(!w.game.join(KEPT_DIR).exists());
+        assert!(!w.log().contains("ferestre:"), "{}", w.log());
         assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
     }
 
     #[test]
-    fn settings_that_cannot_be_kept_stop_the_update() {
-        let w = World::new();
-        w.enable(Route::ReshadeFeeder);
-        let ini = w.game.join("ReShade.ini");
-        std::fs::remove_file(&ini).unwrap();
-        // Not a file that can be read.
-        write(&ini.join("mine"), b"mine");
-        w.pin("0.0.9.1", &[]);
-        match w.ensure(&[]) {
-            Ensured::Skipped(why) => assert!(why.contains("cannot keep your ReShade.ini"), "{why}"),
-            other => panic!("{other:?}"),
+    fn settings_that_cannot_be_read_stop_neither_an_update_nor_a_pause() {
+        for pause in [false, true] {
+            let w = World::new();
+            w.enable(Route::ReshadeFeeder);
+            let ini = w.game.join("ReShade.ini");
+            std::fs::remove_file(&ini).unwrap();
+            write(&ini.join("mine"), b"mine");
+            if pause {
+                gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                rdna4_card(&w.ctx.drm);
+            }
+            w.pin("0.0.9.1", &[]);
+            w.update();
+            assert_eq!(read(&ini), b"package ini");
+            let old = w.game.join(KEPT_DIR).join("ReShade.ini.old");
+            assert_eq!(read(&old.join("mine")), b"mine");
+            assert!(w.log().contains(&old.display().to_string()));
         }
-        assert_eq!(read(&ini.join("mine")), b"mine");
     }
 
     #[test]
@@ -3206,7 +3518,7 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         let mine = w.game.join("reshade-shaders/Mine.fx");
         write(&mine, b"mine");
         // A file where the folder they wait in would be.
-        write(&w.game.join(BACKUP_DIR).join(ADDED), b"");
+        write(&w.game.join(KEPT_DIR).join(ADDED), b"");
         w.pin("0.0.9.1", &[]);
         match w.ensure(&[]) {
             Ensured::Skipped(why) => assert!(why.contains("reshade-shaders"), "{why}"),
@@ -3222,16 +3534,21 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         w.enable(Route::ReshadeFeeder);
         let shaders = w.game.join("reshade-shaders");
         write(&shaders.join("Mine.fx"), b"mine");
+        write(&shaders.join("x.fx"), b"mine");
         std::fs::remove_dir_all(w.package_dir()).unwrap();
         w.pin("0.0.9.1", &[("reshade/reshade-shaders/x.fx", "new")]);
         w.update();
-        // Which of the two is the old package's, nobody can tell.
+        // Which of them are the old package's, nobody can tell.
         assert_eq!(listing(&shaders), vec!["x.fx"]);
         assert_eq!(
-            kept(&w, "added.old/reshade-shaders"),
-            vec!["Mine.fx", "gone.fx"]
+            kept_in(&w, "added.old/reshade-shaders"),
+            vec!["Mine.fx", "gone.fx", "x.fx"]
         );
-        assert!(w.log().contains("put back the ones you added"));
+        assert_eq!(
+            read(&w.game.join(KEPT_DIR).join("added.old/reshade-shaders/x.fx")),
+            b"mine"
+        );
+        assert!(w.log().contains("put back the ones you added or changed"));
         assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
     }
 
@@ -3260,7 +3577,7 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         w.pin("0.0.9.1", &[]);
         w.update();
         assert_eq!(read(&w.game.join("ReShade.ini")), b"package ini");
-        let old = w.game.join(BACKUP_DIR).join("ReShade.ini.old");
+        let old = w.game.join(KEPT_DIR).join("ReShade.ini.old");
         assert_eq!(read(&old), b"mine=1\n");
         let log = w.log();
         assert!(
@@ -3398,6 +3715,713 @@ exit "$(cat "$pkg/fail-with" 2>/dev/null || echo 0)"
         }
         assert!(w.game.join(INSTALL_MANIFEST).exists());
         assert!(w.entry().unwrap().enabled);
+    }
+
+    /// What a person can make their own in an install: the settings of the mod
+    /// and of what loads it, and files in the mod's folders.
+    const MINE: [(Route, [(&str, &str); 4]); 2] = [
+        (
+            Route::ReshadeFeeder,
+            [
+                (INI, "mine=1\n"),
+                ("ReShade.ini", "mine=2\n"),
+                ("reshade-shaders/Shaders/Mine.fx", "mine"),
+                ("dlssnr-amd/lang/Deutsch.txt", "mine"),
+            ],
+        ),
+        (
+            Route::Optiscaler,
+            [
+                (INI, "mine=1\n"),
+                (OPTISCALER_INI, "[Menu]\nScale=2\n"),
+                ("OptiScaler/custom/mine.dll", "mine"),
+                ("dlssnr-amd/lang/Deutsch.txt", "mine"),
+            ],
+        ),
+    ];
+
+    /// A game with a `dxgi.dll` from before, the mod, and what is [`MINE`].
+    fn personal(route: Route, mine: &[(&str, &str)]) -> World {
+        let w = World::new();
+        w.pin("0.0.9", &[(OPTI_INI, "[Menu]\nScale=auto\n")]);
+        write(&w.game.join("dxgi.dll"), THEIRS);
+        w.enable(route);
+        for (name, text) in mine {
+            write(&w.game.join(name), text.as_bytes());
+        }
+        w
+    }
+
+    fn assert_mine(dir: &Path, mine: &[(&str, &str)]) {
+        for (name, text) in mine {
+            assert_eq!(String::from_utf8_lossy(&read(&dir.join(name))), *text);
+        }
+    }
+
+    #[test]
+    fn a_pause_costs_nothing_a_person_changed_or_added() {
+        for (route, mine) in MINE {
+            let w = personal(route, &mine);
+            gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+            for _ in 0..2 {
+                assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+                assert!(!w.game.join(INSTALL_MANIFEST).exists());
+                for (name, _) in mine {
+                    assert!(!w.game.join(name).exists(), "{name}");
+                }
+            }
+            rdna4_card(&w.ctx.drm);
+            w.update();
+            assert_mine(&w.game, &mine);
+            assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+            disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+            assert_eq!(listing(&w.game), vec!["Game.exe", "dxgi.dll"]);
+            assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+        }
+    }
+
+    #[test]
+    fn another_dll_name_costs_nothing_a_person_changed_or_added() {
+        let (route, mine) = MINE[1];
+        let w = personal(route, &mine);
+        for name in ["winmm", "dxgi"] {
+            state::set_proxy(&w.ctx.config_dir, "local-game", Some(name)).unwrap();
+            w.update();
+            assert_mine(&w.game, &mine);
+            assert!(w.game.join(format!("{name}.dll")).is_file());
+            assert!(!w.game.join(KEPT_DIR).exists());
+            assert_eq!(read(&w.game.join(BACKUP_DIR).join("dxgi.dll")), THEIRS);
+            assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+        }
+    }
+
+    #[test]
+    fn a_moved_executable_costs_nothing_a_person_changed_or_added() {
+        for (route, mine) in MINE {
+            let w = personal(route, &mine);
+            let bin = w.game.join("Bin");
+            write(&bin.join("Game.exe"), &read(&w.game.join("Game.exe")));
+            let moved = || ensure_with(&w.ctx, "local-game", &w.game, "Bin/Game.exe", &[]);
+            assert!(matches!(moved(), Ensured::Reinstalled(_)));
+            assert_mine(&bin, &mine);
+            assert_eq!(listing(&w.game), vec!["Bin", "Game.exe", "dxgi.dll"]);
+            assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+            assert!(matches!(moved(), Ensured::Present(_)));
+        }
+    }
+
+    /// [`MINE`] where it waits in `kept`.
+    fn assert_kept(kept: &Path, mine: &[(&str, &str)]) {
+        for (name, text) in mine {
+            let path = match name.contains('/') {
+                true => kept.join(ADDED).join(name),
+                false => kept.join(format!("{name}.user")),
+            };
+            assert_eq!(String::from_utf8_lossy(&read(&path)), *text);
+        }
+    }
+
+    #[test]
+    fn a_new_anti_cheat_costs_nothing_a_person_changed_or_added() {
+        let eac = det("Easy Anti-Cheat", true, true);
+        let battleye = det("BattlEye", true, true);
+        for (route, mine) in MINE {
+            for paused in [false, true] {
+                let w = personal(route, &mine);
+                if paused {
+                    gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                    assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                    rdna4_card(&w.ctx.drm);
+                }
+                let out = |found: &[Detection], place: &str| {
+                    let place = w.ctx.root.join("kept").join(place);
+                    match w.ensure(found) {
+                        Ensured::TakenOut(why) => {
+                            assert!(why.ends_with(&format!(" {}", place.display())), "{why}")
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                    assert_eq!(listing(&w.game), vec!["Game.exe", "dxgi.dll"]);
+                    assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+                    assert_eq!(w.entry(), None);
+                    place
+                };
+                let first = out(std::slice::from_ref(&eac), "LOCAL-GAME");
+                assert_kept(&first, &mine);
+                // On again, by hand: the package's settings, and another place
+                // for what is changed from now on.
+                enable_with(
+                    &w.ctx,
+                    &w.req(Some(route), true),
+                    std::slice::from_ref(&eac),
+                )
+                .unwrap();
+                assert_eq!(read(&w.game.join(INI)), b"default\n");
+                write(&w.game.join(INI), b"again");
+                let second = out(&[eac.clone(), battleye.clone()], "LOCAL-GAME.1");
+                assert_eq!(read(&second.join("dlssnr-amd.ini.user")), b"again");
+                assert_kept(&first, &mine);
+                assert_eq!(kept(&w.ctx, "local-game", None), vec![first, second]);
+                assert_eq!(kept(&w.ctx, "local", None), Vec::<PathBuf>::new());
+            }
+        }
+    }
+
+    #[test]
+    fn kept_files_that_cannot_leave_the_game_do_not_stop_it() {
+        let (route, mine) = MINE[0];
+        let found = [det("BattlEye", true, true)];
+        let w = personal(route, &mine);
+        let place = w.ctx.root.join("kept");
+        write(&place, b"");
+        for _ in 0..2 {
+            match w.ensure(&found) {
+                Ensured::Skipped(why) => assert!(why.contains("tries again"), "{why}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(listing(&w.game), vec![KEPT_DIR, "Game.exe", "dxgi.dll"]);
+            assert_kept(&w.game.join(KEPT_DIR), &mine);
+        }
+        std::fs::remove_file(&place).unwrap();
+        assert!(matches!(w.ensure(&found), Ensured::TakenOut(_)));
+        assert_kept(&place.join("LOCAL-GAME"), &mine);
+        assert_eq!(listing(&w.game), vec!["Game.exe", "dxgi.dll"]);
+    }
+
+    #[test]
+    fn kept_files_go_to_another_drive_whole_or_not_at_all() {
+        use std::os::unix::fs::PermissionsExt;
+        let (route, mine) = MINE[0];
+        let found = [det("BattlEye", true, true)];
+        let Ok(drive) = tempfile::tempdir_in("/dev/shm") else {
+            return;
+        };
+        let mut w = personal(route, &mine);
+        copy_tree(&w.ctx.root, &drive.path().join("dlssnr")).unwrap();
+        w.ctx.root = drive.path().join("dlssnr");
+        let shader = w.game.join("reshade-shaders/Shaders/Mine.fx");
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(&shader, 0o000);
+        // Root reads it all the same.
+        if std::fs::read(&shader).is_err() {
+            assert!(matches!(w.ensure(&found), Ensured::Skipped(_)));
+            assert_eq!(listing(&w.ctx.root.join("kept")), Vec::<String>::new());
+            mode(
+                &w.game
+                    .join(KEPT_DIR)
+                    .join("added/reshade-shaders/Shaders/Mine.fx"),
+                0o600,
+            );
+        }
+        assert!(matches!(w.ensure(&found), Ensured::TakenOut(_)));
+        assert_eq!(listing(&w.game), vec!["Game.exe", "dxgi.dll"]);
+        mode(
+            &w.ctx
+                .root
+                .join("kept/LOCAL-GAME/added/reshade-shaders/Shaders/Mine.fx"),
+            0o600,
+        );
+        assert_kept(&w.ctx.root.join("kept/LOCAL-GAME"), &mine);
+    }
+
+    #[test]
+    fn a_paused_game_refuses_another_route_and_takes_another_folder() {
+        let (route, mine) = MINE[0];
+        let w = personal(route, &mine);
+        gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+        assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+        rdna4_card(&w.ctx.drm);
+        let error = enable_with(&w.ctx, &w.req(Some(Route::Optiscaler), false), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("deletes what you changed"), "{error}");
+        assert_kept(&w.game.join(KEPT_DIR), &mine);
+
+        let bin = w.game.join("Bin");
+        write(&bin.join("Game.exe"), &read(&w.game.join("Game.exe")));
+        let req = EnableRequest {
+            executable: "Bin/Game.exe",
+            ..w.req(Some(route), false)
+        };
+        // After a failure too, the entry says where everything is.
+        w.pin("0.0.9.1", &[("fail-with", "1")]);
+        enable_with(&w.ctx, &req, &[]).unwrap_err();
+        assert_eq!(listing(&bin), vec![KEPT_DIR, "Game.exe"]);
+        assert_kept(&bin.join(KEPT_DIR), &mine);
+        assert_eq!(w.entry().unwrap().install_dir, bin);
+        w.pin("0.0.9.1", &[]);
+        enable_with(&w.ctx, &req, &[]).unwrap();
+        assert_mine(&bin, &mine);
+        assert_eq!(listing(&w.game), vec!["Bin", "Game.exe", "dxgi.dll"]);
+        disable(&w.ctx, "local-game", &w.game, "Bin/Game.exe").unwrap();
+        assert_eq!(listing(&bin), vec!["Game.exe"]);
+    }
+
+    #[test]
+    fn an_install_that_fails_leaves_the_games_own_files() {
+        let (route, mine) = MINE[0];
+        let w = personal(route, &mine);
+        w.pin("0.0.9.1", &[("fail-with", "1")]);
+        for by_hand in [false, false, true] {
+            if by_hand {
+                enable_with(&w.ctx, &w.req(Some(route), false), &[]).unwrap_err();
+            } else {
+                assert!(matches!(w.ensure(&[]), Ensured::Skipped(_)));
+            }
+            assert_eq!(listing(&w.game), vec![KEPT_DIR, "Game.exe", "dxgi.dll"]);
+            assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+            assert_kept(&w.game.join(KEPT_DIR), &mine);
+        }
+        // One that fails after they went back in, too.
+        w.pin("0.0.9.1", &[]);
+        let settings = w.ctx.config_dir.join("settings.toml");
+        write(&settings, b"[dlssnr");
+        enable_with(&w.ctx, &w.req(Some(route), false), &[]).unwrap_err();
+        assert_eq!(listing(&w.game), vec![KEPT_DIR, "Game.exe", "dxgi.dll"]);
+        assert_eq!(read(&waiting(&w.game, INI)), b"mine=1\n");
+        std::fs::remove_file(&settings).unwrap();
+        w.update();
+        assert_mine(&w.game, &mine);
+    }
+
+    #[test]
+    fn a_copy_of_the_game_keeps_its_own_changes() {
+        let (route, mine) = MINE[0];
+        let w = personal(route, &mine);
+        let copy = w.tmp.path().join("games/Copy");
+        copy_tree(&w.game, &copy).unwrap();
+        write(&copy.join(INI), b"the copy's");
+        let ensure =
+            |found: &[Detection]| ensure_with(&w.ctx, "local-game", &copy, "Game.exe", found);
+        assert!(matches!(ensure(&[]), Ensured::Reinstalled(_)));
+        assert!(matches!(ensure(&[]), Ensured::Present(_)));
+        assert_eq!(read(&copy.join(INI)), b"the copy's");
+        assert_kept(&w.game.join(KEPT_DIR), &mine);
+        let stays = w.game.join(KEPT_DIR).display().to_string();
+        assert!(w.log().contains(&stays), "{}", w.log());
+    }
+
+    #[test]
+    fn a_game_that_was_moved_with_the_mod_is_rid_of_it() {
+        let (route, mine) = MINE[0];
+        for by_hand in [false, true] {
+            let w = personal(route, &mine);
+            let moved = w.tmp.path().join("games/Moved");
+            std::fs::rename(&w.game, &moved).unwrap();
+            if by_hand {
+                disable(&w.ctx, "local-game", &moved, "Game.exe").unwrap();
+            } else {
+                let found = [det("BattlEye", true, true)];
+                let taken = ensure_with(&w.ctx, "local-game", &moved, "Game.exe", &found);
+                assert!(matches!(taken, Ensured::TakenOut(_)), "{taken:?}");
+                assert_kept(&w.ctx.root.join("kept/LOCAL-GAME"), &mine);
+            }
+            assert_eq!(listing(&moved), vec!["Game.exe", "dxgi.dll"]);
+            assert_eq!(read(&moved.join("dxgi.dll")), THEIRS);
+            assert_eq!(w.entry(), None);
+        }
+    }
+
+    #[test]
+    fn without_its_recipe_only_the_games_own_folder_is_touched() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        // As the command does it, with the entry's folder and no executable.
+        let above = w.game.parent().unwrap().join(KEPT_DIR).join("other");
+        write(&above, b"another game's");
+        disable(&w.ctx, "local-game", &w.game, "").unwrap();
+        assert_eq!(listing(&w.game), vec!["Game.exe"]);
+        assert_eq!(read(&above), b"another game's");
+    }
+
+    #[test]
+    fn a_mod_file_the_person_replaced_is_kept() {
+        for (route, pause) in [
+            (Route::ReshadeFeeder, false),
+            (Route::ReshadeFeeder, true),
+            (Route::Optiscaler, false),
+            (Route::Optiscaler, true),
+        ] {
+            let w = personal(route, &[]);
+            write(&w.game.join("dxgi.dll"), b"newer build");
+            if pause {
+                gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+                rdna4_card(&w.ctx.drm);
+            }
+            w.update();
+            let old = w.game.join(KEPT_DIR).join("added.old/dxgi.dll");
+            assert_eq!(read(&old), b"newer build");
+            assert!(w.log().contains(&old.display().to_string()));
+            assert_eq!(read(&w.game.join(BACKUP_DIR).join("dxgi.dll")), THEIRS);
+            assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+        }
+    }
+
+    #[test]
+    fn without_the_install_list_everything_is_still_kept() {
+        for (route, mine) in MINE {
+            for pause in [false, true] {
+                let w = personal(route, &mine);
+                std::fs::remove_file(w.game.join(INSTALL_MANIFEST)).unwrap();
+                write(&w.game.join("dxgi.dll"), b"newer build");
+                if pause {
+                    gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                    assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                    assert_eq!(listing(&w.game), vec![KEPT_DIR, "Game.exe", "dxgi.dll"]);
+                    rdna4_card(&w.ctx.drm);
+                }
+                w.update();
+                assert_mine(&w.game, &mine);
+                let old = w.game.join(KEPT_DIR).join("added.old/dxgi.dll");
+                assert_eq!(read(&old), b"newer build");
+                disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+                assert_eq!(listing(&w.game), vec!["Game.exe", "dxgi.dll"]);
+                assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+            }
+        }
+    }
+
+    #[test]
+    fn a_take_out_that_was_cut_off_goes_on() {
+        let (route, mine) = MINE[0];
+        for card in [false, true] {
+            // Cut off after the first file went back, or at the very end.
+            for end in [false, true] {
+                let w = World::new();
+                write(&w.game.join("dxgi.dll"), THEIRS);
+                write(&w.game.join("reshade-shaders/Before.fx"), b"before");
+                w.enable(route);
+                for (name, text) in mine {
+                    write(&w.game.join(name), text.as_bytes());
+                }
+                let backup = w.game.join(BACKUP_DIR);
+                let manifest = read(&backup.join(BACKUP_MANIFEST));
+                gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                if end {
+                    write(&backup.join(".manifest.json.1-0.tmp"), b"{");
+                } else {
+                    write(&backup.join(BACKUP_MANIFEST), &manifest);
+                }
+                if card {
+                    rdna4_card(&w.ctx.drm);
+                    w.update();
+                    assert_mine(&w.game, &mine);
+                    assert_eq!(read(&backup.join("dxgi.dll")), THEIRS);
+                } else {
+                    assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                    assert_kept(&w.game.join(KEPT_DIR), &mine);
+                    assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+                }
+                disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+                assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+                assert_eq!(listing(&w.game.join("reshade-shaders")), vec!["Before.fx"]);
+            }
+        }
+    }
+
+    #[test]
+    fn what_an_install_that_was_cut_off_left_is_the_mods() {
+        for (route, _) in MINE {
+            let w = World::new();
+            w.enable(route);
+            // Killed while it copied the first file, which it lists after that.
+            std::fs::remove_file(w.game.join(INSTALL_MANIFEST)).unwrap();
+            let whole = read(&w.game.join("dxgi.dll"));
+            write(&w.game.join("dxgi.dll"), &whole[..whole.len() / 2]);
+            w.update();
+            assert_eq!(read(&w.game.join("dxgi.dll")), whole);
+            disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+            assert_eq!(listing(&w.game), vec!["Game.exe"]);
+        }
+    }
+
+    #[test]
+    fn a_linked_shader_folder_keeps_its_files() {
+        let (route, mine) = MINE[0];
+        for (case, listed) in [(0, true), (1, true), (2, true), (1, false)] {
+            let w = personal(route, &mine[..1]);
+            let collection = w.tmp.path().join("collection");
+            write(&collection.join("x.fx"), b"theirs");
+            let shaders = w.game.join("reshade-shaders");
+            std::fs::remove_dir_all(&shaders).unwrap();
+            std::os::unix::fs::symlink(&collection, &shaders).unwrap();
+            if !listed {
+                std::fs::remove_file(w.game.join(INSTALL_MANIFEST)).unwrap();
+            }
+            match case {
+                0 => disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap(),
+                1 => {
+                    w.pin("0.0.9.1", &[]);
+                    w.update();
+                    assert_eq!(listing(&shaders), vec!["x.fx"]);
+                    let old = w.game.join(KEPT_DIR).join("added.old/reshade-shaders");
+                    assert_eq!(std::fs::read_link(old).unwrap(), collection);
+                }
+                _ => {
+                    gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                    assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                }
+            }
+            assert_eq!(read(&collection.join("x.fx")), b"theirs");
+        }
+    }
+
+    #[test]
+    fn a_linked_ini_is_read_through_its_link() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let ini = w.game.join("ReShade.ini");
+        write(&w.game.join("../shared.ini"), b"mine=1\n");
+        std::fs::remove_file(&ini).unwrap();
+        std::os::unix::fs::symlink("../shared.ini", &ini).unwrap();
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        assert_eq!(read(&ini), b"mine=1\n");
+        assert_eq!(read(&w.game.join("../shared.ini")), b"mine=1\n");
+    }
+
+    #[test]
+    fn a_newer_ini_than_the_one_that_waits_is_kept_too() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        write(&waiting(&w.game, "ReShade.ini"), b"a=older\n");
+        write(&w.game.join("ReShade.ini"), b"a=newer\n");
+        w.update();
+        assert_eq!(read(&w.game.join("ReShade.ini")), b"a=older\n");
+        let old = w.game.join(KEPT_DIR).join("ReShade.ini.old");
+        assert_eq!(read(&old), b"a=newer\n");
+    }
+
+    #[test]
+    fn what_an_earlier_ferestre_kept_in_the_backup_outlasts_a_pause() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let old = Path::new("added.old/reshade-shaders/Mine.fx");
+        write(&w.game.join(BACKUP_DIR).join(old), b"mine");
+        gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+        assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+        assert!(!w.game.join(BACKUP_DIR).exists());
+        rdna4_card(&w.ctx.drm);
+        w.update();
+        assert_eq!(read(&w.game.join(KEPT_DIR).join(old)), b"mine");
+        disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+        assert_eq!(listing(&w.game), vec!["Game.exe"]);
+    }
+
+    #[test]
+    fn a_dxgi_dll_beside_optiscaler_under_another_name_is_kept() {
+        for pause in [false, true] {
+            let w = World::new();
+            state::set_proxy(&w.ctx.config_dir, "local-game", Some("winmm")).unwrap();
+            w.enable(Route::Optiscaler);
+            write(&w.game.join("dxgi.dll"), b"another mod's");
+            assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+            if pause {
+                gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                rdna4_card(&w.ctx.drm);
+            }
+            w.pin("0.0.9.1", &[]);
+            w.update();
+            let old = w.game.join(KEPT_DIR).join("added.old/dxgi.dll");
+            assert_eq!(read(&old), b"another mod's");
+            assert!(w.log().contains(&old.display().to_string()));
+            assert!(matches!(w.ensure(&[]), Ensured::Present(_)));
+        }
+        // Cut off before OptiScaler got its name, half of it written.
+        let w = World::new();
+        state::set_proxy(&w.ctx.config_dir, "local-game", Some("winmm")).unwrap();
+        w.enable(Route::Optiscaler);
+        std::fs::remove_file(w.game.join(INSTALL_MANIFEST)).unwrap();
+        std::fs::remove_file(w.game.join("winmm.dll")).unwrap();
+        write(&w.game.join("dxgi.dll"), b"op");
+        w.update();
+        assert!(!w.game.join(KEPT_DIR).exists());
+    }
+
+    #[test]
+    fn a_backup_cut_off_after_a_take_out_that_was_costs_the_game_nothing() {
+        let w = World::new();
+        let shaders = w.game.join("reshade-shaders");
+        write(&shaders.join("One.fx"), b"game one");
+        write(&shaders.join("Two.fx"), b"game two");
+        w.enable(Route::ReshadeFeeder);
+        let saved = read(&w.game.join(BACKUP_DIR).join(BACKUP_MANIFEST));
+        gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+        assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+        // Cut off before the manifest went, and then the backup of the next
+        // launch cannot read the second file.
+        write(&w.game.join(BACKUP_DIR).join(BACKUP_MANIFEST), &saved);
+        let two = shaders.join("Two.fx");
+        std::fs::remove_file(&two).unwrap();
+        let socket = std::os::unix::net::UnixListener::bind(&two).unwrap();
+        let files = package::route_files(&w.package_dir(), Route::ReshadeFeeder).unwrap();
+        backup(&w.game, &files, "0.0.9", Route::ReshadeFeeder).unwrap_err();
+        drop(socket);
+        std::fs::remove_file(&two).unwrap();
+        write(&two, b"game two");
+
+        disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+        assert_eq!(listing(&w.game), vec!["Game.exe", "reshade-shaders"]);
+        assert_eq!(read(&shaders.join("One.fx")), b"game one");
+        assert_eq!(read(&two), b"game two");
+    }
+
+    #[test]
+    fn a_backup_of_another_route_than_the_entrys_comes_out() {
+        for by_hand in [false, true] {
+            let w = World::new();
+            w.enable(Route::Optiscaler);
+            gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+            assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+            // What is left of an Enable with another route that was cut off.
+            let files = package::route_files(&w.package_dir(), Route::ReshadeFeeder).unwrap();
+            backup(&w.game, &files, "0.0.9", Route::ReshadeFeeder).unwrap();
+            if by_hand {
+                disable(&w.ctx, "local-game", &w.game, "Game.exe").unwrap();
+            } else {
+                let taken = w.ensure(&[det("BattlEye", true, true)]);
+                assert!(matches!(taken, Ensured::TakenOut(_)), "{taken:?}");
+            }
+            assert_eq!(listing(&w.game), vec!["Game.exe"]);
+            assert_eq!(w.entry(), None);
+        }
+    }
+
+    #[test]
+    fn a_moved_game_takes_the_mod_and_what_waits_along() {
+        let (route, mine) = MINE[0];
+        for (paused, case) in [false, true]
+            .into_iter()
+            .flat_map(|p| (0..4).map(move |c| (p, c)))
+        {
+            let mut w = personal(route, &mine);
+            if paused {
+                gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+                assert!(matches!(w.ensure(&[]), Ensured::Paused(_)));
+                rdna4_card(&w.ctx.drm);
+            }
+            let moved = w.tmp.path().join("games/Moved");
+            std::fs::rename(&w.game, &moved).unwrap();
+            w.game = moved;
+            // An update put the executable in another folder as well.
+            let bin = w.game.join("Bin");
+            write(&bin.join("Game.exe"), &read(&w.game.join("Game.exe")));
+            let ensure = |found: &[Detection]| {
+                ensure_with(&w.ctx, "local-game", &w.game, "Bin/Game.exe", found)
+            };
+            match case {
+                0 => {
+                    let taken = ensure(&[det("BattlEye", true, true)]);
+                    assert!(matches!(taken, Ensured::TakenOut(_)), "{taken:?}");
+                    assert_kept(&w.ctx.root.join("kept/LOCAL-GAME"), &mine);
+                }
+                1 => disable(&w.ctx, "local-game", &w.game, "Bin/Game.exe").unwrap(),
+                2 => {
+                    assert!(matches!(ensure(&[]), Ensured::Reinstalled(_)));
+                    assert_mine(&bin, &mine);
+                }
+                _ => {
+                    let req = EnableRequest {
+                        executable: "Bin/Game.exe",
+                        ..w.req(Some(Route::Optiscaler), false)
+                    };
+                    enable_with(&w.ctx, &req, &[]).unwrap_err();
+                    let dir = w.entry().unwrap().install_dir;
+                    assert_eq!(dir.display().to_string(), w.game.display().to_string());
+                    continue;
+                }
+            }
+            assert_eq!(listing(&w.game), vec!["Bin", "Game.exe", "dxgi.dll"]);
+            assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+            if case < 2 {
+                assert_eq!(listing(&bin), vec!["Game.exe"]);
+                assert_eq!(w.entry(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_enable_that_fails_after_one_that_was_cut_off_is_undone() {
+        let (route, mine) = MINE[0];
+        // While install.sh runs, or once the person's settings are back.
+        for late in [false, true] {
+            let w = personal(route, &mine);
+            // Cut off before it was recorded.
+            state::forget(&w.ctx.config_dir, "local-game").unwrap();
+            if late {
+                write(&w.ctx.config_dir.join("settings.toml"), b"[dlssnr");
+            } else {
+                w.pin("0.0.9.1", &[("fail-with", "1")]);
+            }
+            let error = enable_with(&w.ctx, &w.req(Some(route), false), &[]).unwrap_err();
+            assert!(!format!("{error:#}").contains("next launch"), "{error:#}");
+            assert_eq!(listing(&w.game), vec![KEPT_DIR, "Game.exe", "dxgi.dll"]);
+            assert_eq!(read(&w.game.join("dxgi.dll")), THEIRS);
+            assert_kept(&w.game.join(KEPT_DIR), &mine);
+            assert_eq!(w.entry(), None);
+        }
+    }
+
+    #[test]
+    fn a_second_ini_that_is_put_aside_leaves_the_first() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let old = w.game.join(KEPT_DIR).join("ReShade.ini.old");
+        for text in ["1", "2"] {
+            write(&w.game.join("ReShade.ini"), text.as_bytes());
+            // Without the package before, an ini is only put aside.
+            std::fs::remove_dir_all(w.ctx.root.join("packages")).unwrap();
+            w.pin(&format!("0.0.9.{text}"), &[]);
+            w.update();
+        }
+        assert_eq!(read(&old), b"1");
+        assert_eq!(read(&old.with_extension("old.1")), b"2");
+    }
+
+    #[test]
+    fn a_replaced_file_that_the_mod_no_longer_has_stays_out_of_the_way() {
+        let own = "reshade/extra.dll";
+        let w = World::new();
+        w.pin("0.0.9", &[(own, "extra")]);
+        w.enable(Route::ReshadeFeeder);
+        write(&w.game.join("extra.dll"), b"mine");
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        assert!(!w.game.join("extra.dll").exists());
+        let old = w.game.join(KEPT_DIR).join("added.old/extra.dll");
+        assert_eq!(read(&old), b"mine");
+        assert!(w.log().contains(&old.display().to_string()));
+    }
+
+    #[test]
+    fn a_copy_of_the_game_comes_out_by_its_own_backup() {
+        let w = World::new();
+        w.enable(Route::ReshadeFeeder);
+        let copy = w.tmp.path().join("games/Copy");
+        copy_tree(&w.game, &copy).unwrap();
+        // The game itself has a newer package, and the older one is what the
+        // copy has.
+        w.pin("0.0.9.1", &[]);
+        w.update();
+        std::fs::remove_dir_all(w.ctx.root.join("packages/0.0.9.1-x86_64")).unwrap();
+        gpu_card(&w.ctx.drm, "0x10de", "0x2684");
+        let entry = w.entry().unwrap();
+        take_out_all(
+            &w.ctx,
+            "local-game",
+            std::slice::from_ref(&copy),
+            Some(&entry),
+            true,
+        )
+        .unwrap();
+        assert!(!holds_ours(&copy));
     }
 
     #[test]
