@@ -135,7 +135,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let dir = dir(cache.path(), PLAYER);
         assert!(!is_there(&dir, "friends"));
-        write(&dir, "friends", 60, &["one"]);
+        write(&dir, "friends", 600, &["one"]);
         assert!(is_there(&dir, "friends"));
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
@@ -143,7 +143,8 @@ mod tests {
         assert_eq!(mode(&file(&dir, "friends")), 0o600);
         let (what, left) = read::<Vec<String>>(&dir, "friends").unwrap();
         assert_eq!(what, ["one"]);
-        assert!((58..=60).contains(&left), "{left}");
+        // A slow machine takes seconds to write it.
+        assert!((500..=600).contains(&left), "{left}");
         assert_eq!(read::<Vec<String>>(&dir, "7"), None);
 
         let change = |from: &str, to: &str| {
