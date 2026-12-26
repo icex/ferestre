@@ -39,6 +39,7 @@ use ferestre_core::accounts;
 use ferestre_core::autofix;
 use ferestre_core::capability;
 use ferestre_core::catalog;
+use ferestre_core::closing::Asking;
 use ferestre_core::detached;
 use ferestre_core::http;
 use ferestre_core::install;
@@ -4795,13 +4796,13 @@ impl PrefixSession {
     /// WM_CLOSE, which is what the close button does: a game saves or asks.
     /// Not waited for here, so the grace period and a second signal both run
     /// from the moment of the first.
-    fn request_close(&self) -> Option<std::process::Child> {
+    fn request_close(self: &Arc<Self>) -> Option<Asking> {
         if self.executable.is_empty() {
             return None;
         }
-        let mut close = self.command(&self.wine);
-        close.args(["taskkill", "/IM", &self.executable]);
-        close.spawn().ok()
+        let session = Arc::clone(self);
+        let wine = move || session.command(&session.wine);
+        Asking::begin(&[&self.executable], true, wine)
     }
 
     /// End every process in the prefix.
@@ -4876,7 +4877,7 @@ impl Shared {
     /// before Wine was up, or while Proton was still making the prefix, would
     /// otherwise start a session of its own there, outside Proton, and then
     /// wait the whole grace period for it.
-    fn stop(&self, session: &PrefixSession, start: u32) -> bool {
+    fn stop(&self, session: &Arc<PrefixSession>, start: u32) -> bool {
         if !(session.running)() {
             return false;
         }
@@ -4888,10 +4889,8 @@ impl Shared {
             if now >= deadline {
                 break;
             }
-            if let Some(child) = &mut close {
-                if !matches!(child.try_wait(), Ok(None)) {
-                    close = None;
-                }
+            if close.as_mut().is_some_and(Asking::is_done) {
+                close = None;
             }
             let wait = (deadline - now).min(std::time::Duration::from_millis(200));
             state = self
@@ -4901,10 +4900,7 @@ impl Shared {
                 .0;
         }
         drop(state);
-        if let Some(mut child) = close {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(close);
         if (session.running)() {
             session.kill();
         }
@@ -9682,6 +9678,36 @@ summary = "Added by hand"
         let calls = wine.calls();
         assert!(calls.contains("taskkill"), "{calls}");
         assert!(!calls.contains("wineserver -k"), "{calls}");
+    }
+
+    /// A Store game's main program has no name in Wine.
+    #[test]
+    fn a_game_without_a_name_is_asked_by_its_number() {
+        let wine = FakeWine::new("stop-nameless");
+        let script = r#"#!/bin/sh
+echo "wine $*" >> "$(dirname "$0")/calls"
+case "$1$2" in
+taskkill/IM) exit 128;;
+tasklist*) printf '"steam.exe","32","Console","1","9 K"\r\n"","244","Console","1","9 K"\r\n';;
+esac
+"#;
+        std::fs::write(wine.scratch.root.join("wine"), script).unwrap();
+        let mut session = wine.session(std::time::Duration::from_secs(5));
+        let call_log = wine.scratch.root.join("calls");
+        Arc::get_mut(&mut session).unwrap().running = Box::new(move || {
+            !std::fs::read_to_string(&call_log).is_ok_and(|calls| calls.contains("/PID 244"))
+        });
+        let forwarding = Forwarding {
+            shared: Shared::new(),
+            installed: false,
+        };
+        forwarding.set_session(Some(session));
+        forwarding.shared.deliver(libc::SIGTERM);
+        forwarding.finish(std::time::Duration::from_secs(30));
+        assert_eq!(
+            wine.calls(),
+            "wine taskkill /IM Game.exe\nwine tasklist /FO CSV /NH\nwine taskkill /PID 244\n"
+        );
     }
 
     #[test]

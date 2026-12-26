@@ -373,10 +373,11 @@ impl Shared {
             .clone()
             .filter(|view| view.view_listening());
         let there = processes_in(Path::new("/proc"), own_uid(), &self.prefix.path);
+        let alone = is_alone(&there, &self.folder);
         let Some(found) = to_ask(there, &self.folder) else {
             return StopResult::Unavailable;
         };
-        if closing::ask(&wine, &found, view.as_deref()) {
+        if closing::ask(&wine, &found, alone, view.as_deref()) {
             StopResult::Asked
         } else {
             StopResult::Nothing
@@ -416,18 +417,28 @@ fn may_be_the_game(process: &WineProcess) -> bool {
             .any(|name| name.eq_ignore_ascii_case(&process.image))
 }
 
+/// Whether the launch with this `folder` started a process.
+fn is_from(process: &WineProcess, folder: &Path) -> bool {
+    let mut env = process.env.iter();
+    env.any(|(key, value)| key == DIR_ENV && Path::new(value) == folder)
+}
+
+/// Whether no other launch's title is among `there`, whose main program may have
+/// no name to tell it by.
+fn is_alone(there: &[WineProcess], folder: &Path) -> bool {
+    let mut others = there.iter().filter(|process| !is_from(process, folder));
+    !others.any(may_be_the_game)
+}
+
 /// The processes among `there` to ask for this launch's game to close: empty
 /// while the game is still starting. `taskkill` goes by name, for the whole
 /// prefix, so a name something else in the prefix runs under too cannot be
 /// asked. `None` when that is so of a name that may be the game's: asking
 /// only the rest would close a helper and leave the game.
 fn to_ask(there: Vec<WineProcess>, folder: &Path) -> Option<Vec<WineProcess>> {
-    let (own, others): (Vec<_>, Vec<_>) = there.into_iter().partition(|process| {
-        process
-            .env
-            .iter()
-            .any(|(key, value)| key == DIR_ENV && Path::new(value) == folder)
-    });
+    let (own, others): (Vec<_>, Vec<_>) = there
+        .into_iter()
+        .partition(|process| is_from(process, folder));
     let (shared, own): (Vec<_>, Vec<_>) = own.into_iter().partition(|process| {
         others
             .iter()
@@ -655,6 +666,17 @@ mod tests {
             ]),
             Some(vec![1, 4])
         );
+        assert!(!is_alone(
+            &[
+                process(1, "Game.exe", own),
+                process(2, "Other.exe", elsewhere)
+            ],
+            folder
+        ));
+        assert!(is_alone(
+            &[process(1, "Game.exe", own), process(2, "xalia.exe", None)],
+            folder
+        ));
         // The game's name is shared: its helper is not asked in its place.
         assert_eq!(
             pids(vec![

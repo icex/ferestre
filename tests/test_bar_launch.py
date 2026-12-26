@@ -74,9 +74,16 @@ for other in others:
 '''
 
 # Stands in for `wine taskkill`: writes down how it was run and, when the test
-# says the game closes, ends it.
+# says the game closes, ends it. With `nameless`, the game is one that Wine has
+# no name for: only its process ID reaches it.
 WINE = '''#!/bin/sh
 echo "$WINEPREFIX $*" >> "$XODUS_GAMES_DIR/wine-calls"
+if [ -e "$XODUS_GAMES_DIR/nameless" ]; then
+    case "$1 $2" in
+    "tasklist "*) printf '"steam.exe","32","Console","1","9 K"\\r\\n"","244","Console","1","873,612 K"\\r\\n'; exit;;
+    "taskkill /IM") exit 128;;
+    esac
+fi
 if [ -e "$XODUS_GAMES_DIR/closes" ]; then
     kill "$(cat "$XODUS_GAMES_DIR/closes")"
 fi
@@ -307,6 +314,32 @@ summary = "Private fixture"
         run.wait(25)
         prefix = self.games / "local-bar-fixture-proton/pfx"
         self.assertEqual(self.calls("wine-calls"), f"{prefix}/ taskkill /IM FakeGame.exe\n")
+        self.assertNotIn("-k", self.calls("wineserver-calls"))
+
+    def test_a_store_game_which_wine_has_no_name_for_is_asked_by_its_number(self):
+        overlay = self.overlay()
+        (self.games / "nameless").touch()
+        run = self.launch()
+        launch = overlay.accept()["launch"]
+        game = self.seen(run)["pid"]
+        prefix = self.games / "local-bar-fixture-proton/pfx"
+        by_name = f"{prefix}/ taskkill /IM FakeGame.exe\n"
+        # Another title in the prefix may have no name either.
+        other = subprocess.Popen(["C:\\Other\\Other.exe", "60"], executable="sleep",
+                                 env={"WINEPREFIX": str(prefix), "PATH": os.environ["PATH"]})
+        try:
+            overlay.send(type="stop", request=1, id=launch["id"])
+            self.assertEqual(overlay.read(), {"type": "stop-result", "request": 1, "result": "asked"})
+            self.assertEqual(self.calls("wine-calls"), by_name)
+        finally:
+            other.kill()
+            other.wait()
+        (self.games / "closes").write_text(str(game))
+        overlay.send(type="stop", request=2, id=launch["id"])
+        overlay.read()  # the answer, unless the launch is already over
+        run.wait(25)
+        self.assertEqual(self.calls("wine-calls"), by_name * 2 + f"{prefix}/ tasklist /FO CSV /NH\n"
+                         f"{prefix}/ taskkill /PID 244\n")
         self.assertNotIn("-k", self.calls("wineserver-calls"))
 
     def test_a_game_that_stays_open_is_never_ended(self):

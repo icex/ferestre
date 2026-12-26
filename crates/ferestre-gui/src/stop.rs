@@ -214,9 +214,7 @@ pub fn end(pgid: u32, server: Option<&(PathBuf, PathBuf)>) -> Option<std::proces
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferestre_core::closing::close_command;
-    use ferestre_core::running::{WineProcess, CHANNEL_FD};
-    use std::ffi::OsStr;
+    use ferestre_core::running::CHANNEL_FD;
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
@@ -267,34 +265,6 @@ mod tests {
         );
         assert_eq!(press(&launch, asked + REPEAT_GRACE), Press::End);
         assert_eq!(press(&launch, asked + CLOSE_WAIT), Press::End);
-    }
-
-    /// The `taskkill` asks, never forces, every image found, and runs with
-    /// the environment of the first process (its prefix included).
-    #[test]
-    fn the_close_command_asks_every_image_in_the_titles_own_environment() {
-        let prefix = "/var/tmp/ferestre-unit/fh5-proton/pfx/";
-        let found = [WineProcess {
-            pid: 300,
-            image: "ForzaHorizon5.exe".into(),
-            env: vec![
-                ("WINEPREFIX".into(), prefix.into()),
-                ("WINEFSYNC".into(), "1".into()),
-            ],
-        }];
-        let command = close_command(Path::new("/opt/proton/files/bin/wine"), &found).unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["taskkill", "/IM", "ForzaHorizon5.exe"]);
-        assert!(
-            !args.iter().any(|a| a.eq_ignore_ascii_case("/F")),
-            "asking must not force"
-        );
-        let env: Vec<_> = command.get_envs().collect();
-        assert!(env.contains(&(OsStr::new("WINEPREFIX"), Some(OsStr::new(prefix)))));
-        assert!(env.contains(&(OsStr::new("WINEFSYNC"), Some(OsStr::new("1")))));
     }
 
     /// What an image view does with its end: say it is listening, then
@@ -567,27 +537,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn several_instances_of_one_image_are_named_once() {
-        let process = |pid, image: &str| WineProcess {
-            pid,
-            image: image.into(),
-            env: vec![],
-        };
-        let found = [
-            process(1, "Game.exe"),
-            process(2, "game.EXE"),
-            process(3, "Helper.exe"),
-        ];
-        let command = close_command(Path::new("wine"), &found).unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["taskkill", "/IM", "Game.exe", "/IM", "Helper.exe"]);
-        assert!(close_command(Path::new("wine"), &[]).is_none());
-    }
-
     /// A fake game, `sleep` under the image name Wine gives a Windows
     /// executable, in a prefix under the test's own folder in /var/tmp.
     fn fake_game(prefix: &Path) -> std::process::Child {
@@ -777,6 +726,36 @@ mod tests {
         ));
         assert!(started.elapsed() >= Duration::from_secs(2));
         assert_eq!(ended_by(&mut fixture.children[game]), Some(libc::SIGTERM));
+    }
+
+    /// A Store title's main program has no name in Wine. It closes when it is
+    /// asked by its process ID, and is not ended.
+    #[test]
+    fn close_running_asks_a_title_without_a_name_by_its_number() {
+        let mut fixture = Fixture::new("xargs -r kill -TERM < PIDS");
+        let wine = fixture.server.with_file_name("wine");
+        let script = r#"#!/bin/sh
+case "$1$2" in
+taskkill/IM) exit 128;;
+tasklist*) printf '"","244","Console","1","9 K"\r\n';;
+taskkill/PID) [ "$3" = 244 ] && xargs -r kill -INT < PIDS;;
+esac
+"#;
+        let pids = fixture.root.path().join("game-pids");
+        std::fs::write(&wine, script.replace("PIDS", &pids.display().to_string())).unwrap();
+        std::fs::set_permissions(&wine, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let game = fixture.game_in(&fixture.prefix.clone());
+        // Reaped as it goes, or it would still be there to find.
+        let mut game = fixture.children.swap_remove(game);
+        let ended = std::thread::spawn(move || ended_by(&mut game));
+        assert!(close_running_within(
+            &fixture.server,
+            &fixture.prefix,
+            Duration::from_secs(4)
+        ));
+        assert_eq!(ended.join().unwrap(), Some(libc::SIGINT));
+        assert_eq!(fixture.calls(), "", "its prefix was ended");
     }
 
     /// Against a real Wine, opt-in: `FERESTRE_STOP_WINESERVER` names a

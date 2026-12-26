@@ -156,6 +156,20 @@ def close_command(wine, found):
     return argv, dict(found[0][2])
 
 
+def nameless(listing):
+    """The Windows process IDs of what has no name in `tasklist /FO CSV /NH`.
+
+    Wine has none for a program that was loaded from memory, and
+    `taskkill /IM` does not find it. Its own programs all have one."""
+    found = []
+    for line in listing.splitlines():
+        name, _, rest = line.partition(",")
+        number = rest[1:].split('"', 1)[0]
+        if name == '""' and number.isascii() and number.isdigit():
+            found.append(number)
+    return found
+
+
 def game_among(found):
     """Whether any of `found` may be the game itself."""
     return any(image.lower() not in NOT_THE_GAME for _, image, _ in found)
@@ -174,27 +188,46 @@ def ask_to_close(wine, uid, gid, only_a_game=False):
     if command is None:
         return False
     argv, env = command
+    deadline = time.monotonic() + ASK_LIMIT
+    # taskkill exits non-zero when one of the images has no window to close,
+    # which is common and says nothing about the ones that did, and also when it
+    # did not find one. Then what has no name is asked by its number, as
+    # crates/ferestre-core/src/closing.rs does. Only this title is in the view.
+    code = run_beside(argv, env, uid, gid, deadline)
+    if code:
+        with tempfile.TemporaryFile() as listing:
+            if run_beside([wine, "tasklist", "/FO", "CSV", "/NH"], env, uid, gid, deadline, listing) is not None:
+                listing.seek(0)
+                numbers = nameless(listing.read().decode("utf-8", "replace"))
+                if numbers:
+                    argv = [wine, "taskkill"]
+                    for number in numbers:
+                        argv += ["/PID", number]
+                    run_beside(argv, env, uid, gid, deadline)
+    return code is not None
+
+
+def run_beside(argv, env, uid, gid, deadline, output=subprocess.DEVNULL):
+    """Run Wine beside the title. Its exit code, or None when it did not start
+    or was not done by the deadline."""
     try:
         # As the caller, like the title, so that Wine finds the title's
         # server in the private folder rather than starting another.
-        close = subprocess.Popen(argv, env=env, cwd="/", stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, preexec_fn=as_caller(uid, gid))
+        process = subprocess.Popen(argv, env=env, cwd="/", stdin=subprocess.DEVNULL,
+                                   stdout=output, stderr=subprocess.DEVNULL,
+                                   start_new_session=True, preexec_fn=as_caller(uid, gid))
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
     try:
-        # taskkill exits non-zero when one of the images has no window to
-        # close, which is common and says nothing about the ones that did.
-        close.wait(timeout=ASK_LIMIT)
-        return True
+        return process.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(close.pid, signal.SIGKILL)
+            os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        close.kill()
-        close.wait()
-        return False
+        process.kill()
+        process.wait()
+        return None
 
 
 def stop_channel(value):
