@@ -378,7 +378,10 @@ class GamescopeHold:
                     args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
                             '-S', 'fit', '-F', 'linear', '--force-windows-fullscreen']
                 else:
-                    args = ['gamescope', '--backend', 'wayland', '--hdr-enabled',
+                    # Without -f the desktop shows Gamescope's own window, and
+                    # the game's fullscreen setting only fills that. On a scaled
+                    # desktop the window is larger than the screen, too.
+                    args = ['gamescope', '--backend', 'wayland', '-f', '--hdr-enabled',
                             '-W', str(screen['width']), '-H', str(screen['height']),
                             '-w', str(screen['width']), '-h', str(screen['height']),
                             '-r', str(round(screen['refresh']))]
