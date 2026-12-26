@@ -245,6 +245,8 @@ def main():
         rules = {}
     rule = rules.get(f'{command} {player}', rules.get(command, {}))
     time.sleep(rule.get('wait', 0))
+    while 'until' in rule and not (root / rule['until']).exists():
+        time.sleep(.01)
     if 'raw' in rule:
         # Not something the client says.
         print(rule['raw'])

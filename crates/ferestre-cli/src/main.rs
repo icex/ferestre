@@ -11000,7 +11000,10 @@ fi
         );
         // Removing the game does not delete them.
         record(&paths, GAME, &dir);
-        uninstall(&paths, GAME, YES).unwrap();
+        assert_eq!(
+            code(uninstall(&paths, GAME, YES).unwrap()),
+            code(ExitCode::SUCCESS)
+        );
         assert!(kept.join("dlssnr-amd.ini.user").is_file());
     }
 
