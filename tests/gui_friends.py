@@ -115,13 +115,16 @@ class Fixture:
         return [a for a in lines if player in (None, a[1]) and command in (None, a[2])]
 
     def browser(self, works=True):
-        """From now on there is one that Xbox's page can open in."""
+        """From now on there is one that Xbox's page can open in. It is the
+        desktop's own choice: this computer can have a real one."""
         program = self.home / "bin/chromium"
         if works:
             write(program, BROWSER.format(home=self.home), True)
         write(self.home / "data/applications/chromium.desktop",
               f"[Desktop Entry]\nType=Application\nName=Chromium\nExec={program} %U\n"
               "MimeType=x-scheme-handler/https;\n")
+        write(self.home / "config/mimeapps.list",
+              "[Default Applications]\nx-scheme-handler/https=chromium.desktop\n")
 
     def opened(self):
         path = self.home / "browser"
