@@ -45,6 +45,7 @@ use ferestre_core::install;
 use ferestre_core::launch;
 use ferestre_core::library;
 use ferestre_core::neural;
+use ferestre_core::notify;
 use ferestre_core::paths::Paths;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::running;
@@ -354,6 +355,10 @@ enum BarCmd {
     /// Run the bar itself. `run` starts it through this.
     #[command(hide = true)]
     Overlay { file: Option<PathBuf> },
+    /// Have Ferestre's window play a title, as its Play button does. The bar
+    /// starts it, for the next game.
+    #[command(hide = true)]
+    Play { product_id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -543,6 +548,7 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         Cmd::Bar { command } => match command {
             BarCmd::Toggle => bar::cmd_toggle(),
             BarCmd::Overlay { file } => bar::cmd_overlay(file.clone()),
+            BarCmd::Play { product_id } => bar::cmd_play(product_id),
         },
         Cmd::Report {
             product_id,
@@ -6937,43 +6943,9 @@ fn already_running(paths: &Paths, recipe: &Recipe, message: String) -> anyhow::E
         }
     }
     if std::env::var_os(WINDOW_LAUNCH_TAG).is_none() && !std::io::stderr().is_terminal() {
-        notify_desktop(&format!("{} did not start", recipe.title.name), &message);
+        notify::desktop(&format!("{} did not start", recipe.title.name), &message);
     }
     AlreadyRunning(message).into()
-}
-
-/// A text as a GVariant string literal, for `gdbus call`.
-fn gvariant_string(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-/// Show a desktop notification, if there is a session bus with a notification
-/// service on it. Best effort: nothing is said when there is none, and it
-/// waits at most a few seconds.
-fn notify_desktop(summary: &str, body: &str) {
-    let _ = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--timeout",
-            "5",
-            "--dest",
-            "org.freedesktop.Notifications",
-            "--object-path",
-            "/org/freedesktop/Notifications",
-            "--method",
-            "org.freedesktop.Notifications.Notify",
-            "Ferestre",
-            "0",
-            "dialog-information",
-        ])
-        .arg(gvariant_string(summary))
-        .arg(gvariant_string(body))
-        .args(["[]", "{}", "-1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 /// `run` refused because the title is already running in its prefix. Exits
@@ -7817,14 +7789,6 @@ summary = "Runs."
     fn a_usage_error_from_us_exits_2_and_everything_else_exits_1() {
         assert_eq!(exit_code_for(&usage("wrong")), EXIT_USAGE);
         assert_eq!(exit_code_for(&anyhow!("the disk is full")), EXIT_FAILURE);
-    }
-
-    #[test]
-    fn notification_text_is_quoted_for_gdbus() {
-        assert_eq!(
-            gvariant_string(r"Assassin's Creed \ C:\Game"),
-            r"'Assassin\'s Creed \\ C:\\Game'"
-        );
     }
 
     /// A title already running in its prefix has a code of its own, so a

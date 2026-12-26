@@ -14,6 +14,7 @@ use crate::game::Rect;
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Session,
+    Games,
     Audio,
     Performance,
     Achievements,
@@ -25,8 +26,9 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Session,
+        Kind::Games,
         Kind::Audio,
         Kind::Performance,
         Kind::Achievements,
@@ -38,6 +40,7 @@ impl Kind {
     pub fn title(self) -> &'static str {
         match self {
             Kind::Session => "Session",
+            Kind::Games => "Games",
             Kind::Audio => "Audio",
             Kind::Performance => "Performance",
             Kind::Achievements => "Achievements",
@@ -50,6 +53,7 @@ impl Kind {
     pub fn icon(self) -> &'static str {
         match self {
             Kind::Session => "session",
+            Kind::Games => "games",
             Kind::Audio => "audio",
             Kind::Performance => "performance",
             Kind::Achievements => "achievements",
@@ -59,10 +63,10 @@ impl Kind {
         }
     }
 
-    /// Settings has nothing to watch, and Discord is another program's
-    /// window, which would keep taking clicks.
+    /// Settings and Games have nothing to watch, and Discord is another
+    /// program's window, which would keep taking clicks.
     pub fn can_pin(self) -> bool {
-        !matches!(self, Kind::Settings | Kind::Discord)
+        !matches!(self, Kind::Settings | Kind::Games | Kind::Discord)
     }
 }
 
@@ -76,8 +80,9 @@ pub enum Tab {
 
 impl Tab {
     /// In the order of the bar.
-    pub const ALL: [Tab; 8] = [
+    pub const ALL: [Tab; 9] = [
         Tab::Of(Kind::Session),
+        Tab::Of(Kind::Games),
         Tab::Of(Kind::Audio),
         Tab::Of(Kind::Performance),
         Tab::Of(Kind::Achievements),
@@ -148,6 +153,8 @@ const FRIENDS: i32 = 640;
 const ACHIEVEMENTS: i32 = 300;
 const LEAST: i32 = 220;
 const SESSION: i32 = 190;
+const AUDIO: i32 = 152;
+const PERFORMANCE: i32 = 236;
 
 /// What Session leaves of the right side.
 fn under_session(area: Rect) -> i32 {
@@ -169,8 +176,13 @@ pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
     let friends = (room - ACHIEVEMENTS).max(room / 2).clamp(LEAST, FRIENDS);
     let (width, height) = match kind {
         Kind::Session => (width, SESSION),
-        Kind::Audio => (width, 152),
-        Kind::Performance => (width, 236),
+        // What Audio and Performance leave between them.
+        Kind::Games => {
+            let room = area.height - 2 * (margin + GAP) - AUDIO - PERFORMANCE;
+            (width, room.clamp(LEAST, 640))
+        }
+        Kind::Audio => (width, AUDIO),
+        Kind::Performance => (width, PERFORMANCE),
         Kind::Achievements => (width, (room - friends).clamp(LEAST, 420)),
         Kind::Friends => (width, friends),
         Kind::Discord => (440, 640),
@@ -182,7 +194,7 @@ pub fn size(kind: Kind, area: Rect) -> (i32, i32) {
     // Wider, as it is alone, and as tall as there is room for if it scrolls.
     let room = area.height - BAR_TOP - BAR_HEIGHT - GAP - HINTS;
     let height = match kind {
-        Kind::Achievements | Kind::Friends | Kind::Discord => 560,
+        Kind::Games | Kind::Achievements | Kind::Friends | Kind::Discord => 560,
         _ => height,
     };
     (480.min(area.width - 2 * margin), height.min(room))
@@ -199,6 +211,7 @@ pub fn default_place(kind: Kind, area: Rect) -> (i32, i32) {
     let right = area.width - margin - width;
     match kind {
         Kind::Audio => (margin, margin),
+        Kind::Games => (margin, margin + below(Kind::Audio)),
         Kind::Performance => (margin, area.height - margin - height),
         Kind::Session => (right, margin),
         Kind::Friends => (right, margin + below(Kind::Session)),
@@ -420,7 +433,7 @@ mod tests {
                 height: BAR_HEIGHT,
             };
             // Settings opens under the bar for a moment, over anything.
-            let rects: Vec<_> = Kind::ALL[..6]
+            let rects: Vec<_> = Kind::ALL[..7]
                 .iter()
                 .map(|kind| rect(*kind, area))
                 .chain([bar])

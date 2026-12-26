@@ -244,7 +244,7 @@ impl Model {
             &self.probes,
             |p| &mut p.complete,
             &dir.to_path_buf(),
-            || install_complete(dir),
+            || install::is_complete(dir),
         )
     }
 
@@ -298,16 +298,7 @@ impl Model {
             &self.probes,
             |p| &mut p.played,
             &key.clone(),
-            || {
-                std::fs::metadata(
-                    paths
-                        .state_dir()
-                        .join("launches")
-                        .join(format!("{key}.stderr")),
-                )
-                .ok()
-                .and_then(|m| m.modified().ok())
-            },
+            || ferestre_core::recent::last_played(paths.state_dir(), &key),
         )
     }
 
@@ -422,7 +413,7 @@ impl Model {
         let records = adopt_existing(paths.as_ref(), &recipes, records);
         let installed_products = paths
             .as_ref()
-            .map(|p| installed_products(p.games_dir()))
+            .map(|p| install::products_in(p.games_dir()))
             .unwrap_or_default();
 
         // The last listing, and whatever the catalog already knows about it.
@@ -926,7 +917,7 @@ impl Model {
             .records
             .get(&key)
             .is_some_and(|record| same_folder(&record.dir, dir));
-        if recorded || store_id(dir).is_some_and(|id| id == key) {
+        if recorded || install::store_id(dir).is_some_and(|id| id == key) {
             // Not when it looks like a library: the old "Install to" put a
             // title straight into the library chosen and recorded that. The
             // title then gets a folder of its own inside it, as `ferestre
@@ -948,7 +939,7 @@ impl Model {
         if names.is_empty() {
             return Folder::Empty;
         }
-        if store_id(dir).is_none()
+        if install::store_id(dir).is_none()
             && names
                 .iter()
                 .any(|n| n.to_string_lossy().starts_with(".xodus-streaming"))
@@ -1317,13 +1308,6 @@ pub fn follow_lines(
     }
 }
 
-/// Whether `dir` holds a finished install. The package header and manifest
-/// land early in a download, so their being there is not enough while the
-/// temporary container is still beside them.
-pub fn install_complete(dir: &Path) -> bool {
-    install::looks_installed(dir) && !install::is_partial(dir)
-}
-
 fn has_entries(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
 }
@@ -1332,33 +1316,6 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     let normal = |p: &Path| p.components().collect::<PathBuf>();
     normal(a) == normal(b)
         || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
-}
-
-/// The `<StoreId>` in a package's MicrosoftGame.config, uppercase.
-fn store_id(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(install::game_config(dir)?).ok()?;
-    let start = text.find("<StoreId>")? + "<StoreId>".len();
-    let value = text[start..].split_once("</StoreId>")?.0.trim();
-    (!value.is_empty()).then(|| value.to_ascii_uppercase())
-}
-
-/// Finished installs directly below `games_dir`, by the product id their
-/// package names, with the folder each is in.
-fn installed_products(games_dir: &Path) -> BTreeMap<String, PathBuf> {
-    let mut found = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(games_dir) else {
-        return found;
-    };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    dirs.sort();
-    for dir in dirs {
-        if dir.is_dir() && install_complete(&dir) {
-            if let Some(id) = store_id(&dir) {
-                found.entry(id).or_insert(dir);
-            }
-        }
-    }
-    found
 }
 
 /// Keep an interrupted update's destination even though it is not playable.
@@ -1400,13 +1357,8 @@ fn kept_with_new<V>(
 fn local_icons(
     art: &BTreeMap<String, ferestre_core::steam::ArtworkFiles>,
 ) -> impl Iterator<Item = (String, PathBuf)> + '_ {
-    art.iter().filter_map(|(key, files)| {
-        files
-            .portrait
-            .clone()
-            .or_else(|| files.icon.clone())
-            .map(|path| (key.clone(), path))
-    })
+    art.iter()
+        .filter_map(|(key, files)| files.cover().map(|path| (key.clone(), path.clone())))
 }
 
 /// Icons already on disk from a previous run. Nothing is fetched here: a window
@@ -1600,11 +1552,11 @@ mod tests {
         let scratch = Scratch::new("partial");
         let dir = scratch.0.join("games/test");
         installed(&dir, "9ZZTESTGAME1");
-        assert!(install_complete(&dir));
+        assert!(install::is_complete(&dir));
         write(&dir.join(install::PARTIAL_CONTAINER), "");
-        assert!(!install_complete(&dir));
+        assert!(!install::is_complete(&dir));
         assert!(
-            installed_products(&scratch.0.join("games")).is_empty(),
+            install::products_in(&scratch.0.join("games")).is_empty(),
             "a partial download is not an installed product"
         );
 

@@ -63,7 +63,7 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - The names are those of an Xbox controller. The bar shows those of yours.
 - **A pinned widget** stays on screen after the bar closes. Clicks go through it
   to the game, and it hides while another window is in front. In the next game it
-  is back once you have opened the bar there. Discord cannot be pinned.
+  is back once you have opened the bar there. Games and Discord cannot be pinned.
 - **The bar remembers** what is pinned and, for each screen size, what is open
   and where. **Put widgets back in place** in the menu undoes the moving. On a
   small screen there is one widget at a time, and it does not move.
@@ -74,6 +74,15 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 
 - **Session**: the game, the Player, the time played, and Stop, which asks the
   game to close and never ends it by force.
+- **Games**: what you played last, as in the sidebar of Ferestre's window. A game
+  that runs comes to the front. For any other one the bar first asks whether to
+  close this game: save first, as what is not saved may be lost. If you say yes,
+  it asks the game to close, as Stop does, and gives it half a minute. Then
+  Ferestre's window opens and plays the other one, and asks there if it has a
+  question, such as about an update. If the game stays open, nothing is started,
+  and the widget says so, or a notification if you closed the bar meanwhile. A
+  game that Ferestre is downloading an update for, or that your account cannot
+  play, cannot be chosen.
 - **Audio**: the volume of the game alone.
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says

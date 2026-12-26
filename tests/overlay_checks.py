@@ -25,7 +25,7 @@ from overlay_session import SLOW, rest, until
 from overlay_widgets import (ACHIEVEMENTS, BOATS, COLOURS, FRIENDS, HERE, HERON, LAMP, MILES, OWL, PADS, READY, Bar,
                              draw, listing, now, people)
 
-PARTS = {'Ferestre bar', 'Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Discord', 'Settings'}
+PARTS = {'Ferestre bar', 'Session', 'Games', 'Audio', 'Performance', 'Achievements', 'Friends', 'Discord', 'Settings'}
 WIDE = '{width}x{height}'
 # What is around the badge of LAMP, and what a locked achievement's picture
 # makes of the badge of MILES.
@@ -208,7 +208,8 @@ def controller(rig):
         rig.pad.press('right')
         seen.append(tree.focus())
     rig.check('the D-pad goes along the bar',
-              seen == ['Session', 'Audio', 'Performance', 'Achievements', 'Friends'], seen)
+              seen == ['Session', 'Games', 'Audio', 'Performance', 'Achievements'], seen)
+    rig.pad.press('right')
     rig.pad.press('left')
     rig.pad.press('a')
     rest(.2)
@@ -2072,8 +2073,10 @@ def launched(rig):
         case.doCleanups()
 
 
-def launch(rig, case):
-    tree = Tree()
+def real_bar(rig, case, overlay=None, more=''):
+    """Has the launches of `case` start the real bar on this desktop. Gives the
+    processes of it that there are."""
+    overlay = overlay or rig.args.overlay
     # A folder of its own holds the sockets of this launch's bar.
     desktop = {name: rig.session.env[name] for name in (
         'DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'DBUS_SESSION_BUS_ADDRESS', 'DBUS_SYSTEM_BUS_ADDRESS')
@@ -2086,12 +2089,22 @@ def launch(rig, case):
     program = case.home / 'overlay'
     case.script(program, f"""#!/bin/sh
 export LD_LIBRARY_PATH={rig.args.sdl} FERESTRE_TEST_PAD={rig.runtime}/pad FERESTRE_CHAT={HERE}/fake_chat.py
-export FERESTRE_TEST_CHAT={rig.chat} FERESTRE_TEST_CHAT_WINDOW={rig.args.session}
-exec {rig.args.overlay} "$@"
+export FERESTRE_TEST_CHAT={rig.chat} FERESTRE_TEST_CHAT_WINDOW={rig.args.session} {more}
+exec {overlay} "$@"
 """)
     case.env['FERESTRE_OVERLAY'] = str(program)
-    overlays = lambda: [path.parent.name for path in Path('/proc').glob('[0-9]*/exe')
-                        if os.path.realpath(path) == str(rig.args.overlay.resolve())]
+    return lambda: processes(overlay)
+
+
+def processes(program):
+    """The ones that run this file."""
+    return [int(path.parent.name) for path in Path('/proc').glob('[0-9]*/exe')
+            if os.path.realpath(path) == os.path.realpath(program)]
+
+
+def launch(rig, case):
+    tree = Tree()
+    overlays = real_bar(rig, case)
     run = case.launch()
     seen = case.seen(run)
     folder = Path(seen['env']['FERESTRE_BAR_DIR'])
@@ -2624,9 +2637,10 @@ CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, 
 
 def run(rig):
     import overlay_friends
+    import overlay_games
     wanted = os.environ.get('CHECKS', '').split()
     rig.frames.fps = 90
-    for check in CHECKS + overlay_friends.CHECKS:
+    for check in CHECKS + overlay_games.CHECKS + overlay_friends.CHECKS:
         if wanted and check.__name__ not in wanted:
             continue
         rig.pad.connect('xbox')

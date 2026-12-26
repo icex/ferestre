@@ -119,6 +119,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_friends.py` (also `--narrow`, `--controller`, `--by-accident`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, a search for other players and a friend request to one, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, messages that are there at once and once, also with an older client, 500 friends, one page at a time, a controller only, presses at the moment when what has the focus goes, which answer no request, and a slow, a failing and an early sign-out during which nothing of the account is read or kept and the in-game bar can see who leaves |
 | `gui_in_game_bar.py` | Settings, "In-game bar": on by default, one notification about it with a button that leads there, no question about the shortcut until the player asks for one, that on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off is kept and ends a call in a bar that runs (a stand-in for the bar) |
 | `gui_launch.py`, `gui_running.py` | the launch spinner, the running state, Resume and Stop |
+| `gui_play.py` | `ferestre bar play`, by which the in-game bar has the window play a title: with no window open, with one open (there stays one), with one from before the action (the desktop says why not), with one that is about to close, a title that is not installed, and accounts that load late |
 | `gui_already_running.py` | Play on a title already running in its prefix, started elsewhere: Leave It Running, Close It and Close and Start Again, against a fake game, `wine` and `wineserver`, with a second fake game in another prefix that must be left alone; and the editor's Reset to defaults |
 | `gui_notifications.py` | notifications stack: three fired together are all on screen at once in a 1280x900 window, newest at the bottom; Dismiss notification, a failed launch replacing its own "Starting", and F6 then Escape from the keyboard |
 | `gui_transfers.py`, `gui_update_existing.py`, `gui_update_resume.py` | the install/update queue |
@@ -301,6 +302,7 @@ gives `ferestre-overlay` made-up data on its standard input.
 tests/run-overlay-widgets.sh          # the checks, and what the closed bar costs
 tests/run-overlay-widgets.sh shots    # a picture of every widget in every state
 tests/run-overlay-widgets.sh friends  # one of every page of Friends
+tests/run-overlay-widgets.sh games    # one of Games in every state
 CHECKS="chat pinned" tests/run-overlay-widgets.sh checks   # only some
 SLOW=3 GSK_RENDERER=cairo tests/run-overlay-widgets.sh checks   # on a busy machine
 ```
@@ -323,6 +325,14 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   which has to go on.
 - `next_game`: a call that goes on in the next games, of the same Player and of
   another one. Each shows that the microphone is on before the bar is opened.
+- `change` (`tests/overlay_games.py`): from one game to the next with the bar's
+  Games. `ferestre run`, the bar and Ferestre's window are the real ones, the
+  games stand-ins: the player thinks better of it, the game stays open, it closes
+  and the window plays the other one, both run and the other one comes to the
+  front, and with both running each is to make room for a third. The last takes
+  the bar closed: the desktop's notification says that nothing was started. On
+  KWin a game that needs the bar to start again comes in between. `games` in the
+  same file is the list itself, with made-up data.
 - `signed_out`: what Ferestre's window tells the bar when an account signs out
   and when the bar is turned off, both during a call. After the sign-out the chat
   does not start in the account's other game either.

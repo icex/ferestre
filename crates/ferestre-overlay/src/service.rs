@@ -17,6 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -41,6 +42,7 @@ use serde_json::json;
 
 use crate::bar::Bar;
 use crate::chat::Handed;
+use crate::games;
 use crate::pads::Feed;
 use crate::state::{
     AchievementsState, AudioState, AudioStatus, List, Nobody, Picture, Request, SocialStatus,
@@ -50,8 +52,8 @@ use crate::{emit, Control};
 
 /// Set while the bar runs on X11 for the sake of one game.
 const FOR_FOCUS_VAR: &str = "FERESTRE_OVERLAY_FOR_FOCUS";
-/// How long the end of this process waits for the clients of its games. They
-/// end by themselves once it is gone.
+/// How long the end of this process waits for the clients of its games, which
+/// end by themselves once it is gone, and for the next game's start.
 const END_WITHIN: Duration = Duration::from_millis(1500);
 
 /// In a test the test is the workers: it is told what they would be.
@@ -73,6 +75,7 @@ pub enum News {
     People(people::Update),
     /// The client's own account, or that it could not be asked.
     Default(u32, Result<Option<String>, ()>),
+    Stays(games::Outcome),
 }
 
 /// The Player in Ferestre when nobody has chosen one: the client's own account.
@@ -124,9 +127,12 @@ pub struct Workers {
     current: RefCell<Option<String>>,
     /// What somebody looks at.
     watched: RefCell<BTreeSet<List>>,
-    /// The social workers of games that are over. The client reads once more.
+    /// The social workers of games that are over, as the client reads once more,
+    /// and what plays the next one.
     ending: RefCell<Vec<JoinHandle<()>>>,
     triggers: RefCell<Option<Triggers>>,
+    /// A game is making room for another one.
+    changing: Arc<AtomicBool>,
 }
 
 /// Registers this process as the login's bar. Nothing if there is one.
@@ -166,6 +172,7 @@ pub fn start(
             watched: RefCell::default(),
             ending: RefCell::default(),
             triggers: RefCell::default(),
+            changing: Arc::default(),
         })
     }))
 }
@@ -223,6 +230,47 @@ impl Workers {
             }
         }
         self.games.replace(games);
+        if self.watched.borrow().contains(&List::Games) {
+            // One of them may have ended.
+            self.read_games();
+        }
+    }
+
+    fn read_games(&self) {
+        let (running, send) = (self.overlay.launches(), self.send.clone());
+        std::thread::spawn(move || {
+            let update = Update {
+                games: Some(games::read(&running)),
+                ..Update::default()
+            };
+            tell(&send, update);
+        });
+    }
+
+    /// One at a time: two would start two games.
+    fn play_instead(&self, launch: &Launch, product: String, other: String) {
+        let (id, game) = (launch.id.clone(), launch.name.clone());
+        let (overlay, send) = (self.overlay.clone(), self.send.clone());
+        let changing = self.changing.clone();
+        let change = std::thread::spawn(move || {
+            let changed = if changing.swap(true, Ordering::SeqCst) {
+                Err(games::Stays::Busy)
+            } else {
+                let changed = games::change(&overlay, &id, &product);
+                changing.store(false, Ordering::SeqCst);
+                changed
+            };
+            if let Err(stays) = changed {
+                let _ = send.unbounded_send(Control::News(News::Stays(games::Outcome {
+                    launch: id,
+                    game,
+                    other,
+                    stays,
+                })));
+            }
+        });
+        // This process may be told to end with the game that closes.
+        self.ending.borrow_mut().push(change);
     }
 
     /// Whom Friends is about while the bar is about this game.
@@ -515,6 +563,7 @@ impl Workers {
                 drop(default);
                 return self.look_at_player();
             }
+            News::Stays(outcome) => return self.hear_stays(outcome),
         };
         let mut games = self.games.borrow_mut();
         let game = games.get_mut(&launch);
@@ -550,6 +599,19 @@ impl Workers {
         (*self.current.borrow() == Some(launch)).then_some(update)
     }
 
+    /// The player may have closed the bar to see what the game asks.
+    fn hear_stays(&self, outcome: games::Outcome) -> Option<Update> {
+        let is_current = self.current.borrow().as_ref() == Some(&outcome.launch);
+        let update = Update {
+            stays: Some(outcome.stays),
+            ..Update::default()
+        };
+        if !(is_current && self.watched.borrow().contains(&List::Games)) {
+            std::thread::spawn(move || outcome.notify());
+        }
+        is_current.then_some(update)
+    }
+
     fn hear_people(&self, news: people::Update) -> Option<Update> {
         let news = self.people.borrow().as_ref()?.take(news)?;
         let mut update = Update::default();
@@ -575,8 +637,8 @@ impl Workers {
             (List::Achievements, Some(social)) => {
                 social.send(SocialCommand::ShowAchievements(on));
             }
-            // Friends is not a game's.
-            (List::Achievements, None) | (List::Friends, _) => {}
+            // These are not a game's.
+            (List::Achievements, None) | (List::Friends | List::Games, _) => {}
         }
     }
 
@@ -722,6 +784,9 @@ impl Sources for Workers {
                 } else {
                     watched.remove(&list)
                 };
+                if list == List::Games && on && changed {
+                    self.read_games();
+                }
                 if let Some(game) = game.filter(|_| changed) {
                     self.watch(game, list, on);
                 }
@@ -731,6 +796,7 @@ impl Sources for Workers {
                     self.watch_audio(game, true);
                 }
             }
+            Request::Refresh(List::Games) => self.read_games(),
             // Whose they are was not known.
             Request::Refresh(List::Friends) => self.ask_default(),
             Request::Refresh(List::Achievements) => {
@@ -763,6 +829,11 @@ impl Sources for Workers {
                 }
             }
             Request::Stop => self.stop(),
+            Request::PlayInstead { product_id, name } => {
+                if let Some(game) = game {
+                    self.play_instead(&game.launch, product_id, name);
+                }
+            }
         }
     }
 }
@@ -802,6 +873,10 @@ pub fn end(bar: &Rc<Bar>, workers: Option<&Rc<Workers>>) {
 /// the new one by themselves, as after a crash. A chat with a call goes on.
 pub fn restart(bar: &Rc<Bar>, workers: &Rc<Workers>, backend: Option<&str>) {
     use std::os::unix::process::CommandExt;
+    // That would forget which game comes next.
+    if workers.changing.load(Ordering::SeqCst) {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };

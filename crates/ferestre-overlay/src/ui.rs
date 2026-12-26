@@ -13,6 +13,7 @@ use gtk::{gdk, glib, graphene};
 use crate::chat::{CallState, ToChat};
 use crate::draw::{self, icon, Icon, Tip};
 use crate::game::Rect;
+use crate::games::Games;
 use crate::keyboard::{Keyboard, ENTER, ERASE};
 use crate::layout::{self, Kind, Store, Tab};
 use crate::nav::{self, Way};
@@ -179,6 +180,7 @@ pub struct Ui {
     /// would be a window of its own, and could take a click's release.
     tip: Tip,
     session: Rc<widgets::Session>,
+    pub games: Rc<Games>,
     audio: Rc<widgets::Audio>,
     performance: Rc<widgets::Performance>,
     achievements: widgets::Achievements,
@@ -220,6 +222,7 @@ impl Ui {
         let settings = widgets::Settings::new(&acts);
         let pictures = Pictures::new(&acts);
         let people = People::new(&acts, &pictures);
+        let games = Games::new(&acts, &pictures);
         let friends_body = widgets::column(0);
         for body in [
             friends.root.upcast_ref::<gtk::Widget>(),
@@ -231,6 +234,7 @@ impl Ui {
         people.root.set_visible(false);
         let frames: BTreeMap<_, _> = [
             (Kind::Session, session.root.clone()),
+            (Kind::Games, games.root.clone()),
             (Kind::Audio, audio.root.clone()),
             (Kind::Performance, performance.root.clone()),
             (Kind::Achievements, achievements.root.clone()),
@@ -354,6 +358,7 @@ impl Ui {
             keyboard,
             tip,
             session,
+            games,
             audio,
             performance,
             achievements,
@@ -629,6 +634,7 @@ impl Ui {
         self.menu.set_visible(false);
         self.tip.set_place(None);
         self.session.stop_asking();
+        self.games.open();
         self.state.borrow_mut().stop = None;
         self.pictures.scale.set(self.root.scale_factor());
         self.pictures.retry();
@@ -959,6 +965,7 @@ impl Ui {
             *state = State {
                 battery: state.battery,
                 has_no_friends: state.has_no_friends,
+                games: state.games.take(),
                 ..State::default()
             };
             touched.extend(Kind::ALL);
@@ -976,6 +983,10 @@ impl Ui {
         if update.stop.is_some() && is_shown {
             state.stop = update.stop;
             touched.push(Kind::Session);
+        }
+        if update.games.is_some() && update.games != state.games {
+            state.games = update.games;
+            touched.push(Kind::Games);
         }
         if update.played_s.is_some() {
             state.played_s = update.played_s;
@@ -1018,12 +1029,16 @@ impl Ui {
         if another {
             self.performance.forget();
             self.pictures.forget();
+            self.games.reset();
         }
         if another || update.people_gone {
             self.people.reset();
         }
         if let Some(notice) = update.said {
             self.people.hear(&notice);
+        }
+        if let Some(stays) = update.stays {
+            self.games.hear(stays);
         }
         for kind in touched {
             if self.is_watched(kind) {
@@ -1113,6 +1128,7 @@ impl Ui {
                 self.session.render(&state);
                 self.show_time(&state);
             }
+            Kind::Games => self.games.render(&state),
             Kind::Audio => self.audio.render(&state, &self.acts),
             Kind::Performance => self.performance.render(),
             Kind::Achievements => self.achievements.render(&state, &self.acts, &self.pictures),
@@ -1242,6 +1258,7 @@ impl Ui {
             (List::Audio, Kind::Audio),
             (List::Friends, Kind::Friends),
             (List::Achievements, Kind::Achievements),
+            (List::Games, Kind::Games),
         ] {
             let has_own = kind == Kind::Friends && self.has_people();
             let on = self.is_watched(kind) && !has_own;
@@ -1804,7 +1821,9 @@ impl Ui {
             self.hide_keyboard();
         } else if self.menu.is_visible() {
             self.menu();
-        } else if self.in_people() && self.people.back() {
+        } else if (self.in_people() && self.people.back())
+            || (self.visible().contains(&Kind::Games) && self.games.back())
+        {
         } else if !self.session.stop_asking() {
             return false;
         }

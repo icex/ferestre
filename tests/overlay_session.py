@@ -683,8 +683,8 @@ class Test:
         if how == 'escape':
             self.tap('esc')
         elif how == 'enter':
-            # Performance, Audio, Session, and Resume at the start of the bar.
-            for _ in range(3):
+            # Performance, Audio, Games, Session, and Resume at the start of the bar.
+            for _ in range(4):
                 self.tap('left')
             self.tap('enter')
         else:

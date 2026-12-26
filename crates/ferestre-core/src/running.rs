@@ -205,17 +205,19 @@ pub fn running_in(prefix: &Path) -> Vec<String> {
     title_images(&processes_in(Path::new("/proc"), own_uid(), prefix))
 }
 
-/// Every `WINEPREFIX` a title of `uid` runs in, each once, read from
+/// The environment of every process of a title of `uid`, read from
 /// `proc_root`. Unlike [`processes_in`] this sees into containers: Steam and
 /// the Epic Games Launcher may run Proton in one, and knowing that a game
 /// runs needs no way to reach its Wine server.
-pub fn prefixes_in_use(proc_root: &Path, uid: u32) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(proc_root) else {
-        return Vec::new();
-    };
-    let mut prefixes: Vec<PathBuf> = entries
+fn title_environments(
+    proc_root: &Path,
+    uid: u32,
+) -> impl Iterator<Item = Vec<(OsString, OsString)>> {
+    std::fs::read_dir(proc_root)
+        .into_iter()
         .flatten()
-        .filter_map(|entry| {
+        .flatten()
+        .filter_map(move |entry| {
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
             let dir = entry.path();
             if owner(&std::fs::read_to_string(dir.join("status")).ok()?)? != uid {
@@ -224,16 +226,36 @@ pub fn prefixes_in_use(proc_root: &Path, uid: u32) -> Vec<PathBuf> {
             let image = image_name(&std::fs::read(dir.join("cmdline")).ok()?)?;
             let env = environment(&std::fs::read(dir.join("environ")).ok()?);
             let process = WineProcess { pid, image, env };
-            if title_images(std::slice::from_ref(&process)).is_empty() {
-                return None;
-            }
-            let (_, prefix) = process.env.into_iter().find(|(k, _)| k == "WINEPREFIX")?;
-            Some(PathBuf::from(prefix))
+            (!title_images(std::slice::from_ref(&process)).is_empty()).then_some(process.env)
         })
+}
+
+/// Every `WINEPREFIX` a title of `uid` runs in, each once, in a container or
+/// not.
+pub fn prefixes_in_use(proc_root: &Path, uid: u32) -> Vec<PathBuf> {
+    let mut prefixes: Vec<PathBuf> = title_environments(proc_root, uid)
+        .filter_map(|env| env.into_iter().find(|(k, _)| k == "WINEPREFIX"))
+        .map(|(_, prefix)| prefix.into())
         .collect();
     prefixes.sort();
     prefixes.dedup();
     prefixes
+}
+
+/// Whether a title of `uid` runs that was given `path` in this variable.
+pub(crate) fn runs_with(proc_root: &Path, uid: u32, variable: &str, path: &Path) -> bool {
+    title_environments(proc_root, uid)
+        .any(|env| env.iter().any(|(k, v)| k == variable && v == path))
+}
+
+/// Whether a window of Ferestre is open for `uid`, from its process's name.
+pub(crate) fn window_is_open(proc_root: &Path, uid: u32) -> bool {
+    std::fs::read_dir(proc_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("status")).ok())
+        .any(|status| status.starts_with("Name:\tferestre-gui\n") && owner(&status) == Some(uid))
 }
 
 /// Whether a title runs in `prefix`, in a container or not.
@@ -320,6 +342,26 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("cmdline"), cmdline).unwrap();
         std::fs::write(dir.join("environ"), env).unwrap();
+    }
+
+    #[test]
+    fn a_title_is_found_by_a_variable_and_a_window_by_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = Path::new("/run/bar/one");
+        let runs = |uid| runs_with(root, uid, "BAR", folder);
+        fake_process(root, 1, 1000, b"C:\\explorer.exe\0", b"BAR=/run/bar/one\0");
+        fake_process(root, 2, 1000, b"C:\\Other.exe\0", b"BAR=/run/bar/two\0");
+        fake_process(root, 3, 1000, b"/usr/bin/python3\0", b"BAR=/run/bar/one\0");
+        assert!(!runs(1000));
+        fake_process(root, 4, 1000, b"C:\\Game.exe\0", b"A=b\0BAR=/run/bar/one\0");
+        assert!(runs(1000));
+        assert!(!runs(1001));
+
+        assert!(!window_is_open(root, 1000));
+        std::fs::write(root.join("3/status"), "Name:\tferestre-gui\nUid:\t1000\n").unwrap();
+        assert!(window_is_open(root, 1000));
+        assert!(!window_is_open(root, 1001));
     }
 
     #[test]

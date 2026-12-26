@@ -168,6 +168,11 @@ impl Overlay {
         })
     }
 
+    /// Where the folder of launch `id` is, or was.
+    pub(super) fn folder_of(&self, id: &str) -> PathBuf {
+        self.shared.root.join(id)
+    }
+
     fn entry(&self, id: &str) -> Option<Arc<Entry>> {
         let entry = self.shared.lock().get(id).cloned()?;
         entry.running().then_some(entry)

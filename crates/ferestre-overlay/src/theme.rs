@@ -98,6 +98,8 @@ label { color: inherit; }
 .row { padding: 8px 10px; border-radius: 4px; }
 .row:hover { background: rgba(255, 255, 255, 0.05); }
 .panel .row:focus { outline-offset: -2px; background: rgba(255, 255, 255, 0.07); }
+.row.front { background: rgba(255, 255, 255, 0.07); }
+.row.off { color: #b9b9be; }
 .face { background: #4a4a50; color: #f3f3f4; border-radius: 18px; min-width: 36px; min-height: 36px; font-weight: 700; }
 .photo { border-radius: 18px; }
 .tile, .art { border-radius: 6px; min-width: 104px; min-height: 58px; background: #4a4a50; }

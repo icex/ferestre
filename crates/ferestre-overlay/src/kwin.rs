@@ -54,12 +54,6 @@ struct Window {
     desktops: BTreeSet<String>,
 }
 
-impl Window {
-    fn is_shown(&self) -> bool {
-        self.known && self.state & MINIMIZED == 0
-    }
-}
-
 struct Desktop {
     id: String,
     active: bool,
@@ -411,12 +405,12 @@ impl Kwin {
         self.told.borrow().is_on_another(window, desktop)
     }
 
-    /// The windows that are not minimized, each with its process.
-    pub fn shown(&self) -> Vec<(u32, u32)> {
+    /// Every window, each with its process.
+    pub fn all(&self) -> Vec<(u32, u32)> {
         self.look();
         let told = self.told.borrow();
-        let shown = told.windows.iter().filter(|(_, window)| window.is_shown());
-        shown.map(|(id, window)| (*id, window.pid)).collect()
+        let known = told.windows.iter().filter(|(_, window)| window.known);
+        known.map(|(id, window)| (*id, window.pid)).collect()
     }
 
     /// Brings the window to the front, as the taskbar would.

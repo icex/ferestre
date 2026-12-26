@@ -36,6 +36,7 @@ mod neural_ui;
 mod notifications;
 mod packagekit;
 mod page_fit;
+mod play;
 mod presence_ui;
 mod progress;
 mod queue_ui;
@@ -644,8 +645,22 @@ fn main() -> glib::ExitCode {
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });
-    app.connect_activate(build_ui);
-    app.run()
+    play::offer(&app);
+    let Some(id) = play::wanted(&args) else {
+        app.connect_activate(build_ui);
+        return app.run();
+    };
+    if let Some(code) = play::hand_over(&app, &id) {
+        return code;
+    }
+    let first = Cell::new(Some(id));
+    app.connect_activate(move |app| {
+        build_ui(app);
+        if let Some(id) = first.take() {
+            play::ask(app, &id);
+        }
+    });
+    app.run_with_args(&args[..1])
 }
 
 fn build_ui(app: &adw::Application) {
@@ -1258,6 +1273,7 @@ fn build_ui(app: &adw::Application) {
     }
     window.present();
     bar_ui::announce(&ui);
+    play::install(&ui);
     controller::install(&ui);
     app_updates::refresh(&ui, false);
     let update_checks = ui.clone();

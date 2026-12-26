@@ -46,6 +46,8 @@ fn shape(name: &str) -> &'static str {
             "O 9 8.5 3 M 3.5 18.5 C 3.5 15.2 6 13.8 9 13.8 C 12 13.8 14.5 15.2 14.5 18.5 \
              A 15.8 9 2.4 -110 110 M 16.8 13.6 C 19.2 13.9 20.7 15.4 20.7 17.7"
         }
+        // Two covers, one behind the other.
+        "games" => "R 4 7 11 13 2 M 8 4 L 17 4 C 18.7 4 20 5.3 20 7 L 20 17 M 8 10.7 L 8 16.3 L 12.5 13.5 Z",
         "chat" => {
             "M 6 5 L 18 5 C 19.4 5 20.5 6.1 20.5 7.5 L 20.5 13.5 C 20.5 14.9 19.4 16 18 16 \
              L 11 16 L 7 19.5 L 7 16 L 6 16 C 4.6 16 3.5 14.9 3.5 13.5 L 3.5 7.5 C 3.5 6.1 4.6 5 6 5 Z \
@@ -346,6 +348,7 @@ mod tests {
             "performance",
             "achievements",
             "friends",
+            "games",
             "chat",
             "discord",
             "settings",

@@ -232,6 +232,9 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.shared.end();
         shut_down(&self.folder.view);
+        // Before the wait: this is how the overlay knows that the game is over
+        // (see `Overlay::make_room`).
+        let _ = std::fs::remove_dir_all(&self.folder.path);
         if let Some(thread) = self.keeper.take() {
             let _ = thread.join();
         }
@@ -452,7 +455,7 @@ pub(super) fn shut_down(listener: &UnixListener) {
     unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
 }
 
-fn new_id() -> std::io::Result<String> {
+pub(super) fn new_id() -> std::io::Result<String> {
     let mut bytes = [0u8; 8];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -482,7 +485,7 @@ fn lock_within(path: &Path, limit: Duration) -> std::io::Result<File> {
 }
 
 /// Lock a launch's folder. `None` when a running launch has it.
-fn hold(folder: &Path) -> std::io::Result<Option<File>> {
+pub(super) fn hold(folder: &Path) -> std::io::Result<Option<File>> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = std::fs::OpenOptions::new()
         .read(true)
@@ -580,6 +583,26 @@ mod tests {
         let started = Instant::now();
         assert!(Folder::create(run.path()).is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_folder_goes_before_the_wait_for_the_overlay() {
+        let run = tempfile::tempdir().unwrap();
+        let folder = Folder::create(run.path()).unwrap();
+        let path = folder.path().to_path_buf();
+        let prefix = Prefix {
+            wineserver: run.path().join("wineserver"),
+            path: run.path().join("pfx"),
+        };
+        let mut session = folder.register(game(), prefix).unwrap();
+        let there = path.clone();
+        session.wait_for(std::thread::spawn(move || {
+            wait_for("it waits for its own overlay first", || !there.exists());
+        }));
+        let started = Instant::now();
+        drop(session);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!path.exists());
     }
 
     /// An overlay that accepts nothing, reads nothing and answers nothing:
