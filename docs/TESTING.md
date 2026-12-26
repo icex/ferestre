@@ -771,7 +771,11 @@ unlocked there, because a client on a private bus makes a wallet ask for its
 password. Friends see the title being played. It ends its games when somebody
 starts a game or Ferestre, or when less than 8 GB of memory are free. PlayFab
 saves (Forza Horizon) upload when the game closes, also from a copy: do not use
-it for those.
+it for those. `DIR` is created for you alone. One that exists already is refused,
+by every verb, if it is a link, not yours or open to other users, and so are
+`home`, `games`, `client` and `shots` in it: anybody can make a folder in
+`/var/tmp`, and what is in this one is run. `chmod 700` those of an earlier
+version, if you made them.
 
 ```sh
 tools/headless-suspend.py start /var/tmp/suspend --client CLIENT_DIR &   # "ready"

@@ -132,6 +132,10 @@ def outside(options):
     if lacks:
         print(f'SKIPPED: this needs {lacks}')
         return 77
+    # They may be named in a folder that everybody can write to.
+    sys.path.append(str(ROOT / 'tools'))
+    from private_out import private_dir
+    keep, window = (folder and private_dir(folder, '') for folder in (options.keep, options.window))
     unit = f'ferestre-suspend-test-{os.getpid()}'
     with tempfile.TemporaryDirectory(prefix='ferestre-suspend-', dir='/var/tmp') as tmp:
         properties = ['Delegate=yes', 'MemoryMax=2G', 'MemorySwapMax=2G', 'CPUWeight=20', 'IOWeight=20',
@@ -143,18 +147,17 @@ def outside(options):
                    f'--unit={unit}', *('--property=' + p for p in properties), *passed, '--',
                    sys.executable, str(Path(__file__).resolve()), '--inside', tmp,
                    '--binaries', str(Path(options.binaries).resolve())]
-        if options.window:
-            command += ['--window', str(Path(options.window).resolve())]
+        if window:
+            command += ['--window', str(window)]
         if options.only:
             command += ['--only', options.only]
         try:
             return subprocess.call(command)
         finally:
             subprocess.run(['systemctl', '--user', 'stop', unit + '.service'], stderr=subprocess.DEVNULL)
-            if options.keep:
-                Path(options.keep).mkdir(parents=True, exist_ok=True)
+            if keep:
                 for log in (*Path(tmp).glob('*.log'), *Path(tmp).glob('*.png')):
-                    shutil.copy(log, options.keep)
+                    shutil.copy(log, keep)
 
 
 def own_cgroup():

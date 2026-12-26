@@ -43,7 +43,9 @@ stops if the real bus has no unlocked keyring.
 
 It watches for a game, or Ferestre, that somebody else starts, and for less
 than 8 GB of free memory. Then it closes its games and ends. DIR has to be
-under /var/tmp and is left behind, with the copies.
+under /var/tmp and is left behind, with the copies. Others can write to
+/var/tmp, so a DIR that is there already is used only if it is a real folder,
+yours, and closed to everybody else (mode 700). So are the folders in it.
 """
 import argparse
 import array
@@ -54,14 +56,16 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tests'), str(ROOT / 'tests/overlay')]
+sys.path[:0] = [str(ROOT / 'tests'), str(ROOT / 'tests/overlay'), str(ROOT / 'tools')]
 import suspend_session
+from private_out import closed_dir, refuse
 from suspend_session import script, wait
 
 GAMES = {'ferestre', 'ferestre-gui', 'xodus-cli', 'wineserver', 'wineserver64', 'wine', 'wine64', 'gamescope',
@@ -107,6 +111,16 @@ def keyring_problem():
     return None if locked == 'b false' else 'the keyring is locked'
 
 
+def own_folder(given, make=False):
+    """DIR, if nobody else can have put anything in it. Programs are started
+    from there, and its socket runs any command."""
+    root = closed_dir(given, make)
+    for name in ('home', 'games', 'client', 'shots'):
+        if os.path.lexists(root / name):
+            closed_dir(root / name)
+    return root
+
+
 def start(options):
     root = options.dir.resolve()
     problem = suspend_session.missing() or keyring_problem()
@@ -117,7 +131,7 @@ def start(options):
         problem = f'somebody uses Ferestre or plays: {", ".join(sorted(set(others)))}'
     if problem:
         sys.exit(f'!! {problem}')
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = own_folder(options.dir, make=True)
     (root / 'control').unlink(missing_ok=True)
     properties = ['Delegate=yes', 'MemoryMax=20G', 'CPUWeight=50', 'IOWeight=50', 'KillMode=control-group',
                   'TimeoutStopSec=20', 'OOMScoreAdjust=500', 'TemporaryFileSystem=/tmp:mode=1777']
@@ -151,7 +165,11 @@ def start(options):
         (root / 'control').unlink(missing_ok=True)
 
 
-def ask(root, words):
+def ask(given, words):
+    root = own_folder(given)
+    door = os.lstat(root / 'control')
+    if not stat.S_ISSOCK(door.st_mode) or door.st_uid != os.geteuid():
+        refuse(root / 'control', 'it is not a socket of this user')
     with socket.socket(socket.AF_UNIX) as link:
         link.connect(str(root / 'control'))
         link.sendall(json.dumps(words).encode() + b'\n')
@@ -189,8 +207,8 @@ class Inside:
         self.session = Session(self.root)
         self.home, self.games = self.root / 'home', self.root / 'games'
         self.shots = self.root / 'shots'
-        for folder in (self.games, self.shots):
-            folder.mkdir(exist_ok=True)
+        for folder in (self.games, self.shots, self.root / 'client'):
+            folder.mkdir(mode=0o700, exist_ok=True)
         x11 = json.loads(wait(lambda: (self.root / 'x11').exists() and (self.root / 'x11').read_text(), 'Xwayland'))
         self.session.env.update(x11)
         self.sound_server()
@@ -549,19 +567,20 @@ def main():
     parser.add_argument('what', choices=('start', 'do', 'stop', 'inside'))
     parser.add_argument('dir', type=Path)
     if sys.argv[1:2] == ['do']:
-        return ask(Path(sys.argv[2]).resolve(), sys.argv[3:])
+        return ask(Path(sys.argv[2]), sys.argv[3:])
     parser.add_argument('--binaries', type=Path, default=ROOT / 'target/debug')
     parser.add_argument('--client', type=Path, default=os.environ.get('XODUS_CLI_DIR'),
                         help='where the real xodus-cli and xodus-service are')
     parser.add_argument('--bar', action='store_true', help='with the in-game bar')
     options = parser.parse_args()
     if options.what == 'stop':
-        ask(options.dir.resolve(), ['quit'])
+        ask(options.dir, ['quit'])
         return wait(lambda: not (options.dir / 'control').exists(), 'the session ends', limit=90, step=.2) is not True
     if not options.client or not (options.client / 'xodus-cli').exists():
         parser.error('--client: no xodus-cli there')
     if options.what == 'start':
         return start(options)
+    # `start` has looked at DIR. In here root's folders seem to be nobody's.
     inside = Inside(options)
     try:
         inside.serve()
