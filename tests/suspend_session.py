@@ -159,7 +159,7 @@ class Session:
         # The manager looks once, as it starts.
         (self.unit / 'cgroup.subtree_control').write_text('+memory')
         for name in ('home', 'run', 'units', 'bin'):
-            (root / name).mkdir(mode=0o700)
+            (root / name).mkdir(mode=0o700, exist_ok=True)
         self.run_dir = root / 'run'
         self.env = {
             'PATH': f"{root / 'bin'}:{os.environ['PATH']}", 'LANG': os.environ.get('LANG', 'C.UTF-8'),

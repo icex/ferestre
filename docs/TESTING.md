@@ -742,6 +742,33 @@ would, to check what a title does on a normal quit: with `focus Stardew`,
 `=== exited rc=255, this title's normal exit ===` (see `normal-exit-codes` in
 `titles/SCHEMA.md`). The script header says how to build the bot.
 
+**`tools/headless-suspend.py start|do|stop DIR`** suspends real, installed
+titles off-screen. It makes a private KWin session on the graphics card, with
+its own D-Bus, systemd user manager, `/tmp` and a silent PipeWire sink, and
+works on copies (reflinks) of the titles, their prefixes and Ferestre's state,
+so no save or setting of yours is touched. Only the client's programs get the
+real session bus, for the sign-in: it refuses to start unless a keyring is
+unlocked there, because a client on a private bus makes a wallet ask for its
+password. Friends see the title being played. It ends its games when somebody
+starts a game or Ferestre, or when less than 8 GB of memory are free. PlayFab
+saves (Forza Horizon) upload when the game closes, also from a copy: do not use
+it for those.
+
+```sh
+tools/headless-suspend.py start /var/tmp/suspend --client CLIENT_DIR &   # "ready"
+tools/headless-suspend.py do /var/tmp/suspend add 9MWR1NC6VQ6L
+tools/headless-suspend.py do /var/tmp/suspend launch 9MWR1NC6VQ6L
+tools/headless-suspend.py do /var/tmp/suspend cycle 9MWR1NC6VQ6L 10 5    # times, memory
+tools/headless-suspend.py do /var/tmp/suspend shot after                 # look at it
+tools/headless-suspend.py do /var/tmp/suspend end 9MWR1NC6VQ6L
+tools/headless-suspend.py stop /var/tmp/suspend
+```
+
+`CLIENT_DIR` holds `xodus-cli` and `xodus-service`, as in an extracted AppImage
+(`usr/lib/ferestre/client`). Suspend a title for a few seconds, for 65 seconds
+and for more than five minutes: Minecraft Dungeons II goes on after 55 seconds,
+and ends itself after 62. The script's own help lists the other verbs.
+
 **`tools/wait-for-install.sh`** blocks until the install queue finishes
 another title, then prints `installed: <ID>.json`, or `queue empty`. Run it
 in the background and follow it with `headless-title.sh`.
