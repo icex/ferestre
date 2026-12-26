@@ -253,6 +253,26 @@ class WorkflowTests(unittest.TestCase):
             'FERESTRE_OVERLAY_BIN': parts[0], 'FERESTRE_CHAT_BIN': parts[1],
             'FERESTRE_BAR_LAYER_DIR': parts[3], 'FERESTRE_LAYER_SHELL_DIR': parts[4]})
 
+    def test_a_release_carries_the_licence_and_the_source_of_the_client(self):
+        jobs = load(REPO / '.github/workflows/release.yml')['jobs']
+        folder = 'third_party/xodus-cli/target/release'
+        client = '\n'.join(runs(jobs['client']))
+        order = [client.index(text) for text in (
+            'source-pins.py verify xodus', 'cargo build --locked',
+            f'packaging/client-source.sh third_party/xodus-cli {folder}')]
+        self.assertEqual(order, sorted(order))
+        upload = next(s for s in jobs['client']['steps']
+                      if str(s.get('uses', '')).startswith('actions/upload-artifact@'))
+        self.assertEqual(upload['with']['path'].split(),
+                         [f'{folder}/{name}' for name in ('xodus-cli', 'xodus-service', 'LICENSE', 'SOURCE')])
+        preview = (REPO / 'packaging/preview/build-preview.sh').read_text()
+        self.assertIn('packaging/client-source.sh ../client "$WORK/build/client/release" "$1"\' - "$(commit_of client)"\n', preview)
+
+        # In the archive, or no archive: the step stops without them.
+        stage = next(s['run'] for s in jobs['build']['steps'] if s.get('name') == 'Stage the tree')
+        self.assertRegex(stage, re.escape(f'install -m644 {folder}/{{LICENSE,SOURCE}} "$root/usr/lib/ferestre/client/"')
+                         + r' \|\| \{\n.*packaging/client-source\.sh.*\n *exit 1\n')
+
     def test_releases_never_build_in_the_persistent_ci_directory(self):
         # Self-hosted CI jobs build in a directory that outlives the job and
         # that pull requests write to. A signed release must keep building in

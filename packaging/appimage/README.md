@@ -22,7 +22,7 @@ Useful options:
 | | |
 |---|---|
 | `--bin PATH` | package a real launcher binary instead of the placeholder |
-| `--client PATH` | bundle `xodus-cli` (and its sibling `xodus-service`) |
+| `--client PATH` | bundle `xodus-cli`, with `xodus-service`, `LICENSE` and `SOURCE` from beside it; `packaging/client-source.sh` writes the last two, and the build stops without them |
 | `--runtime DIR` | bundle a patched Proton runtime |
 | `--out DIR` | where the `.AppImage` lands (default `out/`) |
 | `--version V` | override the version string |
@@ -64,7 +64,7 @@ usr/bin/ferestre-overlay          the in-game bar
 usr/bin/ferestre-chat{,-view}     the bar's chat, and its window
 usr/lib/ferestre/bar-layer/       the frame counter: a Vulkan layer and its manifests, 64- and 32-bit
 usr/lib/ferestre/layer-shell/     gtk4-layer-shell and gtk-layer-shell, for systems that have none
-usr/lib/ferestre/client/          xodus-cli and xodus-service
+usr/lib/ferestre/client/          xodus-cli and xodus-service, with their LICENSE and SOURCE
 usr/lib/ferestre/runtime/         patched Proton, including xgameruntime.dll
 usr/lib/ferestre/scripts/         the launch path: launch-gdk.sh, proton-wine-shim.sh, …
 usr/lib/ferestre/sources.lock.json  exact source commits for the bundled components
@@ -206,7 +206,7 @@ the running game.
 
 ## Licensing note
 
-The AppImage carries the launcher, a separate GPL-3.0 client process and the source lock identifying the corresponding source forks. Component licences are retained. `NOTICE`, `LICENSE` and `LICENSE.LGPL-2.1` ship in `usr/share/doc/ferestre/`; `sources.lock.json` ships in `usr/lib/ferestre/`.
+The AppImage carries the launcher, a separate GPL-3.0 client process and the source lock identifying the corresponding source forks. The client's licence and exact source are beside its programs, as `LICENSE` and `SOURCE`. `NOTICE`, `LICENSE` and `LICENSE.LGPL-2.1` ship in `usr/share/doc/ferestre/`; `sources.lock.json` ships in `usr/lib/ferestre/`.
 
 The application id defaults to `io.github.icex.ferestre`, derived from this
 project's own repository. A fork that publishes its own builds should pass

@@ -172,7 +172,8 @@ build_programs() {
         cargo build --locked --release --target-dir "$WORK/build/chat" \
             --manifest-path crates/ferestre-chat/Cargo.toml
         cargo build --locked --release --target-dir "$WORK/build/client" \
-            --manifest-path ../client/Cargo.toml -p xodus-cli -p xodus-service'
+            --manifest-path ../client/Cargo.toml -p xodus-cli -p xodus-service
+        packaging/client-source.sh ../client "$WORK/build/client/release" "$1"' - "$(commit_of client)"
 }
 
 build_appimage() {

@@ -76,9 +76,51 @@ class BuildAppImageTests(Builds):
             self.assertIn('no executable xodus-service beside it', result.stderr)
             self.assertFalse((root / 'out/ferestre-9.9.9-test-x86_64.AppImage').exists())
 
-            executable(client_dir / 'xodus-service', '#!/bin/sh\nexit 0\n')
-            result = self.build(root, launcher, '--client', str(client), '--skip-self-test')
+    def test_a_client_without_its_licence_and_its_source_fails_the_build(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre appimage ') as tmp:
+            root = Path(tmp)
+            launcher = executable(root / 'ferestre', '#!/bin/sh\necho ok\n')
+            checkout, programs = root / 'checkout', root / 'programs'
+            checkout.mkdir()
+            programs.mkdir()
+            for name in ('xodus-cli', 'xodus-service'):
+                executable(programs / name, f'#!/bin/sh\necho {name}\n')
+
+            def describe(licence):
+                (checkout / 'LICENSE').write_text(licence)
+                subprocess.run([str(REPO / 'packaging/client-source.sh'), str(checkout),
+                                str(programs), 'c' * 40], check=True)
+
+            def pack():
+                return self.build(root, launcher, '--client', str(programs / 'xodus-cli'),
+                                  '--skip-self-test', '--keep-appdir')
+
+            def refuse(why):
+                result = pack()
+                self.assertNotEqual(result.returncode, 0, why)
+                # The checkout may have moved on since the programs were built.
+                self.assertRegex(result.stderr, 'build the client again, .*packaging/client-source.sh', why)
+                self.assertFalse(list(root.glob('out/*.AppImage')), why)
+
+            refuse('neither')
+            describe('MIT License\n')
+            refuse('another licence')
+            describe('GNU GENERAL PUBLIC LICENSE\n')
+            for name in ('LICENSE', 'SOURCE'):
+                (programs / name).rename(root / name)
+                refuse(f'no {name}')
+                (root / name).rename(programs / name)
+            executable(programs / 'xodus-service', '#!/bin/sh\necho a later build\n')
+            refuse('the source of an earlier build')
+
+            describe('GNU GENERAL PUBLIC LICENSE\n')
+            result = pack()
             self.assertEqual(result.returncode, 0, result.stderr)
+            packed = root / 'build/io.github.icex.ferestre.AppDir/usr/lib/ferestre/client'
+            self.assertEqual(sorted(p.name for p in packed.iterdir()),
+                             ['LICENSE', 'SERVICE_ID', 'SOURCE', 'xodus-cli', 'xodus-service'])
+            for name in ('LICENSE', 'SOURCE'):
+                self.assertEqual((packed / name).read_bytes(), (programs / name).read_bytes())
 
 
 class InGameBarTests(Builds):

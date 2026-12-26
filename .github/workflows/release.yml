@@ -256,7 +256,8 @@ jobs:
   # the GPL client separately and ship it beside the MIT launcher; the two
   # still communicate solely by process invocation. The same pinned source
   # commit as the AUR package is used here, so the binary in the image and its
-  # corresponding source identify the same client.
+  # corresponding source identify the same client. LICENSE and SOURCE, which
+  # names that commit, go with the programs into both packages.
   client:
     needs: gate
     runs-on: ubuntu-24.04
@@ -282,6 +283,7 @@ jobs:
           python3 scripts/source-pins.py verify xodus --directory third_party/xodus-cli
           cargo build --locked --release --manifest-path third_party/xodus-cli/Cargo.toml \
               -p xodus-cli -p xodus-service
+          packaging/client-source.sh third_party/xodus-cli third_party/xodus-cli/target/release
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -289,6 +291,8 @@ jobs:
           path: |
             third_party/xodus-cli/target/release/xodus-cli
             third_party/xodus-cli/target/release/xodus-service
+            third_party/xodus-cli/target/release/LICENSE
+            third_party/xodus-cli/target/release/SOURCE
           if-no-files-found: error
           retention-days: 1
 
@@ -383,6 +387,11 @@ jobs:
           install -Dm755 third_party/xodus-cli/target/release/xodus-service \
               "$root/usr/lib/ferestre/client/xodus-service"
           sha256sum "$root/usr/lib/ferestre/client/xodus-service" | cut -d' ' -f1 > "$root/usr/lib/ferestre/client/SERVICE_ID"
+          # The AppImage step checks that they are of these programs.
+          install -m644 third_party/xodus-cli/target/release/{LICENSE,SOURCE} "$root/usr/lib/ferestre/client/" || {
+              echo "::error::the client goes out only with its LICENSE and SOURCE; packaging/client-source.sh writes both"
+              exit 1
+          }
           # Not documentation: launch-gdk.sh is the launch path and
           # proton-wine-shim.sh is what the client execs as its "wine".
           # The source lock identifies the bundled client and runtime forks.

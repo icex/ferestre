@@ -34,6 +34,10 @@ GPL-3.0-only
   Modifications to Xodus, which ships a bare GPLv3 with no "or any later
   version" grant and no per-file headers, so it is GPL-3.0-only. The modified client retains that licence.
 
+  The AppImage and the release archive have the client as programs of its own in
+  usr/lib/ferestre/client, beside the licence's text (LICENSE) and SOURCE, which
+  names the repository and the commit they were built from.
+
 BSD-3-Clause (Valve)
 --------------------
   https://github.com/icex/Proton-UWP (ferestre branch)
@@ -85,8 +89,9 @@ DLSSNR-AMD package (released as dlssnr-<version>, not in this tree)
   patches in scripts/dlssnr-patches:
     0001-follow-the-vkDestroyDevice-OptiScaler-gives-out.patch
     0002-leave-8-bit-vulkan-back-buffers-alone.patch
-  DLSSNR-AMD's licence is in the package as DLSSNR-AMD-LICENSE.txt. The package
-  bundles, each with its licence text beside it:
+  DLSSNR-AMD's licence is beside them and in the package, as
+  DLSSNR-AMD-LICENSE.txt. The package bundles, each with its licence text beside
+  it:
     OptiScaler      GPL-3.0, shipped unmodified from its nightly-20261224
                     release; source:
                     https://github.com/optiscaler/OptiScaler

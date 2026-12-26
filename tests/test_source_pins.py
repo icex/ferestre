@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Source provenance and refusal checks; all fixtures are local Git repositories."""
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -163,6 +164,35 @@ class SourcePinsTests(unittest.TestCase):
         info=(ROOT/'packaging/aur/ferestre-client/.SRCINFO').read_text()
         self.assertIn('https://github.com/icex/xodus.git#commit='+commit,info)
         self.assertNotIn('.patch',info)
+        # Named as beside the client in the AppImage and the archive.
+        for name in ('LICENSE','SOURCE'):self.assertIn('"$pkgdir/usr/share/licenses/$pkgname/'+name+'"',recipe)
+    def test_the_clients_source_is_the_commit_it_was_built_from(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outer=Path(tmp);checkout=outer/'client';programs=outer/'programs'
+            checkout.mkdir();programs.mkdir()
+            for name in ('xodus-cli','xodus-service'):(programs/name).write_text(name)
+            (checkout/'LICENSE').write_text('the licence')
+            def git(repo,*args):return subprocess.check_output(['git','-C',str(repo),'-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false',*args],text=True).strip()
+            def write(*commit):return subprocess.run([str(ROOT/'packaging/client-source.sh'),str(checkout),str(programs),*commit],capture_output=True,text=True)
+            def source():return (programs/'SOURCE').read_text().splitlines()[:2]
+            repository='Repository: https://github.com/icex/xodus'
+            # A submodule that is not checked out: git would answer for the repository around it.
+            git(outer,'init','--quiet');git(outer,'add','.');git(outer,'commit','--quiet','-m','outer')
+            self.assertNotEqual(write().returncode,0);self.assertFalse((programs/'SOURCE').exists())
+            self.assertEqual(write('a'*40).returncode,0);self.assertEqual(source(),[repository,'Commit: '+'a'*40])
+            git(checkout,'init','--quiet');git(checkout,'add','.');git(checkout,'commit','--quiet','-m','client')
+            commit=git(checkout,'rev-parse','HEAD')
+            # SOURCE names the commit, also when it has a tag.
+            git(checkout,'tag','-a','-m','a release','v1')
+            for text,expected in (('the licence',commit),('changed',commit+'-dirty')):
+                with self.subTest(expected=expected):
+                    (checkout/'LICENSE').write_text(text);result=write();self.assertEqual(result.returncode,0)
+                    self.assertEqual('uncommitted changes' in result.stderr,expected.endswith('-dirty'),result.stderr)
+                    self.assertEqual((programs/'LICENSE').read_text(),text)
+                    self.assertEqual(source(),[repository,'Commit: '+expected])
+    def test_the_patches_carry_the_licence_of_what_they_change(self):
+        licence=(ROOT/'scripts/dlssnr-patches/DLSSNR-AMD-LICENSE.txt').read_bytes()
+        self.assertEqual(hashlib.sha256(licence).hexdigest(),pins_module.load_packages()['dlssnr-amd']['license_sha256'])
     def test_build_paths_use_fork_sources_without_patch_application(self):
         for name in ('.github/workflows/runtime.yml','.github/workflows/release.yml','.github/workflows/rust.yml','scripts/install-xodus-proton.sh','packaging/aur/ferestre-client/PKGBUILD'):
             text='\n'.join(line for line in (ROOT/name).read_text().splitlines() if not line.lstrip().startswith('#'))

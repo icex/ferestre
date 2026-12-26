@@ -243,7 +243,7 @@ class BuildDlssnrTests(unittest.TestCase):
             # The sources name each change to DLSSNR-AMD, on a line the release notes take over.
             named = [line for line in sources.splitlines() if 'https:' in line and "Ferestre's patches" in line]
             self.assertEqual(len(named), 1, sources)
-            self.assertTrue(named[0].endswith(': ' + ', '.join('dlssnr-patches/' + name for name in patches)), named)
+            self.assertTrue(named[0].endswith(': ' + ', '.join('dlssnr-patches/' + name for name in patches if name.endswith('.patch'))), named)
             # The temporary work dir is gone; only what the test made is left.
             self.assertEqual(sorted(p.name for p in tmp.iterdir()),
                              ['engine', 'log', 'out', 'result', 'root', 'script'])

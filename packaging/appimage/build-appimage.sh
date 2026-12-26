@@ -76,7 +76,8 @@ usage() {
 options
   --out DIR          where the .AppImage lands       (default $REPO/out)
   --bin PATH         the launcher binary to package  (default: autodetect, else placeholder)
-  --client PATH      xodus-cli binary to bundle
+  --client PATH      xodus-cli binary to bundle, with what is beside it:
+                     xodus-service, and LICENSE and SOURCE from packaging/client-source.sh
   --runtime DIR      patched Proton runtime directory to bundle
   --version V        version string                  (default: from Cargo.toml, else $DEFAULT_VERSION)
   --app-id ID        reverse-DNS application id      (default $DEFAULT_APP_ID)
@@ -349,6 +350,14 @@ if [ -n "$CLIENT_BIN" ]; then
     install -Dm755 "$(dirname "$CLIENT_BIN")/xodus-service" \
         "$APPDIR/usr/lib/ferestre/client/xodus-service"
     sha256 "$APPDIR/usr/lib/ferestre/client/xodus-service" > "$APPDIR/usr/lib/ferestre/client/SERVICE_ID"
+    # The client is GPL-3.0, so its licence and where its source is go with it.
+    # SOURCE has the checksums of what it is about.
+    install -m 0644 "$(dirname "$CLIENT_BIN")"/{LICENSE,SOURCE} "$APPDIR/usr/lib/ferestre/client/" &&
+        grep -q 'GNU GENERAL PUBLIC LICENSE' "$APPDIR/usr/lib/ferestre/client/LICENSE" &&
+        (cd "$APPDIR/usr/lib/ferestre/client" && sha256sum --status -c SOURCE) || die \
+        "--client was given but its LICENSE and SOURCE are not beside it, or are of another build" \
+        "looked in: $(dirname "$CLIENT_BIN")" \
+        "build the client again, then write both: packaging/client-source.sh CHECKOUT $(dirname "$CLIENT_BIN")"
 fi
 if [ -n "$BUNDLED_RUNTIME" ]; then
     [ -d "$BUNDLED_RUNTIME" ] || die "--runtime is not a directory: $BUNDLED_RUNTIME"

@@ -24,6 +24,7 @@ git submodule sync -- third_party/xodus-cli
 git submodule update --init third_party/xodus-cli
 scripts/check-sources.sh --remote
 cargo build --locked --release --manifest-path third_party/xodus-cli/Cargo.toml -p xodus-cli -p xodus-service
+packaging/client-source.sh third_party/xodus-cli third_party/xodus-cli/target/release  # only to package it
 cargo build --locked --release --workspace
 ```
 
@@ -46,4 +47,4 @@ To update a component, commit its changes in its fork. Update its parent's gitli
 
 The initial migration reconstructs the former build inputs and verifies their source trees against the imported commits. Changes to `.gitmodules` and nested gitlinks select those forks; they do not add new Wine/runtime behaviour. The previous runtime binaries remain usable.
 
-Component licences remain with their source repositories. The source lock travels with installed launcher resources, so binary downloads identify the exact corresponding source. See [NOTICE](../NOTICE).
+The Xodus client goes out with its licence and its exact source: `LICENSE` and `SOURCE` (the repository and the commit it was built from) are beside its programs in `usr/lib/ferestre/client` of the AppImage and the release archive, and in `/usr/share/licenses/ferestre-client` of the AUR package. `packaging/client-source.sh` writes both from the checkout the client was built from, and no package with a client is built without them. The other components' licences remain with their source repositories. The source lock travels with installed launcher resources and names the commits this Ferestre was made for. See [NOTICE](../NOTICE).
