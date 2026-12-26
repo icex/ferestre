@@ -5313,7 +5313,7 @@ fn stop_service(directory: &Path) {
     let ours = || service_in(pid, &home);
     if let Some(process) = Process::open(pid) {
         if ours() {
-            let running = || process.has_exited().map_or_else(&ours, |exited| !exited);
+            let running = || process.has_exited().map_or_else(ours, |exited| !exited);
             process.signal(libc::SIGTERM);
             if !gone_within(&running, std::time::Duration::from_secs(3)) {
                 process.signal(libc::SIGKILL);

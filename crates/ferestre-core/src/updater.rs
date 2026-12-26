@@ -410,6 +410,91 @@ pub struct AppliedAppImage {
     pub previous_sha256: String,
 }
 
+/// Where application updates are downloaded before they are installed.
+pub fn downloads_dir(paths: &crate::paths::Paths) -> PathBuf {
+    paths.cache_dir().join("application-updates")
+}
+
+/// Remove the AppImages earlier updates left in `downloads`.
+///
+/// An update installs a copy, so a download is of no use afterwards; versions
+/// up to 0.1.37 kept every one. Only Ferestre's own AppImages and unfinished
+/// downloads of them are removed, and only once they are a day old: a newer
+/// one may belong to an update that is still running or about to be retried.
+pub fn remove_stale_downloads(downloads: &Path) {
+    const RECENT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(downloads).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| {
+            (name.starts_with("ferestre-") && name.ends_with(".AppImage"))
+                || (name.starts_with(".ferestre-") && name.ends_with(".part"))
+        });
+        // A date in the future says nothing about age, and the file stays.
+        let old = entry.metadata().is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= RECENT))
+        });
+        if ours && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Where the last application update is recorded, for a rollback.
+pub fn receipt_path(paths: &crate::paths::Paths) -> PathBuf {
+    paths.state_dir().join("last-application-update.json")
+}
+
+/// Remove the previous AppImages that no rollback can use any more.
+///
+/// Each update keeps the image it replaced beside the new one, and versions up
+/// to 0.1.37 never removed any. `receipt` names the one that a rollback puts
+/// back. Without it, or if that image is gone, every one stays.
+pub fn remove_old_backups(receipt: &Path) {
+    remove_old_backups_at(receipt, std::time::SystemTime::now());
+}
+
+fn remove_old_backups_at(receipt: &Path, now: std::time::SystemTime) {
+    const RECENT: i64 = 24 * 60 * 60;
+    let Some(last) = std::fs::read(receipt)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<AppliedAppImage>(&text).ok())
+        .filter(|last| last.backup.is_file() && last.backup.parent() == last.target.parent())
+    else {
+        return;
+    };
+    let (Some(folder), Some(prefix)) = (last.target.parent(), backup_prefix(&last.target)) else {
+        return;
+    };
+    let now = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() as i64);
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".previous"))
+            .is_some_and(|id| id.bytes().all(|c| c.is_ascii_digit() || c == b'-'));
+        // An update that is under way has its backup before its receipt. The
+        // image itself is older, so what counts is when it was linked there.
+        let old = || {
+            entry
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && now - meta.ctime() >= RECENT)
+        };
+        if ours && entry.path() != last.backup && old() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// What the names of an AppImage's backups begin with.
+fn backup_prefix(target: &Path) -> Option<String> {
+    Some(format!(".{}.", target.file_name()?.to_str()?))
+}
+
 /// Restore the exact previous image when restart could not be executed.
 /// Refuse if either file was changed by another updater or the user.
 pub fn rollback(update: &AppliedAppImage) -> Result<()> {
@@ -419,7 +504,7 @@ pub fn rollback(update: &AppliedAppImage) -> Result<()> {
         target.path.parent() == backup.path.parent(),
         "the backup is not beside the AppImage"
     );
-    let prefix = format!(".{}.", target.path.file_name().unwrap().to_string_lossy());
+    let prefix = backup_prefix(&target.path).context("the AppImage's name is not text")?;
     let name = backup.path.file_name().unwrap().to_string_lossy();
     anyhow::ensure!(
         name.starts_with(&prefix) && name.ends_with(".previous"),
@@ -963,6 +1048,73 @@ mod tests {
         staged.copy_verified(source).unwrap();
         staged.expected_checksum = Some(sha256_file(source).unwrap());
         staged
+    }
+
+    #[test]
+    fn only_old_ferestre_downloads_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let now = std::time::SystemTime::now();
+        let old = now - day * 2;
+        for (name, modified, stays) in [
+            ("ferestre-0.1.19-x86_64.AppImage", old, false),
+            (".ferestre-0.1.20-x86_64.AppImage.4242-0.part", old, false),
+            ("ferestre-0.1.36-x86_64.AppImage", now, true),
+            (".ferestre-0.1.37-x86_64.AppImage.4243-0.part", now, true),
+            ("ferestre-0.1.38-x86_64.AppImage", now + day * 2, true),
+            ("other.AppImage", old, true),
+            ("ferestre-notes.txt", old, true),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"image").unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+            remove_stale_downloads(dir.path());
+            assert_eq!(path.exists(), stays, "{name}");
+        }
+        // Nobody has updated yet: there is no such directory.
+        remove_stale_downloads(&dir.path().join("missing"));
+    }
+
+    #[test]
+    fn only_the_backup_a_rollback_needs_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipt = dir.path().join("receipt.json");
+        let target = image(dir.path(), "Ferestre.AppImage", b"one");
+        let mut updates = Vec::new();
+        for body in [b"two", b"six", b"ten"] {
+            let new = image(dir.path(), "new.AppImage", body);
+            updates.push(
+                prepared(&target, &new)
+                    .apply_with_receipt(&receipt)
+                    .unwrap(),
+            );
+        }
+        let others = [
+            "Ferestre.AppImage.before-mine",
+            ".Ferestre.AppImage.mine.previous",
+            ".Other.AppImage.4242-0.previous",
+        ]
+        .map(|name| image(dir.path(), name, b"mine"));
+        let kept = || {
+            updates
+                .iter()
+                .map(|u| u.backup.exists())
+                .collect::<Vec<_>>()
+        };
+        let now = std::time::SystemTime::now();
+        let later = now + std::time::Duration::from_secs(2 * 24 * 60 * 60);
+
+        remove_old_backups_at(&receipt, now);
+        assert_eq!(kept(), [true; 3], "they may belong to a running update");
+        remove_old_backups_at(&dir.path().join("missing"), later);
+        assert_eq!(kept(), [true; 3], "nothing says which one is needed");
+
+        remove_old_backups_at(&receipt, later);
+        assert_eq!(kept(), [false, false, true]);
+        assert!(others.iter().all(|path| path.exists()));
+        rollback(&updates[2]).unwrap();
+        assert_eq!(sha256_file(&target).unwrap(), updates[2].previous_sha256);
     }
 
     #[test]

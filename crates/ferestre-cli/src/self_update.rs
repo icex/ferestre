@@ -96,13 +96,14 @@ pub fn apply(
     }
     // Prepare and probe the application before changing either component.
     // Keep its lock and old inode while the runtime is installed beside old runtimes.
+    let downloads = updater::downloads_dir(&paths);
     let prepared = match (&status.launcher, &status.appimage) {
         (Some(release), Some(target)) => {
             eprintln!("-- downloading and verifying Ferestre {}", release.version);
             Some(updater::PreparedAppImage::prepare(
                 target,
                 release,
-                &paths.cache_dir().join("application-updates"),
+                &downloads,
                 || cancellation.requested(),
                 |image, version| probe(image, version, &cancellation),
             )?)
@@ -129,12 +130,12 @@ pub fn apply(
     }
     cancellation.check()?;
     let appimage = prepared
-        .map(|image| {
-            image.apply_with_receipt(&paths.state_dir().join("last-application-update.json"))
-        })
+        .map(|image| image.apply_with_receipt(&updater::receipt_path(&paths)))
         .transpose()?;
     if let Some(release) = &status.launcher {
         if appimage.is_some() {
+            // What was installed is a copy; the download is not read again.
+            let _ = std::fs::remove_file(downloads.join(&release.asset));
             updated.push(format!("Ferestre {}", release.version));
         } else if let Some(reason) = &status.launcher_unavailable {
             eprintln!("-- {reason}");
@@ -165,7 +166,7 @@ pub fn apply(
 
 pub fn rollback(cli: &Cli) -> Result<ExitCode> {
     let paths = Paths::from_env()?;
-    let receipt = paths.state_dir().join("last-application-update.json");
+    let receipt = updater::receipt_path(&paths);
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
