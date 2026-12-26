@@ -149,6 +149,8 @@ label { color: inherit; }
 .bubble { background: #3a3a3f; border-radius: 12px 12px 12px 2px; padding: 7px 12px; }
 .bubble.mine { background: #0b6a34; border-radius: 12px 12px 2px 12px; }
 .bubble.about-it { font-style: italic; color: #d0d0d4; }
+.bubble.sending { opacity: 0.6; }
+.note.stuck { color: #ff9c8f; }
 .foot { padding: 10px 14px 12px 14px; border-top: 1px solid rgba(255, 255, 255, 0.09); }
 .about { padding: 10px; border-radius: 6px; }
 .panel .about:focus { outline: 2px solid #ffffff; outline-offset: -2px; }

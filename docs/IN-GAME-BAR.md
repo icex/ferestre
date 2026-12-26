@@ -133,8 +133,16 @@ beside it, and **Chat** in the bar leads straight there.
 - In a one-to-one chat, type up to 256 characters in **Message** and press
   **Enter** or **Send**. The bar uses the Player's Xbox sign-in. With a
   controller, press **A** on the field to open the on-screen keyboard.
-- A failed send keeps the text in the field. If delivery is uncertain, check
-  the conversation before sending again. Ferestre never retries a send.
+- A message is in the chat at once, dimmed and marked **Sending…** until Xbox has
+  it. You can write the next one meanwhile. They go out in their order.
+- One that failed stays there and says why. **Send again** sends it once more,
+  **Take back** puts its text back into the field. The ones behind it wait for
+  you as well, also those that you write after that: **Send again** on the first
+  one sends them too, in their order. If delivery is uncertain, check the
+  conversation before sending again. Ferestre never sends a message a second time
+  by itself.
+- A message that is marked **Sending…** still goes out when the game or Ferestre
+  ends. One that failed is not saved.
 - A chat counts as read once its newest message was on the screen.
 - A pinned Friends widget shows the friends alone, never a chat.
 - **New messages and invites are not announced while you play.** To know of them
@@ -230,6 +238,18 @@ short:
   asks once and `View::search` has what came of it; `Command::CloseSearch` when the
   text changes. Only the main window has it. **Add friend** needs `add-friend-v1`,
   and `View::asked` is what a menu says in its place once a request was sent.
+- `View::outbox` has the messages that the chat does not have yet. Draw them after
+  its messages, with their `note()`. One that `is_stuck()` gets two buttons, for
+  `Command::SendAgain` and `Command::TakeBack` with its `key()`.
+- With `chat-session-v1` one process of the client (`social chat-session`) serves
+  the open chat. It has its sign-in and connections ready before the first
+  message, in its memory only. It ends when its stdin closes: with the chat, two
+  minutes after that was last on the screen, at a change of Player, and also when
+  the launcher dies. It gets all messages that wait, and those still go out then. A
+  sign-out ends it at once. Xbox is still asked before each message whether the
+  two may write to each other. With an older client, or while that process is
+  missing, each call is a command of its own as before, and only the message that
+  is on its way outlives the launcher.
 - `Command::Show` names what is on the screen. Only that is read again.
 - `People::set_player` for another Player, `People::signed_out` when one signs out.
 - The main window draws it in `friends_ui.rs` and `friends_ui/` of `ferestre-gui`.

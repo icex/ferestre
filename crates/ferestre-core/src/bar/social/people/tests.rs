@@ -21,6 +21,10 @@ const LEAF: &str = "2500000000000050";
 const SYRUP: &str = "2500000000000051";
 const GROVE: &str = "2500000000000052";
 const LANTERN: &str = "2500000000000041";
+/// What the client can do, with one process for an open chat and without.
+const NEWEST: &str =
+    r#""social-v2","send-message-v1","social-search-v1","add-friend-v1","chat-session-v1""#;
+const OLDER_CLIENT: &str = r#""social-v2","send-message-v1""#;
 /// For what has to come. A busy machine takes its time.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -39,10 +43,7 @@ impl Client {
             "/tests/fixtures/fake-social-client.sh"
         );
         std::os::unix::fs::symlink(program, client.path("client")).unwrap();
-        client.set(
-            "capabilities",
-            r#""social-v2","send-message-v1","social-search-v1","add-friend-v1""#,
-        );
+        client.set("capabilities", NEWEST);
         let profile = |id, name| json!({"id": id, "label": name}).to_string();
         let profiles = [profile(ANNA, "Anna"), profile(BEN, "Ben")];
         client.set("profiles", &profiles.join(","));
@@ -253,6 +254,13 @@ impl Session {
         })
     }
 
+    /// Nothing was said since the last look, for a while.
+    fn is_silent(&self) -> bool {
+        a_while();
+        let mut news = self.updates.try_iter().filter_map(|u| self.people.take(u));
+        !news.any(|news| matches!(news, News::Notice(_)))
+    }
+
     fn show(&self, parts: &[Part]) {
         self.people.send(Command::Show(parts.to_vec()));
     }
@@ -282,6 +290,21 @@ impl Session {
         })
     }
 
+    /// Opens the chat, and gives the view that takes a message to them.
+    fn open(&self, who: &str) -> Arc<View> {
+        self.people.send(Command::OpenChat(id(who)));
+        self.show(&[Part::Chat, Part::Chats]);
+        self.view("open", |view| {
+            let is_read = |chat: &Chat| chat.messages.status == Status::Ready;
+            view.takes_text(&id(who)) && view.chat.as_ref().is_some_and(is_read)
+        })
+    }
+
+    fn write(&self, view: &View, who: &str, text: &str) {
+        self.people
+            .send(view.send_text(&id(who), text).expect(text));
+    }
+
     fn press(&self, items: &[Item], label: &str) {
         let item = items.iter().find(|item| item.label == label);
         self.people.press(item.expect(label));
@@ -301,6 +324,13 @@ impl Session {
             }
         }
     }
+}
+
+/// The Player's messages with these words, in the chat and on their way.
+fn copies(view: &View, text: &str) -> usize {
+    let chat = view.chat.iter().flat_map(|chat| &chat.messages.items);
+    let chat = chat.filter(|message| message.mine && message.words() == text);
+    chat.count() + view.outbox.iter().filter(|own| own.text() == text).count()
 }
 
 fn words(groups: &[Vec<Item>]) -> Vec<Vec<&'static str>> {
@@ -1218,40 +1248,377 @@ fn only_a_text_that_can_go_out_now_is_taken() {
     session.view("done", |v| v.takes_text(&id(COMET)));
 }
 
+/// With each kind of client.
+fn both(test: impl Fn(&Client, bool)) {
+    for has_session in [true, false] {
+        let client = Client::new();
+        client.set(
+            "capabilities",
+            if has_session { NEWEST } else { OLDER_CLIENT },
+        );
+        test(&client, has_session);
+    }
+}
+
 #[test]
-fn a_message_that_was_not_sent_says_to_whom_and_blames_nobody_by_guess() {
+fn a_message_is_shown_at_once_and_never_twice_or_not_at_all() {
+    both(|client, has_session| {
+        let session = client.start();
+        session.lists();
+        // Readings come all the time while each message takes its time.
+        client.rules(json!({"send-message": {"wait": 0.4}, "conversation": {"refresh_after": 5}}));
+        let mut view = session.open(MAPLE);
+        let texts = ["one", "two", "three"];
+        for (n, text) in texts.iter().enumerate() {
+            session.write(&view, MAPLE, text);
+            view = session.view("it at once", |view| copies(view, text) == 1);
+            assert_eq!(view.outbox.len(), n + 1, "none has arrived so soon");
+            assert!(view.takes_text(&id(MAPLE)), "the next one can be typed");
+        }
+        let notes: Vec<String> = view.outbox.iter().map(Outgoing::note).collect();
+        assert_eq!(notes, ["Sending…"; 3]);
+        let view = session.view("all of them from Xbox", |view| {
+            for text in texts {
+                assert_eq!(copies(view, text), 1, "{text}: {:?}", view.outbox);
+            }
+            view.outbox.is_empty()
+        });
+        let said = view.chat.as_ref().unwrap().messages.items.iter();
+        let said: Vec<String> = said.map(Message::words).collect();
+        assert_eq!(said[said.len() - 3..], texts);
+        assert_eq!(client.count(ANNA, "send-message"), 3);
+        assert_eq!(client.count(ANNA, "chat-session"), usize::from(has_session));
+        let calls = std::fs::read_to_string(client.path("calls")).unwrap();
+        let sends = calls.matches("social send-message").count();
+        assert_eq!(sends, if has_session { 0 } else { 3 });
+    });
+}
+
+#[test]
+fn a_message_that_was_not_sent_stays_and_says_why_and_blames_nobody_by_guess() {
+    both(|client, _| {
+        let session = client.start();
+        session.lists();
+        let mut view = session.open(COMET);
+        for (rule, note) in [
+            (
+                json!({"code": "forbidden", "outcome": "not-done"}),
+                "Not sent. Xbox's privacy and safety settings do not allow it.",
+            ),
+            (
+                json!({"code": "refused", "outcome": "not-done"}),
+                "Not sent. ",
+            ),
+            (
+                json!({"code": "timeout"}),
+                "Delivery uncertain. Check the chat",
+            ),
+        ] {
+            client.rules(json!({"send-message": rule}));
+            let before = client.count(ANNA, "send-message");
+            session.write(&view, COMET, "Hi");
+            let stuck = |view: &View| view.outbox.first().is_some_and(Outgoing::is_stuck);
+            view = session.view("what became of it", stuck);
+            let own = &view.outbox[0];
+            assert!(own.note().starts_with(note), "{}", own.note());
+            assert!(!own.note().contains("..") && own.text() == "Hi");
+            // It is somebody's turn now, and nobody else's.
+            a_while();
+            assert_eq!(client.count(ANNA, "send-message"), before + 1);
+            session.people.send(Command::TakeBack(own.key()));
+            view = session.view("the field alone", |view| view.outbox.is_empty());
+        }
+        // In place of a notice, which would be over the buttons.
+        client.rules(
+            json!({"send-message": {"code": "refused", "outcome": "not-done", "wait": 0.3}}),
+        );
+        session.write(&view, COMET, "Bye");
+        session.people.send(Command::CloseChat);
+        let notice = session.notice();
+        assert!(notice.text.starts_with("Message to Slow Comet not sent. "));
+        assert!(!notice.good && !notice.text.contains(".."));
+        let view = session.open(COMET);
+        assert_eq!(view.outbox[0].text(), "Bye", "it waits in its chat");
+    });
+}
+
+#[test]
+fn those_behind_one_that_failed_wait_for_a_person_and_go_once() {
+    both(|client, _| {
+        let session = client.start();
+        session.lists();
+        let view = session.open(MAPLE);
+        client.rules(
+            json!({"send-message": {"code": "refused", "outcome": "not-done", "wait": 0.3}}),
+        );
+        for text in ["one", "two"] {
+            session.write(&view, MAPLE, text);
+        }
+        let view = session.view("both", |view| {
+            view.outbox.len() == 2 && view.outbox.iter().all(Outgoing::is_stuck)
+        });
+        assert!(session.is_silent(), "the chat says it");
+        assert_eq!(client.count(ANNA, "send-message"), 1);
+        client.rules(json!({}));
+        for own in &view.outbox {
+            // A press too many does nothing.
+            session.people.send(Command::SendAgain(own.key()));
+            session.people.send(Command::SendAgain(own.key()));
+            session.people.send(Command::TakeBack(own.key()));
+        }
+        let view = session.view("both in the chat", |view| view.outbox.is_empty());
+        assert_eq!((copies(&view, "one"), copies(&view, "two")), (1, 1));
+        let asked = client.asked();
+        let sent = asked
+            .iter()
+            .filter(|(_, command, _)| command == "send-message");
+        let sent: Vec<&str> = sent
+            .map(|(.., input)| input["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(sent, ["one", "one", "two"]);
+    });
+}
+
+#[test]
+fn a_wait_that_xbox_asked_for_holds_back_the_next_message() {
+    both(|client, _| {
+        let session = client.start();
+        session.lists();
+        let view = session.open(MAPLE);
+        client.rules(json!({"send-message":
+            {"code": "throttled", "retry_after": 1000, "outcome": "not-done", "wait": 0.5}}));
+        session.write(&view, MAPLE, "one");
+        wait_for("the first", || client.count(ANNA, "send-message") == 1);
+        // To somebody else, before the answer.
+        let view = session.open(COMET);
+        session.write(&view, COMET, "two");
+        let is_stuck = |view: &View| view.outbox.first().is_some_and(Outgoing::is_stuck);
+        let view = session.view("the wait", is_stuck);
+        let note = view.outbox[0].note();
+        assert!(note.starts_with("Not sent. Xbox asked to wait "), "{note}");
+        // And one that is written only now.
+        session.people.send(Command::TakeBack(view.outbox[0].key()));
+        let view = session.view("the field alone", |view| view.outbox.is_empty());
+        session.write(&view, COMET, "three");
+        let view = session.view("the wait", is_stuck);
+        let note = view.outbox[0].note();
+        assert!(note.starts_with("Not sent. Xbox asked to wait "), "{note}");
+        assert_eq!(client.count(ANNA, "send-message"), 1);
+    });
+}
+
+#[test]
+fn one_that_waits_does_not_go_to_somebody_who_was_blocked_meanwhile() {
+    let client = Client::new();
+    // With the other one each is given to the client at once, and Xbox is asked.
+    client.set("capabilities", OLDER_CLIENT);
+    let session = client.start();
+    session.lists();
+    let view = session.open(MAPLE);
+    client.rules(json!({"send-message": {"wait": 0.5}, "block": {"wait": 1}}));
+    session.write(&view, MAPLE, "one");
+    session.write(&view, MAPLE, "two");
+    let menu: Vec<Item> = view.card_menu(&id(MAPLE)).into_iter().flatten().collect();
+    session.press(&menu, "Block");
+    let view = session.view("it is held", |view| {
+        view.outbox.first().is_some_and(Outgoing::is_stuck)
+    });
+    assert_eq!(view.outbox[0].text(), "two");
+    assert_eq!(client.count(ANNA, "send-message"), 1);
+}
+
+#[test]
+fn a_message_that_the_chat_has_before_its_answer_is_there_once() {
+    both(|client, _| {
+        let session = client.start();
+        session.lists();
+        client.rules(json!({"send-message": {"answers_until": "go"},
+            "conversation": {"refresh_after": 5}}));
+        let view = session.open(MAPLE);
+        let reads = client.count(ANNA, "conversation");
+        session.write(&view, MAPLE, "one");
+        wait_for("two readings meanwhile", || {
+            client.count(ANNA, "conversation") > reads + 1
+        });
+        client.set("go", "");
+        session.view("it arrived", |view| {
+            let is_going = |own: &Outgoing| *own.delivery() == Delivery::Sending;
+            if view.outbox.iter().any(is_going) {
+                assert_eq!(copies(view, "one"), 1);
+            }
+            view.outbox.is_empty() && copies(view, "one") == 1
+        });
+        // The same when its answer does not say whether it arrived.
+        client.rules(
+            json!({"send-message": {"answers_after": 1.5, "code": "timeout", "done": true},
+            "conversation": {"refresh_after": 5}}),
+        );
+        let view = session.view("a free field", |view| view.takes_text(&id(MAPLE)));
+        session.write(&view, MAPLE, "two");
+        session.view("it arrived too", |view| {
+            assert!(copies(view, "two") <= 1);
+            view.outbox.is_empty() && copies(view, "two") == 1
+        });
+    });
+}
+
+#[test]
+fn what_was_entered_goes_out_although_ferestre_ends_right_after() {
+    both(|client, has_session| {
+        let session = client.start();
+        session.lists();
+        client.rules(json!({"send-message": {"wait": 0.4}}));
+        let mut view = session.open(MAPLE);
+        for text in ["one", "two", "three"] {
+            session.write(&view, MAPLE, text);
+            view = session.view("it", |view| copies(view, text) == 1);
+        }
+        session.finish();
+        // An older client is started for each, by somebody who is gone.
+        let count = if has_session { 3 } else { 1 };
+        wait_for("all of them", || {
+            client.count(ANNA, "send-message") == count
+        });
+        a_while();
+        let sent: Vec<String> = client
+            .asked()
+            .iter()
+            .filter(|(_, command, _)| command == "send-message")
+            .map(|(.., input)| input["text"].as_str().unwrap().into())
+            .collect();
+        assert_eq!(sent, ["one", "two", "three"][..count]);
+    });
+}
+
+#[test]
+fn a_short_look_at_something_else_costs_no_sign_in() {
     let client = Client::new();
     let session = client.start();
     session.lists();
-    session.people.send(Command::OpenChat(id(COMET)));
-    session.show(&[Part::Chat]);
-    let mut view = session.view("open", |v| v.takes_text(&id(COMET)));
-    for (rule, starts) in [
-        (
-            json!({"code": "forbidden", "outcome": "not-done"}),
-            "Message to Slow Comet not sent. Xbox's privacy and safety settings",
-        ),
-        (
-            json!({"code": "refused", "outcome": "not-done"}),
-            "Message to Slow Comet not sent. ",
-        ),
-        (
-            json!({"code": "timeout"}),
-            "Delivery to Slow Comet uncertain. ",
-        ),
-    ] {
-        client.rules(json!({"send-message": rule}));
-        session
-            .people
-            .send(view.send_text(&id(COMET), "Hi").unwrap());
-        let notice = session.notice();
-        assert!(notice.text.starts_with(starts), "{}", notice.text);
-        assert!(!notice.good && !notice.text.contains(".."));
-        let attempt = view.attempt;
-        view = session.view("ready again", |v| {
-            v.attempt > attempt && v.takes_text(&id(COMET))
+    for text in ["one", "two", "three"] {
+        let view = session.open(MAPLE);
+        session.write(&view, MAPLE, text);
+        session.view("it in the chat", |view| {
+            view.outbox.is_empty() && copies(view, text) == 1
         });
+        session.show(if text == "one" { &[] } else { &[Part::Friends] });
+        std::thread::sleep(Duration::from_millis(200));
     }
+    // Closed with a message on its way, and opened again.
+    client.rules(json!({"send-message": {"wait": 0.5}}));
+    let view = session.open(MAPLE);
+    session.write(&view, MAPLE, "four");
+    session.people.send(Command::CloseChat);
+    session.view("closed", |view| view.chat.is_none());
+    let view = session.open(MAPLE);
+    session.write(&view, MAPLE, "five");
+    session.view("both in the chat", |view| {
+        view.outbox.is_empty() && copies(view, "four") == 1 && copies(view, "five") == 1
+    });
+    assert_eq!(client.count(ANNA, "chat-session"), 1);
+    assert_eq!(client.count(ANNA, "send-message"), 5);
+}
+
+#[test]
+fn the_process_of_a_chat_ends_with_it_and_finishes_what_was_entered() {
+    let client = Client::new();
+    let sessions = |what: &str| {
+        let text = std::fs::read_to_string(client.path("sessions")).unwrap_or_default();
+        text.lines().filter(|line| line.starts_with(what)).count()
+    };
+    let session = client.start();
+    session.lists();
+    let mut ends = 0;
+    let mut ended = |why: &str| {
+        ends += 1;
+        wait_for(why, || sessions("end") == ends);
+        a_while();
+        assert_eq!(sessions("start"), ends, "{why}: there is another one");
+    };
+    // Closed right after the last word.
+    client.rules(json!({"send-message": {"wait": 0.3}}));
+    let view = session.open(MAPLE);
+    session.write(&view, MAPLE, "one");
+    session.write(&view, MAPLE, "two");
+    session.people.send(Command::CloseChat);
+    ended("a closed chat");
+    assert_eq!(client.count(ANNA, "send-message"), 2);
+    let calls = std::fs::read_to_string(client.path("calls")).unwrap();
+    assert!(
+        !calls.contains("social send-message"),
+        "both by the process"
+    );
+    session.open(MAPLE);
+    session.show(&[]);
+    ended("a hidden view");
+    session.open(MAPLE);
+    session.people.send(Command::OpenChat(id(COMET)));
+    wait_for("the next chat", || {
+        sessions("start") == 4 && sessions("end") == 3
+    });
+    ends = 3;
+    let mut ended = |why: &str| {
+        ends += 1;
+        wait_for(why, || sessions("end") == ends);
+    };
+    session.show(&[]);
+    ended("a hidden view");
+    session.open(MAPLE);
+    session.people.set_player(Some(BEN.into()));
+    ended("another Player");
+    session.people.set_player(Some(ANNA.into()));
+    session.view("Anna", |view| view.support == Support::Ready);
+    session.open(MAPLE);
+    session.people.signed_out(Some(ANNA));
+    ended("a sign-out");
+    session.people.set_player(Some(ANNA.into()));
+    session.view("Anna", |view| view.support == Support::Ready);
+    session.open(MAPLE);
+    session.finish();
+    ended("the end of the view");
+}
+
+#[test]
+fn a_process_that_dies_leaves_doubt_about_one_message_and_the_chat_goes_on() {
+    let client = Client::new();
+    let session = client.start();
+    session.lists();
+    let view = session.open(MAPLE);
+    client.rules(json!({"chat-session": {"dies": "send-message"}}));
+    session.write(&view, MAPLE, "one");
+    session.write(&view, MAPLE, "two");
+    let view = session.view("a doubt", |view| {
+        view.outbox.len() == 2 && view.outbox.iter().all(Outgoing::is_stuck)
+    });
+    assert_eq!(view.outbox[0].delivery(), &Delivery::Uncertain);
+    assert_eq!(view.outbox[1].delivery(), &Delivery::Held);
+    assert_eq!(client.count(ANNA, "send-message"), 1, "not again by itself");
+    // The commands do it until there is another process.
+    session
+        .people
+        .send(Command::SendAgain(view.outbox[1].key()));
+    session.view("the second", |view| {
+        copies(view, "two") == 1 && view.outbox.len() == 1
+    });
+    assert_eq!(client.count(ANNA, "send-message"), 2);
+    client.rules(json!({}));
+    wait_for("another process", || {
+        client.count(ANNA, "chat-session") == 2
+    });
+}
+
+#[test]
+fn a_process_that_cannot_begin_costs_nothing() {
+    let client = Client::new();
+    client.rules(json!({"chat-session": {"code": "sign-in-failed", "wait": 0.3}}));
+    let session = client.start();
+    session.lists();
+    let view = session.open(MAPLE);
+    session.write(&view, MAPLE, "one");
+    session.view("it in the chat", |view| {
+        copies(view, "one") == 1 && view.outbox.is_empty()
+    });
+    assert_eq!(client.count(ANNA, "send-message"), 1);
 }
 
 #[test]
@@ -1259,95 +1626,98 @@ fn messages_go_out_again_after_signing_in_again() {
     let client = Client::new();
     let session = client.start();
     session.lists();
-    session.people.send(Command::OpenChat(id(MAPLE)));
-    session.show(&[Part::Chat]);
-    let open = session.view("open", |v| v.takes_text(&id(MAPLE)));
+    let open = session.open(MAPLE);
     // The sign-in goes while the first message is on its way.
-    client.rules(json!({"send-message": {"wait": 1}, "friends": {"code": "signed-out"}}));
-    session
-        .people
-        .send(open.send_text(&id(MAPLE), "Hi").unwrap());
-    session.view("sending", |v| v.sending);
+    client.rules(json!({"send-message": {"until": "go"}, "friends": {"code": "signed-out"}}));
+    session.write(&open, MAPLE, "Hi");
+    session.write(&open, MAPLE, "there");
+    session.view("both", |view| view.outbox.len() == 2);
     session.show(&[Part::Chat, Part::Friends]);
-    let gone = session.view("signed out", |v| {
-        v.friends.failure == Some(Failure::SignedOut)
+    let gone = session.view("signed out", |view| {
+        view.friends.failure == Some(Failure::SignedOut)
     });
-    assert!(gone.attempt > open.attempt && !gone.sending);
+    assert!(gone.outbox.is_empty());
+    client.set("go", "");
+    // For the one that was still to go.
+    let notice = session.notice();
+    assert_eq!(notice.text, "The previous Player's message was not sent.");
 
     client.rules(json!({}));
     session.people.send(Command::Refresh);
-    session.people.send(Command::OpenChat(id(MAPLE)));
-    let view = session.view("signed in again", |v| {
-        v.friends.status == Status::Ready && v.takes_text(&id(MAPLE))
-    });
+    let view = session.open(MAPLE);
     assert_eq!(view.player.as_deref(), Some("Anna"));
+    session.write(&view, MAPLE, "again");
+    session.view("the next", |view| {
+        copies(view, "again") == 1 && view.outbox.is_empty()
+    });
 }
 
 #[test]
 fn a_message_that_fails_after_a_change_of_player_is_told_without_names() {
-    let client = Client::new();
-    let session = client.start();
-    session.lists();
-    for (code, outcome, starts) in [
-        (
-            "refused",
-            "not-done",
-            "The previous Player's message was not sent.",
-        ),
-        (
-            "network",
-            "unknown",
-            "Delivery of the previous Player's message is uncertain. ",
-        ),
-    ] {
-        client.rules(json!({"send-message": {"wait": 0.5, "code": code, "outcome": outcome}}));
-        session.people.send(Command::OpenChat(id(COMET)));
-        session.show(&[Part::Chat]);
-        let view = session.view("open", |v| v.takes_text(&id(COMET)));
-        session
-            .people
-            .send(view.send_text(&id(COMET), "Hi").unwrap());
-        session.view("sending", |v| v.sending);
-        session.people.set_player(Some(BEN.into()));
-        let notice = session.notice();
-        assert!(notice.text.starts_with(starts), "{}", notice.text);
-        assert!(notice.person.is_none() && !notice.good);
-        session.people.set_player(Some(ANNA.into()));
-    }
+    both(|client, _| {
+        let session = client.start();
+        session.lists();
+        for (code, outcome, starts) in [
+            (
+                "refused",
+                "not-done",
+                "The previous Player's message was not sent.",
+            ),
+            (
+                "network",
+                "unknown",
+                "Delivery of the previous Player's message is uncertain. ",
+            ),
+        ] {
+            client.rules(json!({"send-message": {"wait": 1, "code": code, "outcome": outcome}}));
+            let view = session.open(COMET);
+            session.write(&view, COMET, "Hi");
+            let before = client.count(ANNA, "send-message");
+            wait_for("the message", || {
+                client.count(ANNA, "send-message") > before
+            });
+            // Past the question whether they may write.
+            a_while();
+            session.people.set_player(Some(BEN.into()));
+            let notice = session.notice();
+            assert!(notice.text.starts_with(starts), "{}", notice.text);
+            assert!(notice.person.is_none() && !notice.good);
+            session.people.set_player(Some(ANNA.into()));
+        }
+    });
 }
 
 #[test]
 fn an_uncertain_send_is_not_replayed_or_carried_to_another_player() {
-    let client = Client::new();
-    client.rules(json!({"send-message":{"code":"network","done":true}}));
-    let session = client.start();
-    session.lists();
-    session.people.send(Command::OpenChat(id(AMBER)));
-    session.show(&[Part::Chat]);
-    let view = session.view("open", |v| v.chat.is_some());
-    let command = view.send_text(&id(AMBER), "Only for Amber").unwrap();
-    session.people.send(command.clone());
-    let notice = session.notice();
-    assert!(!notice.good && notice.text.contains("uncertain"));
-    session.view("read back", |v| {
-        v.chat.as_ref().is_some_and(|chat| {
-            chat.messages
-                .items
-                .iter()
-                .any(|m| m.words() == "Only for Amber")
-        })
+    both(|client, _| {
+        let session = client.start();
+        session.lists();
+        let view = session.open(AMBER);
+        client.rules(json!({"send-message": {"code": "network", "done": true},
+            "conversation": {"wait": 0.3}}));
+        let command = view.send_text(&id(AMBER), "Only for Amber").unwrap();
+        session.people.send(command.clone());
+        session.view("a doubt", |view| {
+            view.outbox
+                .first()
+                .is_some_and(|own| *own.delivery() == Delivery::Uncertain)
+        });
+        // It is in the chat, so there is none any more.
+        session.view("read back", |view| {
+            view.outbox.is_empty() && copies(view, "Only for Amber") == 1
+        });
+        session.people.send(command.clone());
+        session.people.set_player(Some(BEN.into()));
+        session.people.send(Command::OpenChat(id(AMBER)));
+        session.view("Ben", |v| {
+            v.player.as_deref() == Some("Ben") && v.chat.is_some()
+        });
+        session.people.send(command);
+        session.people.send(Command::CloseChat);
+        session.view("closed", |v| v.chat.is_none());
+        assert_eq!(client.count(ANNA, "send-message"), 1);
+        assert_eq!(client.count(BEN, "send-message"), 0);
     });
-    session.people.send(command.clone());
-    session.people.set_player(Some(BEN.into()));
-    session.people.send(Command::OpenChat(id(AMBER)));
-    session.view("Ben", |v| {
-        v.player.as_deref() == Some("Ben") && v.chat.is_some()
-    });
-    session.people.send(command);
-    session.people.send(Command::CloseChat);
-    session.view("closed", |v| v.chat.is_none());
-    assert_eq!(client.count(ANNA, "send-message"), 1);
-    assert_eq!(client.count(BEN, "send-message"), 0);
 }
 
 /// Whom a search found, in their order.

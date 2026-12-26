@@ -406,11 +406,16 @@ window.ferestre-window .friend-list button:focus-visible, window.controller-navi
 .friend-head { padding: 12px 18px; border-bottom: 1px solid alpha(#ffffff, 0.08); }
 .friend-head.bare { border-bottom: 0; padding-bottom: 0; }
 .friend-messages { padding: 12px 18px; }
+.friend-messages.outgoing { margin-top: -12px; padding-top: 0; }
 .friend-group { margin-top: 14px; }
 .friend-time { font-size: 12px; margin-bottom: 4px; }
 .friend-bubble { margin-top: 3px; padding: 8px 14px; border-radius: 16px; font-size: 15px; background-color: #30343b; }
 .friend-bubble.mine { background-color: #0f5c0f; color: #ffffff; }
 .friend-bubble.gone { font-style: italic; opacity: 0.75; }
+.friend-bubble.sending { opacity: 0.6; }
+.friend-sent { margin-top: 3px; font-size: 13px; }
+.friend-sent.stuck { color: #ff9c8f; }
+.friend-stuck button { min-height: 30px; padding: 0 14px; }
 .ferestre-window button.friend-write { border-radius: 999px; padding: 0 26px; font-weight: 700; }
 .friend-foot { padding: 12px 18px 14px; border-top: 1px solid alpha(#ffffff, 0.08); }
 .friend-card { padding: 20px 18px 24px; }

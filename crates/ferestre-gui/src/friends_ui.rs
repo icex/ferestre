@@ -16,8 +16,8 @@ mod rows;
 use super::*;
 use detail::{CardPage, ChatPage, RequestsPage};
 use ferestre_core::bar::social::people::{
-    Act, Badge, Command, Config, Id, Item, News, Notice, Part, People, Person, PersonId, Query,
-    Support, View,
+    Act, Badge, Chat, Command, Config, Id, Item, News, Notice, Part, People, Person, PersonId,
+    Query, Support, View,
 };
 use ferestre_core::bar::social::{Failure, Status, FACE_PX, ICON_PX};
 use futures_util::StreamExt;
@@ -526,6 +526,16 @@ impl Page {
             }
             Wish::SendText => {
                 if let Some(command) = self.chat.composer.submit(&self.view()) {
+                    self.send(command);
+                }
+            }
+            Wish::SendAgain(key) => {
+                if let Some(command) = self.chat.composer.send_again(key) {
+                    self.send(command);
+                }
+            }
+            Wish::TakeBack(key) => {
+                if let Some(command) = self.chat.composer.take_back(&self.view(), key) {
                     self.send(command);
                 }
             }

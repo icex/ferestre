@@ -19,20 +19,34 @@ or for one account ("friends", or "friends cdcd..."; the second wins):
      "decline": {"changed": true},                  nothing to decline any more
      "conversations": {"code": "throttled", "retry_after": 90},
      "parties": {"refresh_after": 30},
-     "requests": {"raw": "not json"}}
+     "requests": {"raw": "not json"},
+     "send-message": {"answers_after": 1},          done at once, and said later
+     "send-message": {"answers_until": "go"}}      the same, when FOLDER/go is there
 
     "outcome": "unknown" is said for a write that fails, unless it is given; with
     "done": true the write is made all the same.
 
 FOLDER/asked gets a line for each call: when, the account, the command and what
 came in on stdin.
+
+`social chat-session` (capability chat-session-v1) is one process for an open
+chat. What it is asked goes through the same rules and gets the same lines in
+"asked", after one of its own. FOLDER/sessions says when each began and ended.
+As the client does, it finishes what it was given when stdin closes, and only the
+message on its way at SIGTERM.
+
+    {"chat-session": {"code": "sign-in-failed"}}    it cannot begin
+    {"chat-session": {"dies": "send-message"}}      it is gone when it gets that
 """
 import datetime
 import fcntl
 import json
 import os
 from pathlib import Path
+import queue
+import signal
 import sys
+import threading
 import time
 
 ANNA, BEN = 'ab' * 16, 'cd' * 16
@@ -197,7 +211,7 @@ def write(me, command, asked):
                         people=[asked['xuid']], muted=False, read_to=None, messages=[])
             me['chats'].append(chat)
         chat['messages'].append(message(600 + len(chat['messages']), asked['text'], minute=59))
-        return {}
+        return {'message_id': chat['messages'][-1]['id']}
     if command == 'mark-read':
         for chat in me['chats']:
             if chat['id'] == asked['conversation_id']:
@@ -232,36 +246,23 @@ def put(path, value):
     part.rename(path)
 
 
-def main():
-    root = Path(sys.argv[1])
+def one(root, player, command, asked):
+    """One call: what it writes, and its exit status."""
     lock = open(root / 'world.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
-    path = root / 'world.json'
-    if not path.exists():
-        put(path, world())
-    if sys.argv[2] == '--init':
-        return 0
-    player, command = sys.argv[3], sys.argv[5]
-    asked = json.loads(sys.stdin.readline()) if command in ASK else {}
-    with open(root / 'asked', 'a') as file:
-        file.write(json.dumps([time.time(), player, command, asked]) + '\n')
-    try:
-        rules = json.loads((root / 'social.json').read_text())
-    except FileNotFoundError:
-        rules = {}
-    rule = rules.get(f'{command} {player}', rules.get(command, {}))
+    note(root, player, command, asked)
+    rule = rule_for(root, player, command)
     if rule.get('wait'):
         fcntl.flock(lock, fcntl.LOCK_UN)
         time.sleep(rule['wait'])
         fcntl.flock(lock, fcntl.LOCK_EX)
     if rule.get('until'):
         fcntl.flock(lock, fcntl.LOCK_UN)
-        while not (root / rule['until']).exists():
-            time.sleep(.01)
+        wait_for(root, rule['until'])
         fcntl.flock(lock, fcntl.LOCK_EX)
     if 'raw' in rule:
-        print(rule['raw'])
-        return 1
+        return rule['raw'], 1
+    path = root / 'world.json'
     whole = json.loads(path.read_text())
     me = whole.get(player)
     if me is None:
@@ -281,17 +282,117 @@ def main():
     elif command in WRITES:
         result = write(me, command, asked)
     else:
-        return 2
+        return None, 2
     if command in WRITES:
         put(path, whole)
+    if rule.get('answers_after'):
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(rule['answers_after'])
+    if rule.get('answers_until'):
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        wait_for(root, rule['answers_until'])
     if 'code' in result:
         result['status'] = 'error'
         if command in WRITES:
             result['outcome'] = rule.get('outcome', 'unknown')
     if 'refresh_after' in rule:
         result['refresh_after'] = rule['refresh_after']
-    print(json.dumps({'schema': 1, 'command': f'social {command}', 'status': 'ok', **result}, ensure_ascii=False))
-    return 1 if 'code' in result else 0
+    answer = {'schema': 1, 'command': f'social {command}', 'status': 'ok', **result}
+    return json.dumps(answer, ensure_ascii=False), 1 if 'code' in result else 0
+
+
+def note(root, player, command, asked):
+    with open(root / 'asked', 'a') as file:
+        file.write(json.dumps([time.time(), player, command, asked]) + '\n')
+
+
+def wait_for(root, name):
+    while name and not (root / name).exists():
+        time.sleep(.01)
+
+
+def tell(root, what):
+    with open(root / 'sessions', 'a') as file:
+        file.write(f'{what} {os.getpid()}\n')
+
+
+def rule_for(root, player, command):
+    try:
+        rules = json.loads((root / 'social.json').read_text())
+    except FileNotFoundError:
+        rules = {}
+    return rules.get(f'{command} {player}', rules.get(command, {}))
+
+
+def session(root, player):
+    """The process for one open chat. Messages in their order, the rest beside them."""
+    def say(line):
+        try:
+            os.write(sys.stdout.fileno(), (line + '\n').encode())
+        except BrokenPipeError:
+            pass  # Nobody listens any more. The rest is done all the same.
+
+    def serve(jobs):
+        went = None
+        while (job := jobs.get()) is not None:
+            command = job.pop('do')
+            number = job.pop('request')
+            behind = job.pop('behind', None)
+            if ended.is_set() or behind not in (None, went):
+                line = json.dumps({'schema': 1, 'command': f'social {command}', 'status': 'error',
+                                   'code': 'timeout', 'outcome': 'not-done'})
+            else:
+                line = one(root, player, command, job)[0]
+            went = number if json.loads(line)['status'] == 'ok' else None
+            say(json.dumps({'request': number, **json.loads(line)}, ensure_ascii=False))
+
+    note(root, player, 'chat-session', json.loads(sys.stdin.readline()))
+    rule = rule_for(root, player, 'chat-session')
+    if 'code' in rule:
+        time.sleep(rule.get('wait', 0))
+        say(json.dumps({'schema': 1, 'command': 'social chat-session', 'status': 'error', **rule}))
+        return 1
+    tell(root, 'start')
+    ended = threading.Event()
+    sends, others = queue.Queue(), queue.Queue()
+    threads = [threading.Thread(target=serve, args=(jobs,), daemon=True) for jobs in (sends, others)]
+    for thread in threads:
+        thread.start()
+    signal.signal(signal.SIGTERM, lambda *_: (ended.set(), sends.put(None)))
+    threading.Thread(target=take, args=(root, player, sends, others), daemon=True).start()
+    threads[0].join()
+    tell(root, 'end')
+    return 0
+
+
+def take(root, player, sends, others):
+    """What a session is asked, until its stdin closes."""
+    for line in sys.stdin:
+        job = json.loads(line)
+        if rule_for(root, player, 'chat-session').get('dies') == job['do']:
+            # As it does when it crashes in the middle of one.
+            note(root, player, job['do'], job)
+            os._exit(9)
+        (sends if job['do'] == 'send-message' else others).put(job)
+    sends.put(None)
+
+
+def main():
+    root = Path(sys.argv[1])
+    with open(root / 'world.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (root / 'world.json').exists():
+            put(root / 'world.json', world())
+    if sys.argv[2] == '--init':
+        return 0
+    player, command = sys.argv[3], sys.argv[5]
+    if command == 'chat-session':
+        return session(root, player)
+    asked = json.loads(sys.stdin.readline()) if command in ASK else {}
+    line, status = one(root, player, command, asked)
+    if line is not None:
+        print(line)
+    return status
 
 
 if __name__ == '__main__':

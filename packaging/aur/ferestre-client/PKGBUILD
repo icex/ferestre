@@ -9,7 +9,7 @@
 # separate process and package from the MIT launcher.
 
 pkgname=ferestre-client
-pkgver=0.1.0.r209.g01b7c57
+pkgver=0.1.0.r211.gc656efd
 pkgrel=1
 pkgdesc='Xodus client for Microsoft Store titles, with the Ferestre fixes (sign-in, licences, MSIXVC download and decrypt)'
 arch=('x86_64')
@@ -46,7 +46,7 @@ provides=('xodus-cli' 'xodus-service')
 conflicts=('xodus-cli' 'xodus-cli-git')
 
 # The same exact source commit as sources.lock.json and the AppImage build.
-_commit=01b7c5775c7e507f846d68fde380f1a8af631ddf
+_commit=c656efd3c053ad067fe597a48f6765cd7420807d
 # GCC's LTO objects, from the C code in the crypto crates, are not something
 # Rust's own linker can read: the link fails with undefined symbols.
 options=('!lto')

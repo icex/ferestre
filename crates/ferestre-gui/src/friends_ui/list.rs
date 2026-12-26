@@ -11,6 +11,9 @@ const GAP: i32 = 2;
 /// What a row asks of the page.
 pub(super) enum Wish {
     SendText,
+    /// A message that is stuck, by its key.
+    SendAgain(u64),
+    TakeBack(u64),
     Go(Go),
     /// The menu of a person, at the widget.
     Menu(PersonId, gtk::Widget),

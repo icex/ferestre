@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferestre_core::bar::social::people::{
-    Act as Deed, Badge, Command, Conversation, Id, Item, Listing, Message, Notice, Part, Person,
-    PersonId, Support, View,
+    Act as Deed, Badge, Command, Conversation, Id, Item, Listing, Message, Notice, Outgoing, Part,
+    Person, PersonId, Support, View,
 };
 use ferestre_core::bar::social::{Failure, Status};
 use gtk::prelude::*;
@@ -63,6 +63,8 @@ enum Key {
     /// With its number on the page if it has no name.
     Chat(Option<Id>, usize),
     Message(Option<Id>, usize),
+    /// One that the chat does not have yet.
+    Outgoing(u64),
     Time(Option<Id>, usize),
     Game(usize),
 }
@@ -127,6 +129,14 @@ enum What {
         /// Not what somebody wrote, but about it.
         quiet: bool,
         spoken: String,
+    },
+    /// Of the Player, and the chat does not have it yet.
+    Outgoing {
+        words: String,
+        /// How it goes. Empty once Xbox has it.
+        note: String,
+        /// If it waits for somebody to say what to do.
+        stuck: Option<u64>,
     },
     Older {
         loading: bool,
@@ -536,10 +546,19 @@ fn messages<'a>(view: &'a View, id: &PersonId) -> Option<&'a Listing<Message>> {
 fn chat(view: &View, id: &PersonId) -> Vec<Entry> {
     let none = Listing::default();
     let list = messages(view, id).unwrap_or(&none);
-    if list.items.is_empty() {
-        return vec![(Key::Only("nothing"), nothing(list, Part::Chat, "chat"))];
+    let mut outbox = Vec::new();
+    if view.chat.as_ref().is_some_and(|chat| chat.person == *id) {
+        outbox.extend(view.outbox.iter().map(outgoing));
     }
     let mut all = Vec::new();
+    if list.items.is_empty() {
+        let is_well = matches!(list.status, Status::Ready | Status::Loading);
+        if outbox.is_empty() || !is_well {
+            all.push((Key::Only("nothing"), nothing(list, Part::Chat, "chat")));
+        }
+        all.extend(outbox);
+        return all;
+    }
     if let Some(chat) = view.chat.as_ref().filter(|chat| chat.has_older) {
         let loading = chat.loading_older;
         all.push((OLDER, What::Older { loading }));
@@ -579,9 +598,19 @@ fn chat(view: &View, id: &PersonId) -> Vec<Entry> {
         };
         all.push((Key::Message(message.id.clone(), nth), what));
     }
+    all.extend(outbox);
     // Where the newest ones are, which is what is looked at.
     all.extend(note(list));
     all
+}
+
+fn outgoing(own: &Outgoing) -> Entry {
+    let what = What::Outgoing {
+        words: own.text().into(),
+        note: own.note(),
+        stuck: own.is_stuck().then(|| own.key()),
+    };
+    (Key::Outgoing(own.key()), what)
 }
 
 fn card(view: &View, id: &PersonId) -> Vec<Entry> {
@@ -1085,6 +1114,8 @@ impl People {
         });
         self.on(&self.composer.send, |people| {
             if let Some(command) = people.composer.submit(&people.view()) {
+                // Whoever writes sees it, wherever they were reading.
+                people.at_end.set(true);
                 people.send(command);
             }
         });
@@ -1760,6 +1791,7 @@ impl People {
                 quiet,
                 spoken,
             } => bubble(words, *mine, *quiet, spoken).upcast(),
+            What::Outgoing { words, note, stuck } => self.outgoing(words, note, *stuck).upcast(),
             What::Older { loading } => {
                 let button = gtk::Button::builder()
                     .label(if *loading {
@@ -1812,6 +1844,60 @@ impl People {
                 button.upcast()
             }
         }
+    }
+
+    fn outgoing(&self, words: &str, note: &str, stuck: Option<u64>) -> gtk::Box {
+        let line = bubble(words, true, false, &spoken(&["You", words, note]));
+        if note.is_empty() {
+            return line;
+        }
+        let text = line.last_child();
+        let Some(key) = stuck else {
+            // Beside it, so that it takes no room of its own.
+            let note = label(note, "note");
+            note.set_xalign(1.0);
+            note.set_hexpand(true);
+            note.set_margin_end(8);
+            line.prepend(&note);
+            if let Some(text) = text {
+                text.add_css_class("sending");
+                text.set_hexpand(false);
+            }
+            return line;
+        };
+        if let Some(text) = text {
+            text.add_css_class("sending");
+        }
+        let note = wrapped(note, "note");
+        note.add_css_class("stuck");
+        note.set_xalign(1.0);
+        note.set_justify(gtk::Justification::Right);
+        note.set_margin_end(10);
+        let all = column(4);
+        all.append(&line);
+        all.append(&note);
+        let buttons = row(6);
+        buttons.set_halign(gtk::Align::End);
+        buttons.set_margin_end(8);
+        let again = gtk::Button::with_label("Send again");
+        self.on(&again, move |people| {
+            if let Some(command) = people.composer.send_again(key) {
+                people.at_end.set(true);
+                people.send(command);
+            }
+        });
+        let back = gtk::Button::with_label("Take back");
+        self.on(&back, move |people| {
+            if let Some(command) = people.composer.take_back(&people.view(), key) {
+                people.send(command);
+            }
+        });
+        for button in [again, back] {
+            button.add_css_class("action");
+            buttons.append(&button);
+        }
+        all.append(&buttons);
+        all
     }
 
     /// The main part and each button take the focus apart.

@@ -15,7 +15,8 @@
 #   hang-on-stop   the watch does not stop
 #
 # The `social` commands are fake-social-v2.py's, which says how to steer them. A
-# test that wants them lists "social-v2" in `capabilities`. With the client's test
+# test that wants them lists "social-v2" in `capabilities`, and "chat-session-v1"
+# for a client that serves an open chat with one process. With the client's test
 # program in FERESTRE_TEST_XODUS the client answers them itself, see
 # real-social-client.py.
 #

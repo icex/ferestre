@@ -23,17 +23,23 @@
 //! drops all of it at once, also the answers and the presses still on their
 //! way.
 //!
-//! A message goes out once, from the open chat ([`View::send_text`]). Whether it
-//! arrived is not guessed: the chat is read again. Party actions open Xbox's own
-//! page, see [`super::super::xbox_page`], and their words say so.
+//! A message is shown as soon as it is entered ([`View::send_text`]), and goes out
+//! once. [`View::outbox`] has it until the chat, read again, has it as well. One
+//! that did not arrive, or may not have, stays there and is never sent again by
+//! itself, and those after it wait. While a chat is open one process of the client
+//! serves it and is ready for the next message; an older client is started for
+//! each one. Party actions open Xbox's own page, see [`super::super::xbox_page`], and their words say so.
 //!
 //! No ID gets into a log, an error, an argument or a text to show: the types
 //! that hold one do not print it.
 
 mod menu;
+mod outbox;
+mod session;
 mod work;
 
 pub use menu::{Act, Change, Item, Question};
+pub use outbox::{Delivery, Outgoing};
 
 use super::{address, now_unix, text, Failure, Status, TIMING};
 use super::{pictures, Fetch};
@@ -444,9 +450,11 @@ const MAX_MESSAGE: usize = 10_000;
 
 /// A text of several lines.
 fn lines<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
-    let Some(text) = Option::<String>::deserialize(from)? else {
-        return Ok(None);
-    };
+    let text = Option::<String>::deserialize(from)?;
+    Ok(text.and_then(|text| lines_of(&text)))
+}
+
+fn lines_of(text: &str) -> Option<String> {
     let text: String = text.chars().take(MAX_MESSAGE).collect();
     let is_blank = |line: &str| line.trim().is_empty();
     let lines: Vec<String> = text
@@ -454,7 +462,7 @@ fn lines<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error>
         .map(|line| super::clean_line(line, MAX_MESSAGE))
         .collect();
     let text = lines.join("\n").trim().to_string();
-    Ok((!is_blank(&text)).then_some(text))
+    (!is_blank(&text)).then_some(text)
 }
 
 /// The open chat.
@@ -627,12 +635,10 @@ pub struct View {
     pub chat: Option<Chat>,
     #[serde(skip)]
     pub messaging: bool,
+    /// The Player's messages in the open chat that its `messages` do not have
+    /// yet. They stand after those, in this order.
     #[serde(skip)]
-    pub sending: bool,
-    #[serde(skip)]
-    pub sent: u64,
-    #[serde(skip)]
-    pub attempt: u64,
+    pub outbox: Vec<Outgoing>,
     pub card: Option<Card>,
     /// The client can look for players, and send a friend request.
     #[serde(skip)]
@@ -770,7 +776,7 @@ pub enum Part {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
     epoch: u64,
-    attempt: u64,
+    key: u64,
     peer: PersonId,
     text: String,
 }
@@ -801,8 +807,7 @@ impl View {
 
     /// Whether a message to them can go out now, and not only at some time.
     pub fn takes_text(&self, id: &PersonId) -> bool {
-        !self.sending
-            && !self.busy.contains(id)
+        !self.busy.contains(id)
             && self.support == Support::Ready
             && self.can_write(id)
             && self.chat.as_ref().is_some_and(|chat| chat.person == *id)
@@ -814,7 +819,7 @@ impl View {
         }
         Some(Command::SendText(Draft {
             epoch: self.epoch,
-            attempt: self.attempt,
+            key: outbox::new_key(),
             peer: id.clone(),
             text: text.to_owned(),
         }))
@@ -824,6 +829,12 @@ impl View {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SendText(Draft),
+    /// One of [`View::outbox`] that is stuck, by its key: once more, and then
+    /// those that only waited for it. Only when somebody pressed a button that
+    /// says so.
+    SendAgain(u64),
+    /// The same, and it is dropped. Its text goes back into the field.
+    TakeBack(u64),
     /// All that is on the screen now. Nothing: the view is hidden.
     Show(Vec<Part>),
     /// "Try again". A wait that Xbox asked for goes on.
@@ -898,7 +909,8 @@ pub struct Config {
 }
 
 /// The worker of one view. Dropping it stops the worker without waiting; a
-/// change that was sent is still made.
+/// change that was sent is still made, and a message that the client has still
+/// goes out.
 pub struct People {
     messages: mpsc::Sender<work::Message>,
     /// Goes up with each change of the Player.

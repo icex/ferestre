@@ -6,6 +6,8 @@ use super::super::{
     REFRESH_MIN, THROTTLE_FALLBACK, TRIES_AHEAD,
 };
 use super::super::{pictures::Get, About as Client, FACE_PX};
+use super::outbox::{Next, Outbox};
+use super::session::{self, Asked, Heard, Session};
 use super::*;
 use crate::accounts::valid_profile_id;
 use crate::bar::xbox_page;
@@ -22,12 +24,15 @@ const LIST_MIN: u64 = 30;
 const CHAT_MIN: u64 = 5;
 /// A card that is opened again within this is not read again.
 const CARD_KEPT: u64 = 60;
+/// The process for a chat that is open but not on the screen stays for this long.
+const UNSEEN: u64 = 120;
 /// People looked up by themselves because a chat or a party names them, and the
 /// time from one answer to the next question.
 const MOST_NAMES: usize = 30;
 const NAMES_APART: u64 = 3;
 const FRIENDS_FILE: &str = "people-friends";
 const REQUESTS_FILE: &str = "people-requests";
+const NOT_THEN: &str = "It could not go out just then.";
 
 /// Opens Xbox's page: the state folder, the Player, and whose page. Says in
 /// which browser, or why not.
@@ -61,7 +66,8 @@ pub(super) enum What {
     Answer(Lane, Option<PersonId>, Result<Value, Failed>),
     Changed(PersonId, Result<Value, Refusal>),
     Marked(Id, bool),
-    Sent(PersonId, Result<(), Refusal>),
+    /// By its key, and what Xbox calls it.
+    Sent(PersonId, u64, Result<Option<Id>, Refusal>),
     Page(Result<String, String>),
     Picture(String, u32, Result<PathBuf, Miss>),
 }
@@ -168,6 +174,13 @@ impl Pace {
         }
     }
 
+    /// As [`Pace::again`], but not at once after the last time.
+    fn soon(&mut self, timing: Timing) {
+        self.again();
+        let least = timing.seconds(REFRESH_MIN);
+        self.next = self.asked_at.map(|at| at + least);
+    }
+
     /// Something was changed: what is there, or on its way, does not count.
     fn again(&mut self) {
         self.outdated = self.asking;
@@ -235,7 +248,20 @@ struct Own {
     chat: Option<Chat>,
     chat_id: Option<Id>,
     chat_open: bool,
+    outbox: Outbox,
+    /// The last one that was entered. A command counts once.
+    last_draft: u64,
     send_after: Option<Instant>,
+    /// The client can serve an open chat, and does.
+    has_sessions: bool,
+    session: Option<Session>,
+    /// Since when the open chat is not on the screen.
+    unseen: Option<Instant>,
+    /// Hears whether the last message that the client got went out.
+    turn: Option<mpsc::Receiver<bool>>,
+    /// It went by itself. Until then each call is a command of its own.
+    session_at: Option<Instant>,
+    session_failures: u32,
     /// Gets the page before the first one.
     older: Option<String>,
     /// The message that Xbox was told of as the last one read, and the one
@@ -328,15 +354,8 @@ impl Worker {
                 },
                 what if epoch == self.own.epoch => self.handle(what),
                 // The rest is for, or about, a Player who is not shown any more.
-                What::Sent(_, Err(error)) => {
-                    let text = if error.unknown {
-                        "Delivery of the previous Player's message is uncertain. \
-                         Check their chat before sending it again."
-                    } else {
-                        "The previous Player's message was not sent."
-                    };
-                    self.notice(None, false, text.into());
-                }
+                What::Sent(_, _, Err(error)) => self.lost(error.unknown),
+                What::Command(Command::SendText(_)) => self.lost(false),
                 _ => {}
             }
         }
@@ -348,6 +367,7 @@ impl Worker {
         let own = std::mem::take(&mut self.own);
         own.cancelled.store(true, Ordering::SeqCst);
         self.pictures.stop();
+        let was_waiting = own.outbox.has_waiting();
         if let Some(before) = own.player {
             let soon = self.tools.timing.seconds(REFRESH_MIN);
             let waits = own.paces.into_iter().map(|(lane, pace)| {
@@ -399,6 +419,20 @@ impl Worker {
             self.pace(Lane::Friends).must = self.config.ahead;
         }
         self.recall();
+        if was_waiting {
+            self.lost(false);
+        }
+    }
+
+    /// A message of a Player who is not shown any more.
+    fn lost(&mut self, is_uncertain: bool) {
+        let text = if is_uncertain {
+            "Delivery of the previous Player's message is uncertain. \
+             Check their chat before sending it again."
+        } else {
+            "The previous Player's message was not sent."
+        };
+        self.notice(None, false, text.into());
     }
 
     fn pace(&mut self, lane: Lane) -> &mut Pace {
@@ -437,6 +471,8 @@ impl Worker {
         }
         next.extend(self.own.probe_at);
         if self.own.view.support == Support::Ready {
+            next.extend(self.keep_session(now));
+            self.send_next();
             // Names can wait for as long as Xbox asks to be left alone at all.
             let barred = self.own.paces.values().filter_map(|pace| pace.barred).max();
             for lane in LANES {
@@ -531,15 +567,103 @@ impl Worker {
         about: Option<PersonId>,
         input: Option<Value>,
     ) {
-        let program = self.command(command);
-        let (limit, cancelled) = (self.tools.timing.answer, Arc::clone(&self.own.cancelled));
+        let asked = self.ask_session(command, about.as_ref(), input.as_ref());
+        let call = self.call(command, asked, input);
+        let cancelled = Arc::clone(&self.own.cancelled);
         self.spawn(move || {
-            let line = input.map(|input| input.to_string());
-            let result = output(program, line, limit, &cancelled)
+            let result = call(&cancelled)
                 .map_err(Failed::from)
                 .and_then(|(bytes, _)| answer(&bytes, &format!("social {command}")));
             What::Answer(lane, about, result)
         });
+    }
+
+    /// Asks the process of the open chat, if that is with `about` and can do it.
+    fn ask_session(
+        &self,
+        name: &str,
+        about: Option<&PersonId>,
+        input: Option<&Value>,
+    ) -> Option<Asked> {
+        let session = self.own.session.as_ref()?;
+        let is_its = Some(&session.person) == about && session::COMMANDS.contains(&name);
+        session.ask(name, input.filter(|_| is_its)?)
+    }
+
+    /// One call of the client: `asked` already, or else by a process of its own.
+    fn call(
+        &self,
+        name: &'static str,
+        asked: Option<Asked>,
+        input: Option<Value>,
+    ) -> impl FnOnce(&AtomicBool) -> Result<(Vec<u8>, Option<i32>), Failure> + Send + 'static {
+        let (program, limit) = (self.command(name), self.tools.timing.answer);
+        move |cancelled| {
+            match asked.map(|asked| asked.wait(limit)) {
+                Some(Heard::Answer(line)) => return Ok((line, None)),
+                Some(Heard::Late) => return Err(Failure::Timeout),
+                // It may have been done, and is not done twice.
+                Some(Heard::Lost) if name != session::READ => return Err(Failure::BadResponse),
+                Some(Heard::Lost | Heard::NotBegun) if cancelled.load(Ordering::SeqCst) => {
+                    return Err(Failure::Timeout);
+                }
+                Some(Heard::Lost | Heard::NotBegun) | None => {}
+            }
+            output(
+                program,
+                input.map(|input| input.to_string()),
+                limit,
+                cancelled,
+            )
+        }
+    }
+
+    /// The process for the open chat begins when that is on the screen. It stays
+    /// through a short look at something else, and until what it was given to
+    /// write is written. Returns when to look at it again.
+    fn keep_session(&mut self, now: Instant) -> Option<Instant> {
+        let is_seen = self.wants(Lane::Chat);
+        self.own.unseen = (!is_seen).then(|| self.own.unseen.unwrap_or(now));
+        let until = self.own.unseen;
+        let until = until.map(|at| at + self.tools.timing.seconds(UNSEEN));
+        let is_wanted = self.own.has_sessions
+            && !self.own.leaving
+            && self.own.chat_open
+            && until.is_none_or(|until| now < until);
+        let chat = self.own.chat.as_ref().filter(|_| is_wanted);
+        let person = chat.map(|chat| chat.person.clone());
+        if let Some(session) = &self.own.session {
+            let is_busy = session.is_writing() || self.own.outbox.is_busy_with(&session.person);
+            if session.is_over() {
+                if session.has_answered() {
+                    self.own.session_failures = 0;
+                }
+                self.own.session = None;
+                self.rest_session(now);
+            } else if person.as_ref() != Some(&session.person) && !is_busy {
+                self.own.session = None;
+            }
+        }
+        let is_time = self.own.session_at.is_none_or(|at| at <= now);
+        let is_missing = self.own.session.is_none() && is_seen && is_time;
+        let Some(person) = person.filter(|_| is_missing) else {
+            return until.filter(|_| is_wanted && self.own.session.is_some());
+        };
+        let limit = self.tools.timing.answer;
+        match Session::start(self.command("chat-session"), person, limit) {
+            Ok(session) => self.own.session = Some(session),
+            Err(_) => self.rest_session(now),
+        }
+        None
+    }
+
+    fn rest_session(&mut self, now: Instant) {
+        let wait = self
+            .tools
+            .timing
+            .seconds(backoff(self.own.session_failures));
+        self.own.session_failures = self.own.session_failures.saturating_add(1);
+        self.own.session_at = Some(now + wait);
     }
 
     fn command(&self, name: &str) -> std::process::Command {
@@ -597,52 +721,16 @@ impl Worker {
                 self.pictures.forget();
                 super::super::forget(&self.config.cache, self.own.player.as_deref());
                 self.own.leaving = true;
+                if let Some(session) = &self.own.session {
+                    session.cancel();
+                }
                 // The window switches to nobody right after this.
                 self.own.saved.extend([Lane::Friends, Lane::Requests]);
             }
             What::Probed(result) => self.probed(result),
             What::Answer(lane, about, result) => self.answered(lane, about, result),
             What::Changed(id, result) => self.changed(&id, result),
-            What::Sent(id, result) => {
-                if !self.own.view.sending {
-                    return;
-                }
-                self.own.view.sending = false;
-                if !matches!(&result, Err(e) if !e.unknown) {
-                    self.pace(Lane::Chats).again();
-                    if self.own.chat.as_ref().is_some_and(|c| c.person == id) {
-                        self.pace(Lane::Chat).again();
-                    }
-                }
-                match result {
-                    Ok(()) => self.own.view.sent += 1,
-                    Err(error) => {
-                        if let Some(wait) = asked_wait(error.failed) {
-                            self.own.send_after =
-                                Some(Instant::now() + self.tools.timing.seconds(wait));
-                        }
-                        let name = self.own.view.name(&id);
-                        let text = if error.unknown {
-                            format!(
-                                "Delivery to {name} uncertain. \
-                                 Check the chat before sending again."
-                            )
-                        } else if error.failed.failure == Failure::Forbidden {
-                            // Theirs or the Player's: the client does not say.
-                            format!(
-                                "Message to {name} not sent. \
-                                 Xbox's privacy and safety settings do not allow it."
-                            )
-                        } else {
-                            format!(
-                                "Message to {name} not sent. {}.",
-                                error.failed.failure.message().trim_end_matches('.')
-                            )
-                        };
-                        self.notice(Some(&id), false, text);
-                    }
-                }
-            }
+            What::Sent(id, key, result) => self.sent(&id, key, result),
             What::Marked(id, done) => self.marked(&id, done),
             What::Page(result) => {
                 self.own.opening = false;
@@ -693,45 +781,17 @@ impl Worker {
             Command::CloseChat => self.own.chat_open = false,
             Command::OlderMessages => self.ask_older(),
             Command::SendText(draft) => {
-                let view = &mut self.own.view;
-                if view.sending || view.epoch != draft.epoch || view.attempt != draft.attempt {
-                    return;
+                if draft.epoch == self.own.epoch && draft.key > self.own.last_draft {
+                    self.own.last_draft = draft.key;
+                    self.enter(draft.key, draft.peer, draft.text);
                 }
-                // Acknowledge even a draft invalidated while it was queued.
-                view.attempt += 1;
-                if self.own.leaving
-                    || !self.own.chat_open
-                    || view.support != Support::Ready
-                    || !view.can_write(&draft.peer)
-                    || self.own.pending.contains_key(&draft.peer)
-                    || self
-                        .own
-                        .chat
-                        .as_ref()
-                        .is_none_or(|c| c.person != draft.peer)
-                {
-                    return;
-                }
-                let wait = seconds_until(self.own.send_after, self.tools.timing);
-                if wait > 0 {
-                    self.notice(
-                        Some(&draft.peer),
-                        false,
-                        format!("Xbox asked to wait {wait} seconds before sending again."),
-                    );
-                    return;
-                }
-                view.sending = true;
-                let input = json!({"xuid":draft.peer.0,"text":draft.text}).to_string();
-                let (program, limit) = (self.command("send-message"), self.tools.timing.answer);
-                self.spawn(move || {
-                    let result = output(program, Some(input), limit, &AtomicBool::new(false));
-                    What::Sent(
-                        draft.peer,
-                        written(result, "social send-message").map(|_| ()),
-                    )
-                });
             }
+            Command::SendAgain(key) => {
+                if let Some((key, peer)) = self.own.outbox.again(key) {
+                    self.check_entered(key, &peer);
+                }
+            }
+            Command::TakeBack(key) => self.own.outbox.take_back(key),
             Command::MarkRead => self.mark_read(),
             Command::OpenCard(id) => {
                 self.keep_found(&id);
@@ -876,9 +936,10 @@ impl Worker {
                 self.own.view.messaging = can("send-message-v1");
                 self.own.view.can_search = can(SEARCH_CAPABILITY);
                 self.own.view.can_add = can(ADD_CAPABILITY);
-                let is_new = can(CAPABILITY);
+                self.own.has_sessions = can(session::CAPABILITY);
+                let is_ready = can(CAPABILITY);
                 self.own.view.player = client.name.or(self.own.view.player.take());
-                if is_new {
+                if is_ready {
                     self.own.view.support = Support::Ready;
                 } else {
                     self.own.view.support = Support::TooOld;
@@ -1114,6 +1175,10 @@ impl Worker {
         let failed = Failed::from(Failure::SignedOut);
         let own = &mut self.own;
         own.cancelled.store(true, Ordering::SeqCst);
+        let was_waiting = own.outbox.has_waiting();
+        if let Some(session) = &own.session {
+            session.cancel();
+        }
         self.own = Own {
             epoch: own.epoch,
             player: own.player.take(),
@@ -1121,13 +1186,11 @@ impl Worker {
                 epoch: own.epoch,
                 support: Support::Ready,
                 page_known: own.view.page_known,
-                // Whoever sent a message waits for these to change.
-                attempt: own.view.attempt,
-                sent: own.view.sent,
                 ..View::default()
             },
             // What the client can do is not known any more either.
             probe_at: Some(Instant::now()),
+            last_draft: own.last_draft,
             ..Own::default()
         };
         let timing = self.tools.timing;
@@ -1135,6 +1198,9 @@ impl Worker {
             // Showing it again asks again.
             self.pace(lane).failed(failed, timing);
             self.failed(lane, failed);
+        }
+        if was_waiting {
+            self.lost(false);
         }
     }
 
@@ -1415,9 +1481,145 @@ impl Worker {
 
     // The open chat.
 
+    /// A message was entered. From here on it is shown, also when it cannot go
+    /// out.
+    fn enter(&mut self, key: u64, peer: PersonId, text: String) {
+        self.own.outbox.add(key, peer.clone(), text);
+        self.check_entered(key, &peer);
+    }
+
+    fn check_entered(&mut self, key: u64, peer: &PersonId) {
+        let is_ready = self.own.view.support == Support::Ready && !self.own.leaving;
+        if !(is_ready && self.is_open(peer) && !self.own.pending.contains_key(peer)) {
+            self.not_sent(peer, key, NOT_THEN.into());
+        }
+    }
+
+    fn is_open(&self, person: &PersonId) -> bool {
+        let chat = self.own.chat.as_ref().filter(|_| self.own.chat_open);
+        chat.is_some_and(|chat| chat.person == *person)
+    }
+
+    /// Gives what waits to the client, for as long as it may go out.
+    fn send_next(&mut self) {
+        loop {
+            let own = &mut self.own;
+            let chat = own.chat.as_ref().filter(|c| c.messages.as_of.is_some());
+            own.outbox.go_on(|peer| {
+                let chat = chat.filter(|chat| chat.person == *peer)?;
+                let messages = chat.messages.items.iter();
+                Some(messages.filter_map(|m| m.id.clone()).collect())
+            });
+            let served = own.session.as_ref().map(|session| &session.person);
+            let is_held_up = |peer: &PersonId| own.leaving || own.pending.contains_key(peer);
+            let Some(next) = own.outbox.next(served, is_held_up) else {
+                return;
+            };
+            let wait = seconds_until(own.send_after, self.tools.timing);
+            if !own.view.can_write(&next.peer) {
+                self.not_sent(&next.peer, next.key, NOT_THEN.into());
+            } else if wait > 0 {
+                let why = format!("Xbox asked to wait {wait} seconds before sending again.");
+                self.not_sent(&next.peer, next.key, why);
+            } else {
+                self.give(next);
+            }
+        }
+    }
+
+    fn give(&mut self, next: Next) {
+        let Next { key, peer, .. } = next;
+        let input = json!({"xuid": peer.0, "text": next.text});
+        let mut line = input.clone();
+        if let Some(behind) = next.behind {
+            line["behind"] = behind.into();
+        }
+        let asked = self.ask_session("send-message", Some(&peer), Some(&line));
+        let request = asked.as_ref().map(|asked| asked.number);
+        self.own.outbox.give(key, request);
+        let call = self.call("send-message", asked, Some(input));
+        let (went, turn) = mpsc::channel();
+        let before = self.own.turn.replace(turn);
+        let before = before.filter(|_| next.behind.is_some());
+        let (messages, epoch) = (self.messages.clone(), self.own.epoch);
+        std::thread::spawn(move || {
+            // After the one before it, and not at all if that one is stuck: then
+            // this one is held already.
+            if before.is_some_and(|before| before.recv() != Ok(true)) {
+                return;
+            }
+            // Never cancelled: it would not be known whether it arrived.
+            let result = written(call(&AtomicBool::new(false)), "social send-message");
+            let (is_ok, id) = (
+                result.is_ok(),
+                result.map(|value| opaque(&value["message_id"])),
+            );
+            let _ = messages.send(Message {
+                epoch,
+                what: What::Sent(peer, key, id),
+            });
+            let _ = went.send(is_ok);
+        });
+    }
+
+    fn sent(&mut self, peer: &PersonId, key: u64, result: Result<Option<Id>, Refusal>) {
+        if !self.own.outbox.is_sending(key) {
+            // The sign-in went meanwhile, and what was shown with it.
+            if let Err(error) = result {
+                self.lost(error.unknown);
+            }
+            return;
+        }
+        if !matches!(&result, Err(error) if !error.unknown) {
+            let timing = self.tools.timing;
+            self.pace(Lane::Chats).soon(timing);
+            if self.own.chat.as_ref().is_some_and(|c| c.person == *peer) {
+                self.pace(Lane::Chat).again();
+            }
+        }
+        let chat = self.own.chat.as_ref().filter(|c| c.person == *peer);
+        let messages = chat.map_or(&[][..], |chat| &chat.messages.items);
+        let error = match result {
+            Ok(id) => return self.own.outbox.sent(key, id, messages),
+            Err(error) => error,
+        };
+        if let Some(wait) = asked_wait(error.failed) {
+            self.own.send_after = Some(Instant::now() + self.tools.timing.seconds(wait));
+        }
+        if error.unknown {
+            if self.own.outbox.uncertain(key, messages) {
+                return;
+            }
+            let name = self.own.view.name(peer);
+            let text =
+                format!("Delivery to {name} uncertain. Check the chat before sending again.");
+            return self.say_unseen(peer, text);
+        }
+        let why = match error.failed.failure {
+            // Theirs or the Player's: the client does not say.
+            Failure::Forbidden => "Xbox's privacy and safety settings do not allow it.".into(),
+            failure => format!("{}.", failure.message().trim_end_matches('.')),
+        };
+        self.not_sent(peer, key, why);
+    }
+
+    fn not_sent(&mut self, peer: &PersonId, key: u64, why: String) {
+        let text = format!("Message to {} not sent. {why}", self.own.view.name(peer));
+        self.own.outbox.stuck(key, Delivery::NotSent(why));
+        self.say_unseen(peer, text);
+    }
+
+    /// The chat says it itself, if it is on the screen.
+    fn say_unseen(&mut self, peer: &PersonId, text: String) {
+        if !(self.is_open(peer) && self.is_shown(Lane::Chat)) {
+            self.notice(Some(peer), false, text);
+        }
+    }
+
     fn got_chat(&mut self, value: &Value) -> Result<(), Failure> {
         let new: Vec<super::Message> = items(value, "messages")?;
         let next = value["next"].as_str().map(str::to_string);
+        let asked_at = self.pace(Lane::Chat).asked_at;
         let Some(chat) = &mut self.own.chat else {
             return Ok(());
         };
@@ -1428,6 +1630,10 @@ impl Worker {
             chat.loading_older = false;
         }
         chat.messages = fresh(messages);
+        if let Some(asked_at) = asked_at {
+            let outbox = &mut self.own.outbox;
+            outbox.read(&chat.person, &chat.messages.items, asked_at);
+        }
         chat.has_older = self.own.older.is_some();
         self.own.chat_id = opaque(&value["id"]);
         let read_to = opaque(&value["read_to"]);
@@ -1454,10 +1660,11 @@ impl Worker {
         self.pace(Lane::Older).outdated = false;
         // The answer has to say what it goes before.
         let input = json!({"xuid": about.as_ref().map(|id| &id.0), "next": next});
-        let program = self.command("conversation");
-        let (limit, cancelled) = (self.tools.timing.answer, Arc::clone(&self.own.cancelled));
+        let asked = self.ask_session("conversation", about.as_ref(), Some(&input));
+        let call = self.call("conversation", asked, Some(input));
+        let cancelled = Arc::clone(&self.own.cancelled);
         self.spawn(move || {
-            let result = output(program, Some(input.to_string()), limit, &cancelled)
+            let result = call(&cancelled)
                 .map_err(Failed::from)
                 .and_then(|(bytes, _)| answer(&bytes, "social conversation"))
                 .map(|mut value| {
@@ -1513,6 +1720,7 @@ impl Worker {
         let Some(message) = chat.and_then(newest_from_others).cloned() else {
             return;
         };
+        let person = self.own.chat.as_ref().map(|chat| chat.person.clone());
         let Some(chat) = self.own.chat_id.clone() else {
             return;
         };
@@ -1520,11 +1728,11 @@ impl Worker {
             return;
         }
         self.own.marked = Some(message.clone());
-        let input = json!({"conversation_id": chat.0, "message_id": message.0}).to_string();
-        let (program, limit) = (self.command("mark-read"), self.tools.timing.answer);
+        let input = json!({"conversation_id": chat.0, "message_id": message.0});
+        let asked = self.ask_session("mark-read", person.as_ref(), Some(&input));
+        let call = self.call("mark-read", asked, Some(input));
         self.spawn(move || {
-            let never = AtomicBool::new(false);
-            let result = output(program, Some(input), limit, &never);
+            let result = call(&AtomicBool::new(false));
             What::Marked(chat, written(result, "social mark-read").is_ok())
         });
     }
@@ -1673,6 +1881,10 @@ impl Worker {
         view.busy = self.own.pending.keys().cloned().collect();
         view.chat.clone_from(&self.own.chat);
         view.chat.take_if(|_| !self.own.chat_open);
+        if let Some(chat) = &mut view.chat {
+            view.outbox = self.own.outbox.to_draw(&chat.person);
+            self.own.outbox.hide(&chat.person, &mut chat.messages.items);
+        }
         view.card.clone_from(&self.own.card);
         view.card.take_if(|_| !self.own.card_open);
         let trouble = match view.support {

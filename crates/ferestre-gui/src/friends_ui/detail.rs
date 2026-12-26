@@ -3,7 +3,7 @@
 use super::list::{icon_button, Ask, List, Wish};
 use super::rows::{self, Go, Open};
 use super::*;
-use ferestre_core::bar::social::people::{Card, Message, RecentGame};
+use ferestre_core::bar::social::people::{Card, Delivery, Message, Outgoing, RecentGame};
 
 fn text(classes: &[&str]) -> gtk::Label {
     gtk::Label::builder()
@@ -75,6 +75,10 @@ pub(super) struct ChatPage {
     older: gtk::Spinner,
     messages: gtk::Box,
     drawn: RefCell<Vec<Bubble>>,
+    /// Below them, what the Player wrote and the chat does not have yet.
+    outbox: gtk::Box,
+    outgoing: RefCell<Vec<Own>>,
+    ask: Ask,
     blank: Rc<BlankView>,
     pub composer: Rc<ferestre_composer::Composer>,
     why: gtk::Label,
@@ -88,6 +92,15 @@ struct Bubble {
     message: Message,
     time: Option<String>,
     root: gtk::Box,
+}
+
+/// One of [`View::outbox`].
+struct Own {
+    key: u64,
+    note: String,
+    root: gtk::Box,
+    /// If it is stuck, the first of its buttons.
+    again: Option<gtk::Button>,
 }
 
 impl ChatPage {
@@ -127,6 +140,12 @@ impl ChatPage {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&older);
         body.append(&messages);
+        let outbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["friend-messages", "outgoing"])
+            .visible(false)
+            .build();
+        body.append(&outbox);
         let page = Rc::new(ChatPage {
             root: gtk::Box::new(gtk::Orientation::Vertical, 0),
             scroll: gtk::ScrolledWindow::builder()
@@ -149,6 +168,9 @@ impl ChatPage {
             older,
             messages,
             drawn: RefCell::default(),
+            outbox,
+            outgoing: RefCell::default(),
+            ask: ask.clone(),
             blank: BlankView::new(ask),
             composer: {
                 let ask = ask.clone();
@@ -252,16 +274,21 @@ impl ChatPage {
     pub fn forget(&self) {
         self.of.replace(None);
         self.composer.reset();
+        self.clear();
+    }
+
+    fn clear(&self) {
         self.drawn.borrow_mut().clear();
         empty(&self.messages);
+        self.outgoing.borrow_mut().clear();
+        empty(&self.outbox);
     }
 
     pub fn draw(&self, view: &View, id: &PersonId, player: &str, art: &Rc<Art>) {
         if self.of.borrow().as_ref() != Some(id) {
             self.of.replace(Some(id.clone()));
             self.at_end.set(true);
-            self.drawn.borrow_mut().clear();
-            empty(&self.messages);
+            self.clear();
         }
         let person = view.person(id);
         self.face
@@ -293,8 +320,11 @@ impl ChatPage {
             Some(chat) => rows::blank(&chat.messages, Part::Chat, player),
             None => Some(None),
         };
+        let has_own = chat.is_some() && !view.outbox.is_empty();
+        let is_well = |chat: &Chat| matches!(chat.messages.status, Status::Ready | Status::Loading);
+        let blank = blank.filter(|_| !(has_own && chat.is_some_and(is_well)));
         self.blank.set(blank.as_ref().map(Option::as_ref));
-        self.scroll.set_visible(blank.is_none());
+        self.scroll.set_visible(blank.is_none() || has_own);
         let old = chat
             .zip(now.as_ref())
             .and_then(|(chat, now)| rows::old_news(&chat.messages, now));
@@ -303,11 +333,61 @@ impl ChatPage {
         self.older.set_visible(chat.loading_older);
         self.older.set_spinning(chat.loading_older);
         if let Some(now) = now {
-            self.draw_messages(view, &chat.messages.items, &now);
+            let is_new = self.draw_outbox(&view.outbox);
+            self.draw_messages(view, &chat.messages.items, &now, is_new);
         }
     }
 
-    fn draw_messages(&self, view: &View, messages: &[Message], now: &glib::DateTime) {
+    /// Whether anything changed.
+    fn draw_outbox(&self, outbox: &[Outgoing]) -> bool {
+        let is_same = |old: &Own, own: &Outgoing| old.key == own.key() && old.note == own.note();
+        let mut old = self.outgoing.take();
+        if old.len() == outbox.len() && old.iter().zip(outbox).all(|(old, own)| is_same(old, own)) {
+            self.outgoing.replace(old);
+            return false;
+        }
+        // Whoever writes sees it, wherever they were reading.
+        let last = old.iter().map(|own| own.key).max().unwrap_or(0);
+        if outbox.iter().any(|own| own.key() > last) {
+            self.at_end.set(true);
+        }
+        let mut drawn: Vec<Own> = Vec::with_capacity(outbox.len());
+        for own in outbox {
+            let known = old.iter().position(|old| is_same(old, own));
+            let own = known.map(|at| old.remove(at)).unwrap_or_else(|| {
+                let (root, again) = outgoing(own, &self.ask);
+                self.outbox.append(&root);
+                Own {
+                    key: own.key(),
+                    note: own.note(),
+                    root,
+                    again,
+                }
+            });
+            let after = drawn.last().map(|own| &own.root);
+            self.outbox.reorder_child_after(&own.root, after);
+            drawn.push(own);
+        }
+        // Its buttons had the focus, which would go to the list.
+        let focus = self.root.root().and_then(|window| window.focus());
+        if focus.is_some_and(|focus| old.iter().any(|gone| focus.is_ancestor(&gone.root))) {
+            self.composer.entry.grab_focus_without_selecting();
+        }
+        for gone in old {
+            self.outbox.remove(&gone.root);
+        }
+        self.outbox.set_visible(!drawn.is_empty());
+        self.outgoing.replace(drawn);
+        true
+    }
+
+    fn draw_messages(
+        &self,
+        view: &View,
+        messages: &[Message],
+        now: &glib::DateTime,
+        has_new_below: bool,
+    ) {
         let times = rows::time_lines(messages, now);
         let is_same = {
             let drawn = self.drawn.borrow();
@@ -318,7 +398,7 @@ impl ChatPage {
                     .zip(new)
                     .all(|(old, (message, time))| old.message == *message && old.time == *time)
         };
-        if is_same {
+        if is_same && !has_new_below {
             return;
         }
         let mut old = self.drawn.take();
@@ -373,8 +453,19 @@ impl ChatPage {
         self.composer.entry.grab_focus_without_selecting() || self.profile.grab_focus()
     }
 
-    /// Up and Down in the composer read them first.
+    /// Up and Down in the composer read them first. Up from there goes to a
+    /// message that is stuck, which has buttons, and on from the first of those.
     pub fn turn(&self, focus: &gtk::Widget, down: bool) -> bool {
+        let buttons = self.outgoing.borrow();
+        let mut buttons = buttons.iter().filter_map(|own| own.again.clone());
+        if focus.is_ancestor(&self.outbox) {
+            let first = buttons.next().and_then(|first| first.parent());
+            let is_first = first.is_some_and(|row| focus.is_ancestor(&row));
+            return !down && is_first && turn(&self.scroll, false);
+        }
+        if let Some(last) = buttons.next_back().filter(|_| !down && self.at_end.get()) {
+            return focus.is_ancestor(&self.composer.root) && last.grab_focus();
+        }
         focus.is_ancestor(&self.composer.root)
             && self.scroll.is_visible()
             && turn(&self.scroll, down)
@@ -422,6 +513,70 @@ fn bubble(view: &View, message: &Message, time: Option<&str>) -> gtk::Box {
     ))]);
     root.append(&bubble);
     root
+}
+
+/// One that is on its way or stuck. The second one is its first button.
+fn outgoing(own: &Outgoing, ask: &Ask) -> (gtk::Box, Option<gtk::Button>) {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let bubble = gtk::Label::builder()
+        .label(own.text())
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .xalign(0.0)
+        .max_width_chars(52)
+        .halign(gtk::Align::End)
+        .css_classes(["friend-bubble", "mine"])
+        .build();
+    bubble.update_property(&[gtk::accessible::Property::Label(&format!(
+        "You: {}",
+        own.text()
+    ))]);
+    if *own.delivery() == Delivery::Sent {
+        root.append(&bubble);
+        return (root, None);
+    }
+    bubble.add_css_class("sending");
+    let note = gtk::Label::builder()
+        .label(own.note())
+        .halign(gtk::Align::End)
+        .css_classes(["friend-sent"]);
+    if !own.is_stuck() {
+        // Beside it, so that it takes no room of its own.
+        let line = gtk::Box::builder()
+            .spacing(8)
+            .halign(gtk::Align::End)
+            .build();
+        line.append(&note.valign(gtk::Align::Center).build());
+        line.append(&bubble);
+        root.append(&line);
+        return (root, None);
+    }
+    root.append(&bubble);
+    let note = note
+        .wrap(true)
+        .xalign(1.0)
+        .justify(gtk::Justification::Right)
+        .accessible_role(gtk::AccessibleRole::Alert)
+        .build();
+    note.add_css_class("stuck");
+    root.append(&note);
+    let buttons = gtk::Box::builder()
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .margin_top(4)
+        .css_classes(["friend-stuck"])
+        .build();
+    let button = |label: &str, wish: fn(u64) -> Wish| {
+        let button = gtk::Button::with_label(label);
+        let (key, ask) = (own.key(), ask.clone());
+        button.connect_clicked(move |_| ask(wish(key)));
+        buttons.append(&button);
+        button
+    };
+    let again = button("Send again", Wish::SendAgain);
+    button("Take back", Wish::TakeBack);
+    root.append(&buttons);
+    (root, Some(again))
 }
 
 pub(super) struct CardPage {

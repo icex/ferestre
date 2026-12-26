@@ -34,7 +34,8 @@ class Friends:
                  player=ANNA, change=None):
         self.rig, self.tree, self.name = rig, Tree(), name
         self.client = Client(rig.runtime / f'client-{name}')
-        self.client.knows('achievements-v1', 'social-v2', 'send-message-v1', 'social-search-v1', 'add-friend-v1')
+        self.client.knows('achievements-v1', 'social-v2', 'send-message-v1', 'social-search-v1', 'add-friend-v1',
+                          'chat-session-v1')
         self.change, self.rules, self.asked = self.client.change, self.client.rules, self.client.asked
         self.root = rig.runtime / name
         pictures = self.root / 'cache/ferestre/bar-pictures'
@@ -727,7 +728,7 @@ def friends_send(rig):
     for key in ('a', 'm', 'b', 'enter'):
         rig.key(key)
     rig.check('a native message appears in the chat', page.sees('amb'), page.tree.names())
-    rig.check('one send and no browser', len(page.asked('send-message')) == 1 and not page.opened_pages(), page.asked())
+    rig.check('one send and no browser', soon(lambda: len(page.asked('send-message')) == 1) and not page.opened_pages(), page.asked())
     rig.pad.press('a')
     rig.check('the field opens the on-screen keyboard', soon(lambda: page.focus() == 'q'), page.focus())
     rig.pad.press('a', 'menu')
@@ -737,19 +738,52 @@ def friends_send(rig):
     rig.check('controller sends the new draft once', soon(lambda: len(page.asked('send-message')) == 2)
               and page.asked('send-message')[-1][3]['text'] == 'q', page.asked('send-message'))
 
+    # It is shown at once, however long it takes, and so is the next.
+    page.rules(send_message={'wait': 10})
+    page.go('Message', 'left', 3)
+    began = time.monotonic()
+    for text in ('ab', 'ba'):
+        for key in (*text, 'enter'):
+            rig.key(key)
+        rig.check(f'"{text}" is there at once', page.sees(f'You, {text}, Sending…', 3), page.tree.names())
+    rig.check('before the first of them can have arrived', time.monotonic() - began < 10, time.monotonic() - began)
+    rig.check('and the field is free', page.tree.text('Message') == '', page.tree.text('Message'))
+    rig.check('both arrive', soon(lambda: not page.tree.says('Sending…'), 40), page.tree.names())
+    rest(1)
+    for text in ('ab', 'ba'):
+        same = [name for name in page.tree.names() if name.startswith(f'You, {text}')]
+        rig.check(f'"{text}" is there once', len(same) == 1, page.tree.names())
+    rig.check('each went out once and in order', [line[3]['text'] for line in page.asked('send-message')][2:]
+              == ['ab', 'ba'], page.asked('send-message'))
+    rig.check('one process of the client did it all', len(page.asked('chat-session')) == 1, page.asked('chat-session'))
+
     # One that Xbox refuses is still there after a look at the other pages.
     page.rules(send_message={'code': 'forbidden', 'outcome': 'not-done'})
     rig.check('the field is empty again', soon(lambda: page.tree.text('Message') == ''), page.tree.text('Message'))
     page.go('Message', 'left', 3)
     for key in ('a', 'm', 'b', 'enter'):
         rig.key(key)
-    rig.check('a refused message says whom it was for', page.sees('Message to QuietMaple not sent'),
+    rig.check('a refused message says why, in its place', page.sees('You, amb, Not sent. Xbox'),
               page.tree.names())
     rig.pad.press('b')
     rig.check('back leads to the list', page.go('QuietMaple'), page.focus())
     rig.pad.press('a')
-    rig.check('and its text is still in the field', soon(lambda: page.tree.text('Message') == 'amb'),
-              page.tree.text('Message'))
+    rig.check('and it still waits there', page.sees('You, amb, Not sent. Xbox'), page.tree.names())
+    rig.check('Up from the field leads to its buttons', page.go('Send again', 'up', 3), page.focus())
+    rig.pad.press('right')
+    rig.check('and there is a second one', soon(lambda: page.focus() == 'Take back'), page.focus())
+    rig.pad.press('a')
+    rig.check('it puts the text back into the field', soon(lambda: page.tree.text('Message') == 'amb')
+              and page.focus() == 'Message' and page.misses('Not sent.'), page.tree.text('Message'))
+    page.rules(send_message={'code': 'timeout'})
+    rig.key('enter')
+    rig.check('an uncertain one says so', page.sees('You, amb, Delivery uncertain.'), page.tree.names())
+    page.rules()
+    before = len(page.asked('send-message'))
+    page.go('Send again', 'up', 3)
+    rig.pad.press('a')
+    rig.check('a press sends it again, once', page.misses('Delivery uncertain.')
+              and soon(lambda: len(page.asked('send-message')) == before + 1), page.asked('send-message'))
     rig.pad.press('b')
     page.go('Zinc Otter')
     rig.pad.press('a')

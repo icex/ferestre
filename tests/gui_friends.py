@@ -29,7 +29,8 @@ FAKE = REPO / "crates/ferestre-core/tests/fixtures/fake-social-v2.py"
 # Or the client's own code, see docs/TESTING.md.
 SOCIAL = FAKE.with_name("real-social-client.py") if os.environ.get("FERESTRE_TEST_XODUS") else FAKE
 ANNA, BEN = "ab" * 16, "cd" * 16
-CAPABILITIES = ("store-player-accounts", "social-v2", "send-message-v1", "social-search-v1", "add-friend-v1")
+CAPABILITIES = ("store-player-accounts", "social-v2", "send-message-v1", "social-search-v1", "add-friend-v1",
+                "chat-session-v1")
 
 CLIENT = r'''#!/usr/bin/env python3
 import json,os,sys,time
@@ -274,6 +275,7 @@ def check_reading_and_changing(f):
         window.key(ord(letter))
     window.key(ENTER)
     window.shows("You: hello")
+    window.wait(lambda r: f.asked(ANNA, "send-message"), "the message to go out")
     s.check(len(f.asked(ANNA, "send-message")) == 1 and not f.opened(), "sent once without a browser")
     window.click("View profile")
     window.shows("12 of 40 achievements")
@@ -326,16 +328,127 @@ def check_send_failure(f):
     for letter in "draft":
         window.key(ord(letter))
     window.click("Send")
-    window.shows("Message to Zinc Otter not sent")
+    window.shows("Not sent. Xbox's privacy and safety settings do not allow it.")
+    window.shows("You: draft")
     field = window.nodes(role="text", name="Message")[0]
-    s.check(written(field) == "draft", "a refused message stays editable")
+    s.check(not written(field), "the field is free for the next one")
+    s.check(not any("Message to Zinc Otter not sent" in name for name in window.names()),
+            "it is said once, in the chat")
+    window.key(ord("x"))
+    window.click("Take back")
+    window.on("Message")
+    window.hides("Not sent.")
+    field = window.nodes(role="text", name="Message")[0]
+    s.check(written(field) == "draft x", f"its text is back in the field, before the next: {written(field)}")
     window.key(ESCAPE)
     window.click(MAPLE)
     window.on("Message")
     field = window.nodes(role="text", name="Message")[0]
     s.check(not written(field), "a draft stays out of another chat")
     s.check(len(f.asked(ANNA, "send-message")) == 1, "no automatic retry")
+
+    # Uncertain, and then sent by a press, once.
+    f.faults(**{"send-message": {"code": "timeout"}})
+    write_message(window, "ab")
+    window.shows("Delivery uncertain. Check the chat before sending again.")
+    f.faults()
+    window.key(UP)
+    window.on("Send again")
+    window.key(ENTER)
+    window.on("Message")
+    window.hides("Delivery uncertain")
+    window.shows("You: ab")
+    sent = [a[3]["text"] for a in f.asked(ANNA, "send-message")]
+    s.check(sent == ["draft", "ab", "ab"], f"once for each press: {sent}")
+
+    # Another chat is open before it is known: then it is said over the page.
+    f.faults(**{"send-message": {"code": "refused", "outcome": "not-done", "wait": 2}})
+    write_message(window, "c")
+    window.click(COMET)
+    window.shows("Message to QuietMaple not sent")
+    window.click(MAPLE)
+    window.shows("Not sent.")
+
+    # The next one waits for it, also when it is written only now.
+    f.faults()
+    write_message(window, "d")
+    window.shows("Not sent. It waited for the one before it.")
+    s.check([a[3]["text"] for a in f.asked(ANNA, "send-message")][3:] == ["c"], "it does not overtake")
+    window.click("Send again")
+    window.hides("Not sent.")
+    window.wait(lambda r: [a[3]["text"] for a in f.asked(ANNA, "send-message")][3:] == ["c", "c", "d"],
+                "both in their order")
+
+    # Its button has the focus when the chat turns out to have it.
+    window.hides("Sending…")
+    f.faults(**{"send-message": {"code": "network", "done": True}, "conversation": {"wait": 6}})
+    write_message(window, "e")
+    window.shows("Delivery uncertain.")
+    window.key(UP)
+    window.on("Send again")
+    window.hides("Delivery uncertain.")
+    window.on("Message")
     window.close()
+
+
+def write_message(window, text):
+    window.on("Message")
+    for letter in text:
+        window.key(ord(letter))
+    window.key(ENTER)
+
+
+def check_send_fast(f, old_client=False):
+    """Each message is there at once, and once, whatever the client takes."""
+    f.faults(**{"send-message": {"wait": 8}, "conversation": {"refresh_after": 5}})
+    if old_client:
+        f.profiles(capabilities=("store-player-accounts", "social-v2", "send-message-v1"))
+    window = f.start()
+    window.open()
+    window.click(MAPLE)
+    copies = lambda text: window.names().count(f"You: {text}")
+    window.on("Message")
+    began = time.monotonic()
+    for text in ("one", "two"):
+        write_message(window, text)
+        window.wait(lambda r: copies(text) == 1, f"“{text}”")
+    took = time.monotonic() - began
+    s.check(took < 8, f"both are shown before the first has arrived: {took:.1f} s")
+    window.shows("Sending…")
+    field = window.nodes(role="text", name="Message")[0]
+    s.check(not written(field), "the field is free")
+    until = time.monotonic() + 60
+    while any("Sending…" in name for name in window.names()):
+        s.check(time.monotonic() < until, "they arrive")
+        # Reading the window takes a moment, in which one can move: twice, then.
+        s.check(any(all(window.names().count(f"You: {text}") == 1 for text in ("one", "two")) for _ in range(2)),
+                "neither doubled nor gone")
+        time.sleep(.2)
+    time.sleep(6)
+    s.check(copies("one") == copies("two") == 1, "nor after more readings")
+    s.check([a[3]["text"] for a in f.asked(ANNA, "send-message")] == ["one", "two"], "each went out once, in order")
+    if not old_client:
+        window.click("View profile")
+        window.shows("12 of 40 achievements")
+        window.key(ESCAPE)
+        for text in ("three", "four"):
+            write_message(window, text)
+        window.shows("You: four")
+    s.check(len(f.asked(ANNA, "chat-session")) == (0 if old_client else 1), "one process for the chat, if there can be")
+    window.close()
+    if not old_client:
+        f.faults()
+        until = time.monotonic() + 20
+        while "end" not in (f.home / "social/sessions").read_text() and time.monotonic() < until:
+            time.sleep(.1)
+        sessions = (f.home / "social/sessions").read_text().split()
+        s.check(sessions.count("start") == sessions.count("end") == 1, "and it ends with the window")
+        s.check([a[3]["text"] for a in f.asked(ANNA, "send-message")] == ["one", "two", "three", "four"],
+                "after what was entered went out")
+
+
+def check_send_with_older_client(f):
+    check_send_fast(f, old_client=True)
 
 
 def check_busy_person(f):
@@ -1001,9 +1114,9 @@ def main():
     elif args.sign_out:
         checks = [check_slow_sign_out, check_failed_sign_out, check_unnamed_sign_out, check_window_that_dies]
     else:
-        checks = [check_reading_and_changing, check_send_failure, check_busy_person, check_search,
-                  check_search_without_lists, check_reads_only_what_is_seen, check_xbox_page, check_switching,
-                  check_troubles, check_many]
+        checks = [check_reading_and_changing, check_send_failure, check_send_fast, check_send_with_older_client,
+                  check_busy_person, check_search, check_search_without_lists, check_reads_only_what_is_seen,
+                  check_xbox_page, check_switching, check_troubles, check_many]
     s.Atspi.init()
     manager = start_window_manager()
     try:

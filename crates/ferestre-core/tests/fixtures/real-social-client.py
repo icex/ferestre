@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -85,6 +86,22 @@ class Services:
     def __init__(self, root, player, command, rule):
         self.root, self.player, self.command, self.rule = root, player, command, rule
         self.own = OWN.get(player)
+
+    def for_request(self, method, address, body):
+        """In a chat session each request is of another command."""
+        if self.command != 'chat-session':
+            return self
+        if method == 'POST':
+            asked = {'xuid': re.search(r'xuid\((\d+)\)', address)[1], 'text': body['parts'][0]['text']}
+            fake.note(self.root, self.player, 'send-message', asked)
+        command = {'POST': 'send-message', 'PUT': 'mark-read'}.get(method, 'conversation')
+        rule = fake.rule_for(self.root, self.player, command)
+        if '/permission/' in address or address.endswith('?maxItems=1'):
+            # Before a message: whether it may go, and whether the connection works.
+            rule = {}
+        time.sleep(rule.get('wait', 0))
+        fake.wait_for(self.root, rule.get('until'))
+        return Services(self.root, self.player, command, rule)
 
     def answer(self, method, address, body):
         """The status, the headers and the JSON, or "never" or "hang-up"."""
@@ -185,7 +202,8 @@ class Services:
             return None
         if method == 'POST':
             fake.write(me, 'send-message', {'xuid': named, 'text': body['parts'][0]['text']})
-            return {'messageId': '123'}
+            chat = next(c for c in chats if c['people'] == [named])
+            return {'messageId': chat['messages'][-1]['id']}
         chat = next((c for c in chats if c['type'] == 'OneToOne' and c['people'] == [named]), None)
         if chat is None:
             return {'messages': [], 'folder': 'Unspecified'}
@@ -198,6 +216,13 @@ class Services:
                 'messages': [message(m, own) for m in reversed(chat['messages'][start:end])]}
 
 
+def serve(services):
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler(services))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def handler(services):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -206,7 +231,11 @@ def handler(services):
             length = int(self.headers.get('Content-Length', 0))
             body = json.loads(self.rfile.read(length)) if length else None
             assert self.headers['Authorization'].startswith('XBL3.0 '), 'no sign-in'
-            answer = services.answer(self.command, self.path, body)
+            of = services.for_request(self.command, self.path, body)
+            answer = of.answer(self.command, self.path, body)
+            if self.command != 'GET':
+                time.sleep(of.rule.get('answers_after', 0))
+                fake.wait_for(of.root, of.rule.get('answers_until'))
             if answer == 'never':
                 time.sleep(60)
             if answer in ('never', 'hang-up'):
@@ -228,39 +257,81 @@ def handler(services):
     return Handler
 
 
+def session(root, player, given):
+    """Hands on the lines of `social chat-session`, and notes them."""
+    # Longer than any `wait` of the tests, and short enough for a `timeout`.
+    given['seconds'] = 10
+    client = subprocess.Popen(program(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              env=dict(os.environ, XODUS_STAND_IN=json.dumps(given)))
+
+    def hand_on():
+        for line in sys.stdin:
+            asked = json.loads(line)
+            command = asked.pop('do', 'chat-session')
+            asked.pop('request', None)
+            asked.pop('behind', None)
+            dies = fake.rule_for(root, player, 'chat-session').get('dies') == command
+            if dies or command != 'send-message':
+                # A message once it goes out, not while it waits for others.
+                fake.note(root, player, command, asked)
+            if dies:
+                client.kill()
+                os._exit(9)
+            client.stdin.write(line)
+            client.stdin.flush()
+        client.stdin.close()
+
+    signal.signal(signal.SIGTERM, lambda *_: client.terminate())
+    fake.tell(root, 'start')
+    threading.Thread(target=hand_on, daemon=True).start()
+    for line in client.stdout:
+        if line.startswith('{'):
+            answer = json.loads(line)
+            rule = fake.rule_for(root, player, answer['command'].removeprefix('social '))
+            if 'refresh_after' in answer and 'refresh_after' in rule:
+                answer['refresh_after'] = rule['refresh_after']
+            try:
+                os.write(sys.stdout.fileno(), (json.dumps(answer, ensure_ascii=False) + '\n').encode())
+            except BrokenPipeError:
+                pass
+    status = client.wait()
+    fake.tell(root, 'end')
+    return status
+
+
+def program():
+    return [os.environ['FERESTRE_TEST_XODUS'], '--ignored', '--exact', '--nocapture', '--quiet',
+            'commands::social_v2::tests::stand_in']
+
+
 def main():
     root = Path(sys.argv[1])
     player, arguments = sys.argv[3], sys.argv[2:]
     command = arguments[3]
     if not (root / 'world.json').exists():
         subprocess.run([spec.origin, str(root), '--init'], check=True)
+    if command == 'chat-session':
+        here = player in json.loads((root / 'world.json').read_text())
+        server = serve(Services(root, player, command, {}))
+        return session(root, player, {'port': server.server_port, 'xuid': OWN.get(player) if here else None,
+                                      'arguments': arguments})
     line = sys.stdin.readline() if command in fake.ASK else ''
     with open(root / 'world.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        with open(root / 'asked', 'a') as file:
-            file.write(json.dumps([time.time(), player, command, json.loads(line or '{}')]) + '\n')
-    try:
-        rules = json.loads((root / 'social.json').read_text())
-    except FileNotFoundError:
-        rules = {}
-    rule = rules.get(f'{command} {player}', rules.get(command, {}))
+        fake.note(root, player, command, json.loads(line or '{}'))
+    rule = fake.rule_for(root, player, command)
     time.sleep(rule.get('wait', 0))
-    while 'until' in rule and not (root / rule['until']).exists():
-        time.sleep(.01)
+    fake.wait_for(root, rule.get('until'))
     if 'raw' in rule:
         # Not something the client says.
         print(rule['raw'])
         return 1
     here = player in json.loads((root / 'world.json').read_text()) and rule.get('code') != 'signed-out'
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler(Services(root, player, command, rule)))
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = serve(Services(root, player, command, rule))
     given = {'port': server.server_port, 'xuid': OWN.get(player) if here else None,
              'seconds': 1 if rule.get('code') == 'timeout' else 20, 'arguments': arguments}
     done = subprocess.run(
-        [os.environ['FERESTRE_TEST_XODUS'], '--ignored', '--exact', '--nocapture', '--quiet',
-         'commands::social_v2::tests::stand_in'],
-        input=line, text=True, stdout=subprocess.PIPE, env=dict(os.environ, XODUS_STAND_IN=json.dumps(given)))
+        program(), input=line, text=True, stdout=subprocess.PIPE, env=dict(os.environ, XODUS_STAND_IN=json.dumps(given)))
     answer = next((line for line in done.stdout.splitlines() if line.startswith('{')), None)
     if answer is None:
         print(done.stdout, file=sys.stderr)
