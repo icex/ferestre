@@ -130,9 +130,7 @@ pub fn apply(
     }
     cancellation.check()?;
     let appimage = prepared
-        .map(|image| {
-            image.apply_with_receipt(&paths.state_dir().join("last-application-update.json"))
-        })
+        .map(|image| image.apply_with_receipt(&updater::receipt_path(&paths)))
         .transpose()?;
     if let Some(release) = &status.launcher {
         if appimage.is_some() {
@@ -168,7 +166,7 @@ pub fn apply(
 
 pub fn rollback(cli: &Cli) -> Result<ExitCode> {
     let paths = Paths::from_env()?;
-    let receipt = paths.state_dir().join("last-application-update.json");
+    let receipt = updater::receipt_path(&paths);
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)

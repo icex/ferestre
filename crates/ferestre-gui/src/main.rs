@@ -1203,8 +1203,10 @@ fn build_ui(app: &adw::Application) {
     client_check::check(&ui, None, false);
     if let Some(paths) = &ui.model.borrow().paths {
         let downloads = ferestre_core::updater::downloads_dir(paths);
+        let receipt = ferestre_core::updater::receipt_path(paths);
         gio::spawn_blocking(move || {
             ferestre_core::updater::remove_stale_downloads(&downloads);
+            ferestre_core::updater::remove_old_backups(&receipt);
         });
     }
     refresh_entitlements(&ui, false);
