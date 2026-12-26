@@ -1,7 +1,7 @@
 """A fullscreen X11 window with a picture, in place of a game, for
 tests/overlay_widgets.py. It writes down every key, button and motion it gets.
 
-    scene.py light|busy X,Y,WIDTH,HEIGHT LOG [TITLE]
+    scene.py light|busy|FILE X,Y,WIDTH,HEIGHT LOG [TITLE]
 
 With FERESTRE_TEST_MINIMIZES set it minimizes itself when it loses the focus,
 as games in exclusive fullscreen do. With FERESTRE_TEST_WINDOW it is a window
@@ -16,7 +16,10 @@ from Xlib import X, Xatom, Xutil, display, protocol
 
 
 def picture(kind, width, height):
-    """Nothing from a real game: hills under a sky, or a lot of loud shapes."""
+    """Nothing from a real game: hills under a sky, a lot of loud shapes, or
+    the picture in a file."""
+    if os.path.isfile(kind):
+        return Image.open(kind).convert('RGB').resize((width, height))
     draw_random = random.Random(7)
     image = Image.new('RGB', (width, height))
     draw = ImageDraw.Draw(image)

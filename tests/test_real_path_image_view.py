@@ -368,11 +368,21 @@ esac
             wine.chmod(0o755)
             for code, more in (("128", ["tasklist /FO CSV /NH", "taskkill /PID 244"]), ("0", [])):
                 calls.unlink(missing_ok=True)
-                found = [(10, "Game.exe", {"WINEPREFIX": "/p", "CODE": code, "PATH": os.environ["PATH"]})]
+                found = [(os.getpid(), "Game.exe", {"WINEPREFIX": "/p", "CODE": code, "PATH": os.environ["PATH"]})]
                 with mock.patch.object(view, "wine_processes", return_value=found), \
                         mock.patch.object(view, "as_caller", return_value=None):
                     self.assertTrue(view.ask_to_close(str(wine), os.getuid(), os.getgid()))
                 self.assertEqual(calls.read_text().splitlines(), ["taskkill /IM Game.exe", *more])
+            # Nothing more is run once the title is gone: that would start Wine again.
+            calls.unlink()
+            gone = subprocess.Popen(["true"])
+            gone.wait()
+            env = {"WINEPREFIX": "/p", "CODE": "128", "PATH": os.environ["PATH"]}
+            found = [(gone.pid, "Game.exe", env), (os.getpid(), "xalia.exe", env)]
+            with mock.patch.object(view, "wine_processes", return_value=found), \
+                    mock.patch.object(view, "as_caller", return_value=None):
+                self.assertTrue(view.ask_to_close(str(wine), os.getuid(), os.getgid()))
+            self.assertEqual(calls.read_text().splitlines(), ["taskkill /IM Game.exe /IM xalia.exe"])
 
     def test_only_wine_processes_are_found(self):
         with tempfile.TemporaryDirectory(prefix="ferestre-view-proc-") as directory:

@@ -4903,7 +4903,7 @@ impl PrefixSession {
             return None;
         }
         let session = Arc::clone(self);
-        let wine = move || session.command(&session.wine);
+        let wine = move || (session.running)().then(|| session.command(&session.wine));
         Asking::begin(&[&self.executable], true, wine)
     }
 
@@ -9791,6 +9791,36 @@ summary = "Added by hand"
         let calls = wine.calls();
         assert!(calls.contains("taskkill"), "{calls}");
         assert!(!calls.contains("wineserver -k"), "{calls}");
+    }
+
+    /// A Store game's main program has no name in Wine.
+    #[test]
+    fn a_game_without_a_name_is_asked_by_its_number() {
+        let wine = FakeWine::new("stop-nameless");
+        let script = r#"#!/bin/sh
+echo "wine $*" >> "$(dirname "$0")/calls"
+case "$1$2" in
+taskkill/IM) exit 128;;
+tasklist*) printf '"steam.exe","32","Console","1","9 K"\r\n"","244","Console","1","9 K"\r\n';;
+esac
+"#;
+        std::fs::write(wine.scratch.root.join("wine"), script).unwrap();
+        let mut session = wine.session(std::time::Duration::from_secs(5));
+        let call_log = wine.scratch.root.join("calls");
+        Arc::get_mut(&mut session).unwrap().running = Box::new(move || {
+            !std::fs::read_to_string(&call_log).is_ok_and(|calls| calls.contains("/PID 244"))
+        });
+        let forwarding = Forwarding {
+            shared: Shared::new(),
+            installed: false,
+        };
+        forwarding.set_session(Some(session));
+        forwarding.shared.deliver(libc::SIGTERM);
+        forwarding.finish(std::time::Duration::from_secs(30));
+        assert_eq!(
+            wine.calls(),
+            "wine taskkill /IM Game.exe\nwine tasklist /FO CSV /NH\nwine taskkill /PID 244\n"
+        );
     }
 
     #[test]

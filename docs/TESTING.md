@@ -62,7 +62,7 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_real_path_image_view.py`, `test_caller_ids_image_view.py` | the private real-path view of a licensed image (needs unprivileged user namespaces) |
 | `test_proton_wine_shim.py`, `test_launch_gdk.py`, `test_fix_xcurl.py`, `test_install_xodus_proton.py` | the launch scripts in `scripts/` |
 | `test_run_already_running.py` | `ferestre run` refuses, with exit code 4, a title already running in its prefix (a fake `FakeGame.exe` in a throwaway prefix under `/var/tmp`), or one another `run` is still starting (it holds `<prefix>/.ferestre-run.lock`); `--force` does not get past it, `--dry-run` does not check; the refusal is appended to the launch log and, outside the window, sent to a fake `gdbus` as a desktop notification |
-| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` that never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat; a game with a Wayland window keeps the bar only if the overlay finds such windows, and otherwise one notification says that there is none |
+| `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` by name, and one by process ID for a Store game, which Wine has no name for, unless another title runs in the prefix; it never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat; a game with a Wayland window keeps the bar only if the overlay finds such windows, and otherwise one notification says that there is none |
 | `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. The portal acts as KDE's does, or as GNOME's: it sends presses only to a session that has bound the shortcut, and KDE's never asks twice, so its settings have to open. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
 | `test_keep_awake_watch.py` | `ferestre keep-awake-watch` on a private D-Bus with a fake desktop and a fake Epic game: it asks for the screen while the game runs, lets go after, and runs once per user |
 | `test_game_session.py` | display path, HDR and performance-profile selection, and what the in-game bar is told about the game's window |
@@ -71,6 +71,7 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in Wine's drivers for controllers and for X11, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
+| `tools/test_readme_check.py` | `tools/readme_check.py`, and with it that the README and its pictures hold nothing about a real person, neither in their texts nor beside the pixels |
 | `tools/test_tool_hygiene.py`, `tools/test_xsts_probe.py` | the developer tools below (`python3 -m unittest discover -s tools -p 'test_*.py'`) |
 
 ## 3. GUI tests (the real window, through AT-SPI)
@@ -531,22 +532,57 @@ for real games there is `tools/headless-suspend.py`, below.
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from
 the GUI fixtures above. It is not a test, and CI does not run it. Each picture
-runs in its own user, mount, hostname and PID namespace. In it, `/home`,
-`/run/user`, `/run/media`, `/media` and `/mnt` are empty, the home folder is
+runs in its own user, mount, hostname, network and PID namespace. In it, `/home`,
+`/tmp`, `/run/user`, `/run/media`, `/media` and `/mnt` are empty, the home folder is
 `/home/player`, the hostname is `ferestre-demo` and the account is the
 synthetic "Player One". The GUI runs in
 a private virtual KWin session with the default renderer, so the dialog blur
-appears as it does for users. Artwork is public Store art copied from
-`~/.cache/ferestre/catalog`, stripped of everything but product metadata. The
+appears as it does for users. The
 script refuses to start the GUI if the real home folder is reachable. The
 fullscreen pictures preload a small library that reports a handheld's screen
 width, since the virtual screen has a desktop monitor's.
 
+Friends and their chats come from `fake-social-v2.py`. Their gamertags are
+longer than Xbox allows, so nobody has them. The games do not exist: their
+artwork is drawn by `tools/readme_art.py`, which with a folder as its argument
+writes all of it there to look at. The in-game bar opens over a game
+that does not exist, with the session and the stand-ins of
+`tests/overlay_widgets.py`, and never over a real one. The scenes look for
+buttons and texts by name, not by place or icon. After a change of a name the
+picture fails and says what it was looking for.
+
 ```sh
-CARGO_TARGET_DIR=/var/tmp/ferestre-readme-target nice cargo build --release --offline -p ferestre-gui
+CARGO_TARGET_DIR=/var/tmp/ferestre-readme-target nice cargo build --release --offline -p ferestre-gui -p ferestre-overlay
 nice python3 tools/readme-screenshots.py                       # all of them, into docs/screenshots
 python3 tools/readme-screenshots.py --only home --out /var/tmp/shots   # one, for a look first
 ```
+
+It also runs as root in a container that has the programs named at its top and
+libadwaita. Root's home must not be `/root`, which the script would take for a
+real one:
+
+```sh
+docker run --rm --init --network none --cap-add SYS_ADMIN --cap-add SYS_NICE \
+    --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+    --security-opt systempaths=unconfined --shm-size 1g \
+    -v "$PWD:/src:ro" -v WORK:/work IMAGE sh -c '
+        sed -i "s#:/root:#:/home/root:#" /etc/passwd
+        python3 /src/tools/readme-screenshots.py --out /work/shots \
+            --binary /work/target/release/ferestre-gui'
+```
+
+A picture is kept only if **`tools/readme_check.py`** finds nothing in any text
+that was on the screen, and nothing in the file but pixels. By itself it checks
+the README and the pictures there are:
+
+```sh
+python3 tools/readme_check.py --private ~/my-names.txt   # one word or name on each line
+```
+
+It knows e-mail addresses, XUIDs, home folders, private network addresses,
+tokens, and the names of the computer and its user. It cannot know a gamertag, so
+put yours and your friends' in a file outside the repository and give it to both
+tools with `--private`. With tesseract installed it reads the pictures too.
 
 Look at every picture before committing it.
 

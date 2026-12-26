@@ -10,7 +10,19 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 
 ![Ferestre's Home: a featured-game carousel, quick links and a Jump back in shelf, with recent games and their status in the sidebar](docs/screenshots/home.png)
 
+![The in-game bar open over a game: a row of buttons at the top, and widgets for the last played games, the game's volume, the frame rate, the session, friends and achievements](docs/screenshots/in-game-bar.png)
+
+*The in-game bar (experimental) opens over a game with the Xbox or PS button.*
+
 <table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/friends.png" alt="The Friends page: a party invite, friend requests, and who is online and what they play"><br><strong>See who is online and what they play</strong></td>
+    <td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with a friend, with a field for a message and Send"><br><strong>Chat with your Xbox friends</strong></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/in-game-chat.png" alt="The same chat in the in-game bar, over a game"><br><strong>Answer without leaving the game</strong></td>
+    <td width="50%"><img src="docs/screenshots/pinned-widgets.png" alt="A game with the frame rate and the friends pinned over it, and a notice of an unlocked achievement"><br><strong>Pin what you want to see while you play</strong></td>
+  </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/library-handheld.png" alt="My games in the fullscreen handheld layout, with a top bar of tabs, compatibility labels, an Update badge and Xbox controller hints"><br><strong>Play from the couch with a controller</strong></td>
     <td width="50%"><img src="docs/screenshots/running-game.png" alt="A running game's card with Return to game and Stop"><br><strong>Switch between running games</strong></td>
@@ -26,7 +38,13 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 </table>
 
 <details>
-<summary>More screenshots: launch settings, Stop confirmation, compact sidebar, a game already running, ultrawide</summary>
+<summary>More screenshots: a friend's profile, player search, chats in the bar, launch settings, Stop confirmation, compact sidebar, a game already running, ultrawide</summary>
+
+![A friend's profile with their gamerscore, what can be done, and the games they played last](docs/screenshots/friend-card.png)
+
+![Players found on Xbox by a search on the Friends page](docs/screenshots/player-search.png)
+
+![The list of Xbox chats in the in-game bar](docs/screenshots/in-game-chats.png)
 
 ![The launch settings editor and its tabs](docs/screenshots/launch-settings.png)
 
@@ -40,7 +58,7 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 
 </details>
 
-*Screenshots use a demo library and synthetic account data. `tools/readme-screenshots.py` regenerates them.*
+*The games, people and artwork in these pictures are made up. `tools/readme-screenshots.py` regenerates them.*
 
 ## Quick start
 
@@ -186,7 +204,7 @@ Results such as "Starting…" or a finished install appear together in the botto
 
 To find another player, type a name in the search field and press **Enter** or **Search Xbox for "..."** below your own matches. Choose somebody to see their profile, and **Add friend** there to send a friend request. Nothing is sent to Xbox while you type.
 
-Open a one-to-one chat in **Friends** in Ferestre or with **Chat** in the in-game bar. Type up to 256 characters and press **Enter** or **Send**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
+Open a one-to-one chat in **Friends** in Ferestre or with **Chat** in the in-game bar. Type up to 256 characters and press **Enter** or **Send**. Your message is in the chat at once, marked **Sending…** until Xbox has it. If it fails, choose **Send again** or **Take back**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
 
 ### Pause or resume a download
 
@@ -223,9 +241,20 @@ Text entry, destination selection, installation, queues and confirmation dialogs
 
 ### Open a bar over the game
 
-Press the controller's **Xbox** or **PS** button during a game. On X11 **Super+Shift+G** opens the bar too; on Wayland set a shortcut up in **Settings → In-game bar (experimental)**. The bar shows the game's volume, its frame rate, your achievements and which friends are online, and has Discord and Xbox chat. Pin the frame rate to keep it on screen while you play. It works on KDE Plasma, GNOME, Sway and X11.
+Press the controller's **Xbox** or **PS** button during a game. On X11 **Super+Shift+G** opens the bar too; on Wayland set a shortcut up in **Settings → In-game bar (experimental)**. The bar has a button for each widget:
 
-The bar is experimental. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how Discord and its calls treat your microphone and sign-ins, and where it does not work.
+- **Session:** how long you have played, and **Stop game**.
+- **Games:** what you played last. Choose another game, and the bar asks before it closes this one. Save first.
+- **Audio** and **Performance:** the game's volume, and its frame rate.
+- **Achievements** (Xbox games): the game's list. A notice says what you just unlocked.
+- **Friends** and **Chat:** who is online, and your Xbox chats.
+- **Discord**, the **#** button: Discord's web page, with its own sign-in. It is new, and was not tested with a real account yet.
+
+Pin a widget, such as the frame rate or your friends, to keep it on screen after the bar closes. Games and Discord cannot be pinned.
+
+The bar runs on KDE Plasma, GNOME, Sway and X11. Some games have a Wayland window, such as those with **Native Wayland** in their launch settings. Over these the bar needs KDE Plasma 6.8 or newer.
+
+The bar is experimental and may not work over every game. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how Discord and its calls treat your microphone and sign-ins, and where it does not work.
 
 ### Put a game aside and go on later
 

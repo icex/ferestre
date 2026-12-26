@@ -732,6 +732,36 @@ mod tests {
         assert_eq!(ended_by(&mut fixture.children[game]), Some(libc::SIGTERM));
     }
 
+    /// A Store title's main program has no name in Wine. It closes when it is
+    /// asked by its process ID, and is not ended.
+    #[test]
+    fn close_running_asks_a_title_without_a_name_by_its_number() {
+        let mut fixture = Fixture::new("xargs -r kill -TERM < PIDS");
+        let wine = fixture.server.with_file_name("wine");
+        let script = r#"#!/bin/sh
+case "$1$2" in
+taskkill/IM) exit 128;;
+tasklist*) printf '"","244","Console","1","9 K"\r\n';;
+taskkill/PID) [ "$3" = 244 ] && xargs -r kill -INT < PIDS;;
+esac
+"#;
+        let pids = fixture.root.path().join("game-pids");
+        std::fs::write(&wine, script.replace("PIDS", &pids.display().to_string())).unwrap();
+        std::fs::set_permissions(&wine, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let game = fixture.game_in(&fixture.prefix.clone());
+        // Reaped as it goes, or it would still be there to find.
+        let mut game = fixture.children.swap_remove(game);
+        let ended = std::thread::spawn(move || ended_by(&mut game));
+        assert!(close_running_within(
+            &fixture.server,
+            &fixture.prefix,
+            Duration::from_secs(4)
+        ));
+        assert_eq!(ended.join().unwrap(), Some(libc::SIGINT));
+        assert_eq!(fixture.calls(), "", "its prefix was ended");
+    }
+
     /// Against a real Wine, opt-in: `FERESTRE_STOP_WINESERVER` names a
     /// runtime's wineserver and `FERESTRE_STOP_PREFIX` a prefix in which a
     /// windowed program that closes on WM_CLOSE (notepad) is running.
