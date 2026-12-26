@@ -1837,6 +1837,10 @@ fn a_search_does_not_overrule_the_lists_or_a_profile() {
     let view = session.lists();
     session.people.send(Command::OpenCard(id(SYRUP)));
     session.view("the card", |view| view.asked(&id(SYRUP)).is_some());
+    // Neither is read again meanwhile, which would bring the changes too.
+    session.show(&[]);
+    session.people.send(Command::CloseCard);
+    a_while();
     client.now(MAPLE, json!({"friend": false}));
     client.now(KITE, json!({"request_received": false}));
     client.now(SYRUP, json!({"request_sent": false}));
