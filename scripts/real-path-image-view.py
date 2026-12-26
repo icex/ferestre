@@ -188,18 +188,24 @@ def ask_to_close(wine, uid, gid, only_a_game=False):
     if command is None:
         return False
     argv, env = command
+    title = [pid for pid, image, _ in found if game_among([(pid, image, None)])]
     deadline = time.monotonic() + ASK_LIMIT
+
+    def there():
+        """Once the title is gone, `wine` would start a session of its own."""
+        return any(os.path.exists(f"/proc/{pid}") for pid in title)
+
     # taskkill exits non-zero when one of the images has no window to close,
     # which is common and says nothing about the ones that did, and also when it
     # did not find one. Then what has no name is asked by its number, as
     # crates/ferestre-core/src/closing.rs does. Only this title is in the view.
     code = run_beside(argv, env, uid, gid, deadline)
-    if code:
+    if code and there():
         with tempfile.TemporaryFile() as listing:
             if run_beside([wine, "tasklist", "/FO", "CSV", "/NH"], env, uid, gid, deadline, listing) is not None:
                 listing.seek(0)
                 numbers = nameless(listing.read().decode("utf-8", "replace"))
-                if numbers:
+                if numbers and there():
                     argv = [wine, "taskkill"]
                     for number in numbers:
                         argv += ["/PID", number]

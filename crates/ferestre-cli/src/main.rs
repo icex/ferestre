@@ -4801,7 +4801,7 @@ impl PrefixSession {
             return None;
         }
         let session = Arc::clone(self);
-        let wine = move || session.command(&session.wine);
+        let wine = move || (session.running)().then(|| session.command(&session.wine));
         Asking::begin(&[&self.executable], true, wine)
     }
 
