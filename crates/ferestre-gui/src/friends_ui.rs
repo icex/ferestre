@@ -960,6 +960,11 @@ impl Page {
         popover.set_parent(&self.root);
         let (page, opener) = (Rc::downgrade(self), at.downgrade());
         popover.connect_closed(move |popover| {
+            // At once: with the next frame GTK gives the focus of a widget that
+            // went to the first one in the window.
+            if let Some(page) = page.upgrade() {
+                page.leave_menu(popover, &opener);
+            }
             let popover = popover.clone();
             let (page, opener) = (page.clone(), opener.clone());
             glib::idle_add_local_once(move || {
@@ -973,19 +978,8 @@ impl Page {
                 if is_this {
                     page.menu.replace(None);
                 }
-                let focus = GtkWindowExt::focus(&page.ui().window);
-                let is_free = focus.is_none_or(|focus| {
-                    !focus.is_mapped() || focus == page.root || focus == popover
-                });
-                if !is_free || !page.is_shown() || page.ui().window.visible_dialog().is_some() {
-                    return;
-                }
-                if !opener
-                    .upgrade()
-                    .is_some_and(|at| at.is_mapped() && at.grab_focus())
-                {
-                    page.focus();
-                }
+                // The row may have been drawn anew since.
+                page.leave_menu(&popover, &opener);
             });
         });
         let from_list = self.pane(at) == Some(Pane::List);
@@ -1001,6 +995,21 @@ impl Page {
         }));
         popover.popup();
         self.focus_menu(None);
+    }
+
+    /// Gives the focus of a closed menu back to what opened it, unless it went
+    /// somewhere else by then.
+    fn leave_menu(&self, popover: &gtk::Popover, opener: &glib::WeakRef<gtk::Widget>) {
+        let window = &self.ui().window;
+        let is_free = GtkWindowExt::focus(window)
+            .is_none_or(|focus| !focus.is_mapped() || focus == self.root || focus == *popover);
+        if !is_free || !self.is_shown() || window.visible_dialog().is_some() {
+            return;
+        }
+        let opener = opener.upgrade();
+        if !opener.is_some_and(|at| at.is_mapped() && at.grab_focus()) {
+            self.focus();
+        }
     }
 
     fn fill_menu(
