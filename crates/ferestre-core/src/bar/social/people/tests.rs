@@ -1669,16 +1669,20 @@ fn a_message_that_fails_after_a_change_of_player_is_told_without_names() {
                 "Delivery of the previous Player's message is uncertain. ",
             ),
         ] {
-            client.rules(json!({"send-message": {"wait": 1, "code": code, "outcome": outcome}}));
+            let _ = std::fs::remove_file(client.path("go"));
+            client
+                .rules(json!({"send-message": {"until": "go", "code": code, "outcome": outcome}}));
             let view = session.open(COMET);
-            session.write(&view, COMET, "Hi");
             let before = client.count(ANNA, "send-message");
+            session.write(&view, COMET, "Hi");
             wait_for("the message", || {
                 client.count(ANNA, "send-message") > before
             });
             // Past the question whether they may write.
             a_while();
             session.people.set_player(Some(BEN.into()));
+            a_while();
+            client.set("go", "");
             let notice = session.notice();
             assert!(notice.text.starts_with(starts), "{}", notice.text);
             assert!(notice.person.is_none() && !notice.good);
