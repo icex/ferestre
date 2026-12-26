@@ -2380,11 +2380,13 @@ fn current_disk_usage(model: &Model, key: &str) -> Option<u64> {
     ferestre_core::install::cached_disk_usage(cache_dir, key, &dir, record).map(|(bytes, _)| bytes)
 }
 
-/// Reuse persistent disk measurements before drawing. Only missing/stale or
+/// Reuse persistent disk measurements. The tiles in view are drawn by now, so
+/// one that is found asks for a redraw. Only missing/stale or
 /// changed installs need a walk, and that runs off the GTK thread. A walk that
 /// a reload overtook repopulates the model only for installs whose saved
 /// fingerprint still matches what the reloaded model points at.
 fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
+    let mut found = false;
     let (generation, cache_dir, wanted) = {
         let mut model = ui.model.borrow_mut();
         let cache_dir = model.cache_dir().map(Path::to_path_buf);
@@ -2410,6 +2412,7 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
                         record.as_ref(),
                     ) {
                         model.disk_usage.insert(key.clone(), Some(bytes));
+                        found = true;
                         if fresh {
                             return None;
                         }
@@ -2426,6 +2429,9 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
             .collect();
         (model.size_generation, cache_dir, wanted)
     };
+    if found {
+        render_later(ui);
+    }
     if wanted.is_empty() {
         return;
     }
@@ -2467,7 +2473,10 @@ fn fetch_disk_usage(ui: &Ui, rows: &[LibraryRow]) {
                     // render below starts a scan of what is there now.
                     match current_disk_usage(&model, &key) {
                         Some(bytes) => Some(bytes),
-                        None => continue,
+                        None => {
+                            changed = true;
+                            continue;
+                        }
                     }
                 };
                 // Keep an expired measurement if the new walk failed.
