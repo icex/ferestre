@@ -1131,6 +1131,10 @@ impl Worker {
             };
             return self.not_done(change, &id, failed);
         }
+        // A list that comes before the answer may be without them.
+        if let Some(person) = self.own.view.person(&id).cloned() {
+            self.own.view.others.insert(id.clone(), person);
+        }
         let name = change.command();
         let program = self.command(name);
         let line = json!({"xuid": id.0}).to_string();

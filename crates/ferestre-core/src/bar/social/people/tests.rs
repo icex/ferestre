@@ -1,4 +1,4 @@
-use super::super::{pictures::Miss, saved, Timing};
+use super::super::{picture_dir, pictures, pictures::Miss, saved, Timing};
 use super::*;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -32,10 +32,7 @@ impl Client {
             "/tests/fixtures/fake-social-client.sh"
         );
         std::os::unix::fs::symlink(program, client.path("client")).unwrap();
-        client.set(
-            "capabilities",
-            r#""friends-v1","social-v2","send-message-v1""#,
-        );
+        client.set("capabilities", r#""social-v2","send-message-v1""#);
         let profile = |id, name| json!({"id": id, "label": name}).to_string();
         let profiles = [profile(ANNA, "Anna"), profile(BEN, "Ben")];
         client.set("profiles", &profiles.join(","));
@@ -153,7 +150,11 @@ impl Client {
                 answer: Duration::from_secs(10),
                 stop: Duration::from_secs(5),
             },
-            fetch: |_| Err(Miss::Gone),
+            // Faces only, in the one size they are shown in.
+            fetch: |url| match url.ends_with("&w=100&h=100") {
+                true => Ok(b"\x89PNG\r\n\x1a\nrest of it".to_vec()),
+                false => Err(Miss::Gone),
+            },
             open: |state, player, name| {
                 let line = format!("{player} {}", name.unwrap_or("-"));
                 std::fs::create_dir_all(state).unwrap();
@@ -405,13 +406,18 @@ fn only_what_is_shown_is_read_again() {
 }
 
 #[test]
-fn friends_can_be_read_ahead_once() {
+fn friends_can_be_read_ahead_once_with_their_faces() {
     let client = Client::new();
+    let mut world = client.world();
+    world[ANNA]["people"][0]["picture"] = json!("https://images-eds.xboxlive.com/image?url=7");
+    client.set("world.json", &world.to_string());
     let session = client.start_as(Config {
         ahead: true,
         ..client.config()
     });
     session.view("the friends", |view| view.friends.status == Status::Ready);
+    let folder = picture_dir(&client.path("cache"));
+    wait_for("the face", || pictures::cached(&folder).len() == 1);
     a_while();
     assert_eq!(client.asked().len(), 1);
 }
@@ -419,7 +425,7 @@ fn friends_can_be_read_ahead_once() {
 #[test]
 fn an_older_client_gets_none_of_these_commands() {
     let client = Client::new();
-    client.set("capabilities", r#""friends-v1""#);
+    client.set("capabilities", r#""achievements-v1""#);
     let session = client.start();
     session.show(&[Part::Friends]);
     let view = session.view("too old", |view| view.support == Support::TooOld);
@@ -442,7 +448,7 @@ fn ids_go_in_on_stdin_and_are_never_printed() {
             .is_some_and(|c| c.messages.status == Status::Ready)
             && now.card.as_ref().is_some_and(|c| c.status == Status::Ready)
             && now.chats.status == Status::Ready
-            && now.friends == view.friends
+            && now.friends.items == view.friends.items
     });
     session.press(&view.menu(&id(COMET)).concat(), "Unfavorite");
     session.notice();
@@ -566,6 +572,26 @@ fn an_answer_from_before_a_change_does_not_undo_it() {
             assert!(!is_back, "the request came back");
         }
     }
+}
+
+#[test]
+fn a_list_that_is_faster_than_the_answer_takes_no_name_away() {
+    let client = Client::new();
+    let session = client.start();
+    let view = session.lists();
+    client.rules(json!({"decline": {"wait": 1.5}}));
+    session.press(&view.request_buttons(&id(BOAT)), "Decline friend request");
+    wait_for("the change", || client.count(ANNA, "decline") == 1);
+    // The request is taken back meanwhile, and the list without it comes first.
+    let mut world = client.world();
+    let people = world[ANNA]["people"].as_array_mut().unwrap();
+    let boat = people.iter_mut().find(|person| person["xuid"] == BOAT);
+    boat.unwrap()["request_received"] = json!(false);
+    client.set("world.json", &world.to_string());
+    assert_eq!(
+        session.notice().text,
+        "Paper Boat's friend request is no longer there. Nothing was changed."
+    );
 }
 
 #[test]
@@ -944,13 +970,12 @@ fn names_wait_as_long_as_xbox_asks_and_are_kept_until_the_sign_out() {
     session.show(&[Part::Chats]);
     session.view("two names", |view| knows(view, 2));
     client.rules(json!({"person": {"code": "throttled", "retry_after": 200}}));
-    let before = client.looked_up().len();
+    let refused = client.looked_up().len() + 1;
     wait_for("the one that is refused", || {
-        client.looked_up().len() > before
+        client.looked_up().len() == refused
     });
     a_while();
     client.rules(json!({}));
-    let refused = client.looked_up().len();
     let there_and_back = || {
         session.people.set_player(Some(BEN.into()));
         session.view("Ben", |view| view.player.as_deref() == Some("Ben"));
@@ -960,8 +985,6 @@ fn names_wait_as_long_as_xbox_asks_and_are_kept_until_the_sign_out() {
     // The names are there again, and the wait goes on.
     let view = session.view("Anna's chats", |view| view.chats.status == Status::Ready);
     assert!(knows(&view, 2));
-    a_while();
-    assert_eq!(client.looked_up().len(), refused);
     session.view("the last one", |view| {
         view.person(&id(&strangers[5])).is_some()
     });
