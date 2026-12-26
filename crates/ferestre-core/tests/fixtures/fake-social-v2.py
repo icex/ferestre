@@ -179,11 +179,13 @@ def read(me, command, asked):
     if command == 'person':
         if one is None:
             return {'code': 'not-found'}
+        games = one.pop('recent_games', None)
         answer = {'partial': False, 'person': given(one)}
         if one['friend']:
-            answer['recent_games'] = [{'id': '5', 'name': 'Example Quest', 'last_played': '2026-12-23T20:11:00Z',
-                                       'achievements': {'unlocked': 12, 'total': 40, 'gamerscore': 250,
-                                                        'possible_gamerscore': 1000, 'percent': 25}}]
+            answer['recent_games'] = games or [
+                {'id': '5', 'name': 'Example Quest', 'last_played': '2026-12-23T20:11:00Z',
+                 'achievements': {'unlocked': 12, 'total': 40, 'gamerscore': 250, 'possible_gamerscore': 1000,
+                                  'percent': 25}}]
         else:
             answer['recent_games_error'] = {'code': 'forbidden'}
         return answer

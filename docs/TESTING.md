@@ -71,6 +71,7 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in Wine's drivers for controllers and for X11, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
+| `tools/test_readme_check.py` | `tools/readme_check.py`, and with it that the README and its pictures hold nothing about a real person, neither in their texts nor beside the pixels |
 | `tools/test_tool_hygiene.py`, `tools/test_xsts_probe.py` | the developer tools below (`python3 -m unittest discover -s tools -p 'test_*.py'`) |
 
 ## 3. GUI tests (the real window, through AT-SPI)
@@ -483,22 +484,57 @@ once more.
 
 **`tools/readme-screenshots.py`** regenerates `docs/screenshots/*.png` from
 the GUI fixtures above. It is not a test, and CI does not run it. Each picture
-runs in its own user, mount, hostname and PID namespace. In it, `/home`,
-`/run/user`, `/run/media`, `/media` and `/mnt` are empty, the home folder is
+runs in its own user, mount, hostname, network and PID namespace. In it, `/home`,
+`/tmp`, `/run/user`, `/run/media`, `/media` and `/mnt` are empty, the home folder is
 `/home/player`, the hostname is `ferestre-demo` and the account is the
 synthetic "Player One". The GUI runs in
 a private virtual KWin session with the default renderer, so the dialog blur
-appears as it does for users. Artwork is public Store art copied from
-`~/.cache/ferestre/catalog`, stripped of everything but product metadata. The
+appears as it does for users. The
 script refuses to start the GUI if the real home folder is reachable. The
 fullscreen pictures preload a small library that reports a handheld's screen
 width, since the virtual screen has a desktop monitor's.
 
+Friends and their chats come from `fake-social-v2.py`. Their gamertags are
+longer than Xbox allows, so nobody has them. The games do not exist: their
+artwork is drawn by `tools/readme_art.py`, which with a folder as its argument
+writes all of it there to look at. The in-game bar opens over a game
+that does not exist, with the session and the stand-ins of
+`tests/overlay_widgets.py`, and never over a real one. The scenes look for
+buttons and texts by name, not by place or icon. After a change of a name the
+picture fails and says what it was looking for.
+
 ```sh
-CARGO_TARGET_DIR=/var/tmp/ferestre-readme-target nice cargo build --release --offline -p ferestre-gui
+CARGO_TARGET_DIR=/var/tmp/ferestre-readme-target nice cargo build --release --offline -p ferestre-gui -p ferestre-overlay
 nice python3 tools/readme-screenshots.py                       # all of them, into docs/screenshots
 python3 tools/readme-screenshots.py --only home --out /var/tmp/shots   # one, for a look first
 ```
+
+It also runs as root in a container that has the programs named at its top and
+libadwaita. Root's home must not be `/root`, which the script would take for a
+real one:
+
+```sh
+docker run --rm --init --network none --cap-add SYS_ADMIN --cap-add SYS_NICE \
+    --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+    --security-opt systempaths=unconfined --shm-size 1g \
+    -v "$PWD:/src:ro" -v WORK:/work IMAGE sh -c '
+        sed -i "s#:/root:#:/home/root:#" /etc/passwd
+        python3 /src/tools/readme-screenshots.py --out /work/shots \
+            --binary /work/target/release/ferestre-gui'
+```
+
+A picture is kept only if **`tools/readme_check.py`** finds nothing in any text
+that was on the screen, and nothing in the file but pixels. By itself it checks
+the README and the pictures there are:
+
+```sh
+python3 tools/readme_check.py --private ~/my-names.txt   # one word or name on each line
+```
+
+It knows e-mail addresses, XUIDs, home folders, private network addresses,
+tokens, and the names of the computer and its user. It cannot know a gamertag, so
+put yours and your friends' in a file outside the repository and give it to both
+tools with `--private`. With tesseract installed it reads the pictures too.
 
 Look at every picture before committing it.
 
