@@ -655,6 +655,10 @@ def lists(rig):
     rig.open()
     asked = [picture['url'] for picture in pictures()]
     rig.check('the next time only the missing one is asked for again', asked == [gone], asked)
+    owls = coloured(image, OWL, faces)
+    rig.state(picture={'url': gone, 'path': str(rig.art[OWL])})
+    rig.check('and comes into the row that is still there', soon(
+        lambda: coloured(rig.shot('lists'), OWL, faces) > 1.5 * owls), owls)
 
     # It fails, and the player tries again without letting go of the controller.
     rig.state(friends=listing('failed', message='The answer made no sense.'))

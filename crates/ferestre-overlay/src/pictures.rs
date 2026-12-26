@@ -166,10 +166,28 @@ impl Pictures {
         known.insert(key, now);
     }
 
-    /// Those that could not be had may be there the next time.
+    /// Those that could not be had may be there the next time. This asks for the
+    /// rows that are still there. A new one asks when it is made.
     pub fn retry(&self) {
-        let missing = |known: &Known| matches!(known, Known::Missing(..));
-        self.known.borrow_mut().retain(|_, known| !missing(known));
+        let mut again = Vec::new();
+        self.known.borrow_mut().retain(|(url, place), known| {
+            let Known::Missing(waiting) = known else {
+                return true;
+            };
+            waiting.retain(|old| old.upgrade().is_some());
+            if waiting.is_empty() {
+                return false;
+            }
+            again.push(Request::Picture {
+                url: url.clone(),
+                px: place.px(),
+            });
+            *known = Known::Asked(std::mem::take(waiting));
+            true
+        });
+        for request in again {
+            (self.acts)(Act::Request(request));
+        }
     }
 
     /// For another game, which may be another Player's.
