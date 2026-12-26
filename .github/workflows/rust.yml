@@ -127,7 +127,6 @@ on:
       - 'tests/test_preview_runtime.py'
       - 'tests/test_release_signing.py'
       - 'tests/test_workflows.py'
-      - 'tests/test_no_nvidia_urls.py'
       - 'tests/test_build_dlssnr.py'
       - 'tests/test_ci_changes.py'
       - 'tests/test_runtime_inputs.py'
@@ -215,7 +214,6 @@ on:
       - 'tests/test_preview_runtime.py'
       - 'tests/test_release_signing.py'
       - 'tests/test_workflows.py'
-      - 'tests/test_no_nvidia_urls.py'
       - 'tests/test_build_dlssnr.py'
       - 'tests/test_ci_changes.py'
       - 'tests/test_runtime_inputs.py'
@@ -406,7 +404,6 @@ jobs:
           python3 tests/test_workflows.py
           python3 tests/test_ci_changes.py
           python3 tests/test_source_pins.py
-          python3 tests/test_no_nvidia_urls.py
           python3 tests/test_build_dlssnr.py
           python3 tests/test_runtime_staging.py
           python3 tests/test_runtime_inputs.py

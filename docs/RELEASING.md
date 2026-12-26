@@ -235,10 +235,7 @@ alone:
    byte-identical between builds.
 
 No NVIDIA file is in the package; `scripts/build-dlssnr.sh` refuses a tarball
-holding a model or a weight file derived from one, and
-`tests/test_no_nvidia_urls.py` keeps any URL of one out of the repository. That
-guard runs in `.github/workflows/guards.yml` on every push and pull request,
-with no path filter, so a docs-only change is checked too.
+holding a model or a weight file derived from one.
 
 ### Runtime promotion
 

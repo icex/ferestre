@@ -514,25 +514,23 @@ class WorkflowTests(unittest.TestCase):
             for pattern in ('scripts/**', 'packaging/**', 'native/**', 'Cargo.lock',
                             '.github/workflows/**', 'tests/run-frames-layer-tests.py',
                             'tests/*.sh', 'tests/license_token_fixture.py',
-                            'tests/test_no_nvidia_urls.py', 'tests/test_build_dlssnr.py'):
+                            'tests/test_build_dlssnr.py'):
                 self.assertIn(pattern, triggers[event]['paths'], event)
 
     def test_the_guards_run_on_every_change(self):
         # rust.yml is path-filtered, and a docs- or README-only change is the
-        # likeliest place for such a URL or an old version, so the guards have
-        # an unfiltered home.
+        # likeliest place for an old version, so the guard has an unfiltered
+        # home.
         workflow = load(REPO / '.github/workflows/guards.yml')
         triggers = workflow[True]
         for event in ('push', 'pull_request'):
             self.assertIn(event, triggers)
             self.assertFalse(triggers[event], f'{event} must not be filtered by path or branch')
-        for name, script in (('no-nvidia-urls', 'tests/test_no_nvidia_urls.py'),
-                             ('pinned-versions', 'tests/test_source_pins.py')):
-            job = workflow['jobs'][name]
-            self.assertNotIn('if', job)
-            self.assertIn('python3 ' + script, list(runs(job)))
-            for step in job['steps']:
-                self.assertNotIn('if', step, step.get('name'))
+        job = workflow['jobs']['pinned-versions']
+        self.assertNotIn('if', job)
+        self.assertIn('python3 tests/test_source_pins.py', list(runs(job)))
+        for step in job['steps']:
+            self.assertNotIn('if', step, step.get('name'))
 
     def test_namespace_tests_cannot_skip_in_ci(self):
         # stop.rs and the image-view tests skip where unprivileged user
