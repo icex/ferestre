@@ -58,6 +58,7 @@ pub struct Asking {
     wine: Box<dyn Fn() -> Command + Send>,
     child: Child,
     step: Step,
+    by_number: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +71,14 @@ enum Step {
 impl Asking {
     /// Run `taskkill` for `images` with what `wine` makes. `None` if it does
     /// not start.
-    pub fn begin(images: &[&str], wine: impl Fn() -> Command + Send + 'static) -> Option<Asking> {
+    ///
+    /// `by_number` allows the step after the names. It asks everything in the
+    /// prefix that has none, so not where another title may be in there.
+    pub fn begin(
+        images: &[&str],
+        by_number: bool,
+        wine: impl Fn() -> Command + Send + 'static,
+    ) -> Option<Asking> {
         let words = images.iter().flat_map(|image| ["/IM", *image]);
         let words: Vec<_> = std::iter::once("taskkill").chain(words).collect();
         let child = begin(wine().args(words)).ok()?;
@@ -78,6 +86,7 @@ impl Asking {
             wine: Box::new(wine),
             child,
             step: Step::ByName,
+            by_number,
         })
     }
 
@@ -87,7 +96,7 @@ impl Asking {
             (Ok(None), _) => return false,
             // It exits non-zero too when an image has no window to close, which
             // is common and says nothing about the ones that did.
-            (Ok(Some(status)), Step::ByName) if !status.success() => {
+            (Ok(Some(status)), Step::ByName) if self.by_number && !status.success() => {
                 let mut list = (self.wine)();
                 list.args(["tasklist", "/FO", "CSV", "/NH"]);
                 (begin(list.stdout(Stdio::piped())), Step::Listing)
@@ -274,17 +283,18 @@ pub fn ask_to_close(server: &Path, prefix: &Path, channel: Option<&Channel>) -> 
         return false;
     };
     let found = processes_in(Path::new("/proc"), own_uid(), prefix);
-    ask(&wine, &found, channel)
+    ask(&wine, &found, true, channel)
 }
 
 /// Ask every one of `found`, and whatever the view behind `channel` runs, to
-/// close, with `wine`. Blocking; returns whether anything was asked.
-pub fn ask(wine: &Path, found: &[WineProcess], channel: Option<&Channel>) -> bool {
+/// close, with `wine`. `alone` says that no other title is in the prefix.
+/// Blocking; returns whether anything was asked.
+pub fn ask(wine: &Path, found: &[WineProcess], alone: bool, channel: Option<&Channel>) -> bool {
     let mut asked = false;
     if let Some(first) = found.first() {
         let (wine, env) = (wine.to_path_buf(), first.env.clone());
         let images = names(found);
-        asked |= finishes(&images, move || as_the_title(&wine, &env), ASK_LIMIT);
+        asked |= finishes(&images, alone, move || as_the_title(&wine, &env), ASK_LIMIT);
     }
     if let Some(channel) = channel {
         asked |= channel.ask(wine, VIEW_ANSWER) == Some(true);
@@ -294,8 +304,13 @@ pub fn ask(wine: &Path, found: &[WineProcess], channel: Option<&Channel>) -> boo
 
 /// Ask `images` to close and wait for it. False when that did not start, or was
 /// still going on after `limit` and was given up.
-fn finishes(images: &[&str], wine: impl Fn() -> Command + Send + 'static, limit: Duration) -> bool {
-    let Some(mut asking) = Asking::begin(images, wine) else {
+fn finishes(
+    images: &[&str],
+    by_number: bool,
+    wine: impl Fn() -> Command + Send + 'static,
+    limit: Duration,
+) -> bool {
+    let Some(mut asking) = Asking::begin(images, by_number, wine) else {
         return false;
     };
     let deadline = Instant::now() + limit;
@@ -353,6 +368,7 @@ mod tests {
         let limit = Duration::from_secs(10);
         assert!(finishes(
             &["Game.exe", "Helper.exe"],
+            true,
             fake(tmp.path(), list),
             limit
         ));
@@ -363,24 +379,49 @@ mod tests {
         );
         // Nothing more is asked of one that was found, or where all have names.
         std::fs::remove_file(tmp.path().join("calls")).unwrap();
-        assert!(finishes(&["Game.exe"], fake(tmp.path(), "exit 0"), limit));
-        assert!(finishes(&["Game.exe"], fake(tmp.path(), "exit 1"), limit));
+        assert!(finishes(
+            &["Game.exe"],
+            true,
+            fake(tmp.path(), "exit 0"),
+            limit
+        ));
+        assert!(finishes(
+            &["Game.exe"],
+            true,
+            fake(tmp.path(), "exit 1"),
+            limit
+        ));
         assert_eq!(
             calls(),
             "taskkill /IM Game.exe\ntaskkill /IM Game.exe\ntasklist /FO CSV /NH\n"
         );
+        // Nor beside another title, which has no name either.
+        std::fs::remove_file(tmp.path().join("calls")).unwrap();
+        let wine = fake(tmp.path(), list);
+        assert!(finishes(&["Game.exe"], false, wine, limit));
+        assert_eq!(calls(), "taskkill /IM Game.exe\n");
     }
 
     #[test]
     fn a_taskkill_that_hangs_is_ended_and_counts_as_nothing_asked() {
         let tmp = tempfile::tempdir().unwrap();
         let limit = Duration::from_secs(10);
-        assert!(finishes(&["Game.exe"], fake(tmp.path(), "exit 3"), limit));
+        assert!(finishes(
+            &["Game.exe"],
+            true,
+            fake(tmp.path(), "exit 3"),
+            limit
+        ));
         let started = Instant::now();
         let stuck = fake(tmp.path(), "sleep 30");
-        assert!(!finishes(&["Game.exe"], stuck, Duration::from_millis(200)));
+        assert!(!finishes(
+            &["Game.exe"],
+            true,
+            stuck,
+            Duration::from_millis(200)
+        ));
         assert!(started.elapsed() < Duration::from_secs(10));
         let missing = || Command::new("/nonexistent/wine");
-        assert!(!finishes(&["Game.exe"], missing, limit));
+        assert!(!finishes(&["Game.exe"], true, missing, limit));
     }
 }

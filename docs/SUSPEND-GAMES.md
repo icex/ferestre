@@ -15,7 +15,7 @@ after that.
 
 ## Suspend and resume
 
-- In the [in-game bar](IN-GAME-BAR.md): **Suspend**, beside **Stop game**.
+- In the [in-game bar](IN-GAME-BAR.md): **Suspend**, below **Stop game**.
 - In the window: **More → Suspend** on the running game's card, or **Suspend** on
   its page.
 - In a terminal: `ferestre suspend GAME`.
@@ -74,6 +74,8 @@ The button is grey then, and says why.
 - A game that was started before you turned the setting on.
 - A game that has another program with a window beside it, such as a browser it
   opened. Close that first: it would stop with the game.
+- A game that you have asked to close: it is ended if it takes longer than 15
+  seconds, and must be able to save until then.
 - A game in a Gamescope of your own, from a wrapper, may not. One that Ferestre
   shows through Gamescope, for HDR or scaling, can.
 
@@ -85,6 +87,13 @@ The button is grey then, and says why.
   after a save, before you rely on it.
 - A game that runs through X11, as most do, can end if a mouse is connected or
   removed while it is suspended.
+- While an X11 game is suspended and you play another X11 game, the desktop's X
+  server (Xwayland) keeps the mouse movements for the suspended one, and needs more
+  memory for it. By our calculation that is about 250 MB for an hour of steady
+  movement with a common 1000 Hz mouse, and eight times that with an 8000 Hz one.
+  It is free again once you resume or end the game. Ferestre does not count it.
+- A program without a window that the game started stands still with it, and you
+  are not told.
 - Signing out or shutting down ends a suspended game. The desktop asks it to
   close first and wakes it for that, so this takes a few seconds longer, and a
   game that asks whether to save waits for your answer. One that has only an X11

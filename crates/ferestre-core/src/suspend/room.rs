@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// What must stay free with a game suspended, for the desktop and what is
-/// played next. A proposal, until it has been measured with real games.
+/// played next. Tried with a few real games: see `docs/SUSPEND-GAMES.md`.
 pub const KEEP_FREE: u64 = 4 * GIB;
 /// Below this another game is not started without a question.
 pub const FREE_TO_PLAY: u64 = 8 * GIB;

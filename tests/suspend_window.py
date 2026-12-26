@@ -216,11 +216,43 @@ def run(check, session, binaries, shots, Launch):
     wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has ended')
     check('a stop wakes a game that was suspended just then', True)
 
+    def play_other(habit):
+        (session.root / 'games/other/habit').write_text(habit)
+        for file in ('beat', 'saved'):
+            out('other', file).unlink(missing_ok=True)
+        press('Other Game · Play')
+        wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
+        wait(frame, lambda root: button(root, 'Other Game · Return to game'), 'its card')
+
+    # A game that does not cope with the pause.
+    play_other('brittle')
+    suspend_other()
+    time.sleep(1)
+    launch.ferestre('resume', OTHER)
+    wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has ended')
+    wait(frame, text('ended just after it was resumed'), 'why')
+    check('a game that ends as it goes on is not said to have crashed',
+          not s.find_all(frame, name_contains='exited with code'))
+
+    # One that is saving is not to be suspended for another: it would be killed.
+    play_other('slow')
+    time.sleep(2)       # A press just after Play does nothing.
+    out('standin', 'beat').unlink(missing_ok=True)
+    press('Other Game · Stop')
+    wait(frame, text('Stop Other Game?'), 'the question')
+    press('Stop Game')
+    wait(frame, text('Asked Other Game to close'), 'the stop')
+    press('Stand-in Game · Play')
+    wait(frame, lambda _: out('standin', 'beat').exists(), 'the first game', limit=5)
+    check('a game that is closing is left alone when another one starts', not out('other', 'saved').exists()
+          and beats('other') and not s.find_all(frame, name_contains='Other Game is running'))
+    wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has closed')
+    check('and saves', out('other', 'saved').exists())
+    launch.ferestre('end', '--without-saving', 'local-standin')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Play'), 'the first game has ended')
+
     # Its launch crashes, and later the game is ended by something else.
-    out('other', 'beat').unlink()
-    press('Other Game · Play')
-    wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
-    wait(frame, lambda root: button(root, 'Other Game · Return to game'), 'its card')
+    play_other('')
     suspend_other()
     file = next(f for f in (launch.home / '.local/state/ferestre/game-scopes').glob('*.json')
                 if json.loads(f.read_text())['product-id'] == OTHER)

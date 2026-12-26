@@ -4898,7 +4898,7 @@ impl PrefixSession {
         }
         let session = Arc::clone(self);
         let wine = move || session.command(&session.wine);
-        Asking::begin(&[&self.executable], wine)
+        Asking::begin(&[&self.executable], true, wine)
     }
 
     /// End every process in the prefix.

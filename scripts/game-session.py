@@ -18,7 +18,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 
@@ -462,8 +461,13 @@ def cgroup_of(pid):
 
 def follow_scope(child, hold, env):
     """Let go of the performance profile while the game is suspended: its
-    scope is frozen then (crates/ferestre-core/src/suspend)."""
+    scope is frozen then (crates/ferestre-core/src/suspend). Returns when the
+    child has ended, or there is nothing more to follow.
+
+    Not in a thread. The kernel may give that a signal meant for the game, and
+    Python passes one on only in the main thread, which would be waiting."""
     import select
+    ended = None
     own, scope = cgroup_of(os.getpid()), None
     # systemd-run goes into the scope just before it becomes the game.
     while scope in (None, own):
@@ -475,6 +479,8 @@ def follow_scope(child, hold, env):
         with open(scope + '/cgroup.events', encoding='ascii') as events:
             changes, suspended = select.poll(), False
             changes.register(events, select.POLLPRI)
+            ended = os.pidfd_open(child.pid)
+            changes.register(ended, select.POLLIN)
             while child.poll() is None:
                 events.seek(0)
                 state = events.read().splitlines()
@@ -487,8 +493,11 @@ def follow_scope(child, hold, env):
                 if 'populated 0' in state:
                     return
                 changes.poll(1000)
-    except OSError as error:
+    except (OSError, ValueError, AttributeError) as error:
         print(f'-- the performance profile stays on while the game is suspended: {error}', file=sys.stderr)
+    finally:
+        if ended is not None:
+            os.close(ended)
 
 
 def start_performance(hold, env, steam=False):
@@ -590,7 +599,7 @@ def run(command, env, screen, performance_only=False):
     selected, use_gamescope, native = (dict(env), False, False) if performance_only else (
         selection(env, runtime, screen, bool(shutil.which('gamescope'))))
     hold, compositor = PerformanceHold(), GamescopeHold()
-    child = follower = None
+    child = None
     scope = json.loads(selected.pop('FERESTRE_GAME_SCOPE', None) or '[]')
     pending = []
     def forward(signum, _):
@@ -637,14 +646,11 @@ def run(command, env, screen, performance_only=False):
             if child.poll() is None:
                 child.send_signal(signum)
         if scope and hold.process is not None:
-            follower = threading.Thread(target=follow_scope, args=(child, hold, env))
-            follower.start()
+            follow_scope(child, hold, env)
         code = child.wait()
         return code if code >= 0 else 128 - code
     finally:
         compositor.close()
-        if follower is not None:
-            follower.join()
         hold.close()
         for sig, handler in previous.items():
             signal.signal(sig, handler)

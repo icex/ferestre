@@ -4,10 +4,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -543,7 +545,7 @@ class SessionProcessTests(unittest.TestCase):
             groups = {os.getpid(): '/own', child.pid: str(scope)}
             with patch.object(session, 'cgroup_of', groups.get), \
                     patch.object(session, 'start_performance', lambda hold, env: did.append('held')):
-                follower = session.threading.Thread(target=session.follow_scope, args=(child, hold, {}))
+                follower = threading.Thread(target=session.follow_scope, args=(child, hold, {}))
                 follower.start()
                 try:
                     # A plain file is read once a second: no kernel says it changed.
@@ -557,6 +559,36 @@ class SessionProcessTests(unittest.TestCase):
                 finally:
                     child.kill(); child.wait(); follower.join(5)
                 self.assertFalse(follower.is_alive())
+
+    def test_a_signal_always_reaches_a_game_that_can_be_suspended(self):
+        """A thread beside the one that waits took some of them, and the game
+        was never told. The kernel chooses, so there must be only one."""
+        driver = """
+import importlib.util, os, sys, types
+spec = importlib.util.spec_from_file_location('session', sys.argv[1])
+session = importlib.util.module_from_spec(spec); spec.loader.exec_module(session)
+session.start_performance = lambda hold, env: setattr(hold, 'process', hold.process or object())
+session.PerformanceHold = lambda: types.SimpleNamespace(process=None, close=lambda: None)
+session.cgroup_of = lambda pid: '/own' if pid == os.getpid() else sys.argv[2]
+raise SystemExit(session.run(sys.argv[3:], dict(os.environ, FERESTRE_GAME_SCOPE='["env"]'), None, True))
+"""
+        game = "trap 'exit 7' TERM; echo ready; i=0; while [ $i -lt 600 ]; do sleep .02; i=$((i+1)); done"
+        with tempfile.TemporaryDirectory(prefix='ferestre-signals-') as directory:
+            events = Path(directory) / 'cgroup.events'
+            for number in range(10):
+                events.write_text('populated 1\nfrozen 1\n')
+                process = subprocess.Popen([sys.executable, '-c', driver, str(SCRIPT), directory, 'sh', '-c', game],
+                                           stdout=subprocess.PIPE, text=True)
+                try:
+                    self.assertEqual(process.stdout.readline(), 'ready\n')
+                    if number == 0:
+                        time.sleep(.5)
+                        self.assertEqual(len(os.listdir(f'/proc/{process.pid}/task')), 1)
+                    events.write_text('populated 1\nfrozen 0\n')
+                    process.send_signal(signal.SIGTERM)
+                    self.assertEqual(process.wait(10), 7)
+                finally:
+                    process.kill(); process.wait(); process.stdout.close()
 
     def test_the_games_scope_goes_round_the_command_and_not_to_the_game(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-scope-') as directory:

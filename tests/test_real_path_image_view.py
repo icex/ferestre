@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HELPER = Path(__file__).resolve().parents[1] / "scripts/real-path-image-view.py"
 spec = importlib.util.spec_from_file_location("image_view", HELPER)
@@ -353,6 +354,25 @@ class StopChannelTests(unittest.TestCase):
         self.assertNotIn("/F", argv)
         self.assertEqual(request_env, env)
         self.assertIsNone(view.close_command("/opt/wine", []))
+
+    def test_a_title_without_a_name_is_asked_by_its_number(self):
+        with tempfile.TemporaryDirectory(prefix="ferestre-view-ask-") as directory:
+            calls, wine = Path(directory) / "calls", Path(directory) / "wine"
+            wine.write_text(f"""#!/bin/sh
+echo "$*" >> {calls}
+case "$1$2" in
+taskkill/IM) exit $CODE;;
+tasklist*) printf '"steam.exe","32","Console","1","9 K"\\r\\n"","244","Console","1","873,612 K"\\r\\n"","x","","",""\\r\\n';;
+esac
+""")
+            wine.chmod(0o755)
+            for code, more in (("128", ["tasklist /FO CSV /NH", "taskkill /PID 244"]), ("0", [])):
+                calls.unlink(missing_ok=True)
+                found = [(10, "Game.exe", {"WINEPREFIX": "/p", "CODE": code, "PATH": os.environ["PATH"]})]
+                with mock.patch.object(view, "wine_processes", return_value=found), \
+                        mock.patch.object(view, "as_caller", return_value=None):
+                    self.assertTrue(view.ask_to_close(str(wine), os.getuid(), os.getgid()))
+                self.assertEqual(calls.read_text().splitlines(), ["taskkill /IM Game.exe", *more])
 
     def test_only_wine_processes_are_found(self):
         with tempfile.TemporaryDirectory(prefix="ferestre-view-proc-") as directory:

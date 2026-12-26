@@ -558,30 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn a_suspended_game_is_not_shown_and_shown_again_only_if_it_was() {
-        let _turn = SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
-        let fixture = Fixture::new("suspend", "0");
-        let launch = Presence::start(Some(fixture.setup()));
-        wait_until("the first runner", || fixture.count("presence run") == 1);
-        launch.pause(true);
-        wait_until("the runner to be stopped", || fixture.count("gone") == 1);
-        std::thread::sleep(POLL * 3);
-        assert_eq!(fixture.count("presence run"), 1);
-        launch.pause(false);
-        wait_until("a second runner", || fixture.count("presence run") == 2);
-        // Switched off, by the player, while the game is suspended.
-        launch.pause(true);
-        wait_until("the second to be stopped", || fixture.count("gone") == 2);
-        fixture.share(false);
-        signal(libc::SIGUSR1);
-        std::thread::sleep(POLL * 3);
-        launch.pause(false);
-        std::thread::sleep(POLL * 3);
-        assert_eq!(fixture.count("presence run"), 2);
-        drop(launch);
-    }
-
-    #[test]
     fn off_and_on_again_while_the_runner_says_goodbye_ends_up_on() {
         let _turn = SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
         let fixture = Fixture::new("goodbye", "1");

@@ -500,11 +500,14 @@ pause (Minecraft Dungeons II). Two games are suspended and resumed in both order
 The bar's Suspend is sent to a real launch through a socket held by the test, and
 clicked in the real bar, if `ferestre-overlay` is built. Where there is Gamescope
 and a graphics card, a game is also suspended in the Gamescope that Ferestre
-starts for it. It takes about two minutes.
+starts for it. `ferestre suspend` is also killed just after the freeze, a game that
+is slow to save is suspended as it closes, and one is told to end several times
+just after it was resumed. It takes about four minutes.
 
 `--window` (`tests/suspend_window.py`) does it with the window's buttons, and
 closes the window meanwhile. It also suspends a game just as it is being stopped,
-kills its launch, and tries to sign its account out.
+starts another while one is still saving, lets one end itself after a pause, kills
+its launch, and tries to sign its account out.
 
 Everything runs in one unit of your login's systemd, `ferestre-suspend-test-<pid>`,
 with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,

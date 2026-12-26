@@ -69,7 +69,7 @@ impl Main {
                 let mut all = Vec::new();
                 if ready {
                     all.push(Main::Return(id.clone(), row.name.clone()));
-                    if let Some(why) = suspend_ui::offer(&ui.model.borrow(), &id) {
+                    if let Some(why) = suspend_ui::offer(ui, &id) {
                         all.push(Main::Suspend(id.clone(), row.name.clone(), why));
                     }
                 }

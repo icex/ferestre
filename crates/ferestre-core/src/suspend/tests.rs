@@ -27,6 +27,7 @@ fn record(id: &str) -> Record {
         suspended_at: None,
         away: 0,
         resumed_at: None,
+        closing: false,
         ended: false,
     }
 }
@@ -131,6 +132,55 @@ fn a_game_that_cannot_be_suspended_says_why_and_is_left_alone() {
     assert!(games.refuse_change("9NTESTSUSPND").is_ok());
 }
 
+/// It would be frozen as it saves, and killed when its time is up.
+#[test]
+fn a_game_that_was_asked_to_close_is_not_suspended_any_more() {
+    let tmp = tempfile::tempdir().unwrap();
+    let games = games(tmp.path());
+    let other = Record {
+        id: "1123456789abcdef".into(),
+        prefix: "/games/other/pfx".into(),
+        ..record(ID)
+    };
+    let running = Game {
+        record: record(ID),
+        state: State::Running,
+    };
+    assert_eq!(running.refusal(), None);
+    let ways: [&dyn Fn(); 2] = [
+        &|| games.wake_prefix(Path::new("/games/fixture/pfx/")),
+        &|| {
+            let (id, games) = (ID.into(), games.clone());
+            let launch = Launch {
+                unit: String::new(),
+                scoped: true,
+                games,
+                id,
+            };
+            launch.wake();
+        },
+    ];
+    for stop in ways {
+        saved(&games, &record(ID));
+        saved(&games, &other);
+        stop();
+        let mut asked = games.get(ID).unwrap();
+        asked.state = State::Running;
+        assert_eq!(asked.refusal(), Some("The game is closing."));
+        assert!(!games.read(&other.id).unwrap().closing);
+    }
+}
+
+#[test]
+fn the_window_finds_what_the_launch_said_of_a_game_that_ended() {
+    let output = |last: &str| vec![":: starting".to_string(), last.into(), "code 44".into()];
+    let said = output(&format!("-- {}", after_resume_text("Fixture")));
+    assert_eq!(ended_text(&said), Some(&*after_resume_text("Fixture")));
+    let said = output(&format!("-- {}", lost_text("Fixture")));
+    assert_eq!(ended_text(&said), Some(&*lost_text("Fixture")));
+    assert_eq!(ended_text(&output("it ended just after")), None);
+}
+
 #[test]
 fn ferestre_never_freezes_itself() {
     let error = whole(&[std::process::id()], Path::new("/games/x/pfx")).unwrap_err();
@@ -179,18 +229,18 @@ fn games_with_anti_cheat_or_a_view_of_their_own_are_refused() {
 fn a_game_that_ends_just_after_a_resume_is_told_apart() {
     let tmp = tempfile::tempdir().unwrap();
     let games = games(tmp.path());
-    let ended = |resumed_at: Option<u64>, stopped: bool| {
+    let ended = |resumed_at: Option<u64>, closing: bool| {
         let launch = Launch {
             games: games.clone(),
             id: ID.into(),
             unit: record(ID).unit(),
             scoped: true,
-            stopped: AtomicBool::new(stopped),
         };
         saved(
             &games,
             &Record {
                 resumed_at,
+                closing,
                 ..record(ID)
             },
         );
@@ -242,7 +292,6 @@ fn a_launch_that_ends_with_its_desktop_leaves_word_for_the_next() {
             id: ID.into(),
             unit: record.unit(),
             scoped: true,
-            stopped: AtomicBool::new(false),
         };
         (launch.finish(), games.get(ID).is_some())
     };

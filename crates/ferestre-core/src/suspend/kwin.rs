@@ -8,7 +8,7 @@
 //! the pointer does over it, and the game is lost with it. Going on is the same
 //! backwards: its windows are back before it runs.
 //!
-//! A script stays in KWin that thaws the game when the player brings one of its
+//! A script is put into KWin before the freeze, and stays there, that thaws the game when the player brings one of its
 //! windows back from the taskbar, whether Ferestre runs or not. It does the same
 //! when KWin finds that a window does not answer, which it only asks when it
 //! wants the window closed: by the player in the taskbar, or signing out. The
@@ -20,7 +20,7 @@
 //! and Plasma has it for every program only since 6.8. Nor need the bar be on.
 
 use crate::dbus::Bus;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -78,16 +78,20 @@ impl<'a> Kwin<'a> {
         self.ask("leave", &leave(pids)).map(drop)
     }
 
-    /// Minimise the windows of `pids`, which stand still, and leave the script
-    /// that wakes the game. Nothing is changed if one of them does not go.
+    /// Leave the script that wakes the game of `pids`. It stays until
+    /// [`Kwin::forget`].
+    pub(super) fn watch(&mut self, pids: &[u32]) -> Result<()> {
+        self.run(self.unit, &watch(pids, self.unit))?;
+        self.answer().map(drop)
+    }
+
+    /// Minimise the windows of `pids`, which stand still. Nothing is changed if
+    /// one of them does not go.
     pub(super) fn hide(&mut self, pids: &[u32]) -> Result<()> {
-        self.run(self.unit, &hide(pids, self.unit))?;
-        let answer = self.answer();
-        if !matches!(answer.as_deref(), Ok("hidden")) {
-            self.forget();
-            answer?;
-            bail!("its window cannot be minimised");
-        }
+        ensure!(
+            self.ask("hide", &hide(pids))? == "hidden",
+            "its window cannot be minimised"
+        );
         Ok(())
     }
 
@@ -245,33 +249,47 @@ tell('left');
     )
 }
 
-fn hide(pids: &[u32], unit: &str) -> String {
+/// A window that comes up between this and the freeze is seen to as well.
+fn watch(pids: &[u32], unit: &str) -> String {
     format!(
-        "{}const unit = {};\n{}",
-        windows(pids),
+        "const pids = {};\nconst unit = {};\n{}",
+        serde_json::to_string(pids).unwrap(),
         serde_json::to_string(unit).unwrap(),
         "\
+const own = w => w && pids.includes(w.pid) && (w.normalWindow || w.dialog);
+const wake = () => callDBus('org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+    'org.freedesktop.systemd1.Manager', 'ThawUnit', unit);
+const follow = w => {
+    if (!own(w)) return;
+    w.minimizedChanged.connect(() => { if (!w.minimized) wake(); });
+    // A game that waits until its picture is shown closes only then.
+    w.unresponsiveChanged.connect(() => {
+        if (!w.unresponsive) return;
+        for (const w of Array.from(workspace.stackingOrder).filter(own)) w.minimized = false;
+        wake();
+    });
+};
+workspace.windowActivated.connect(w => { if (own(w)) wake(); });
+workspace.windowAdded.connect(follow);
+Array.from(workspace.stackingOrder).forEach(follow);
+tell('watches');
+"
+    )
+}
+
+fn hide(pids: &[u32]) -> String {
+    format!(
+        "{}{}",
+        windows(pids),
+        "\
+// Or the next of its windows would be activated, which wakes it.
+if (windows.includes(workspace.activeWindow)) workspace.activeWindow = null;
 const before = windows.filter(w => !w.minimized);
 for (const w of before) w.minimized = true;
 if (!windows.every(w => w.minimized)) {
     for (const w of before) w.minimized = false;
     tell('stays');
 } else {
-    const ids = windows.map(w => String(w.internalId));
-    const wake = () => callDBus('org.freedesktop.systemd1', '/org/freedesktop/systemd1',
-        'org.freedesktop.systemd1.Manager', 'ThawUnit', unit);
-    workspace.windowActivated.connect(w => {
-        if (w && ids.includes(String(w.internalId))) wake();
-    });
-    for (const w of windows) {
-        w.minimizedChanged.connect(() => { if (!w.minimized) wake(); });
-        // A game that waits until its picture is shown closes only then.
-        w.unresponsiveChanged.connect(() => {
-            if (!w.unresponsive) return;
-            for (const w of windows) w.minimized = false;
-            wake();
-        });
-    }
     // What the player sees now has the focus, as after any minimising.
     if (!workspace.activeWindow) {
         const next = Array.from(workspace.stackingOrder).filter(w => w.normalWindow && !w.minimized
@@ -313,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_script_names_exactly_this_games_processes_and_scope() {
-        let source = hide(&[12, 34], "ferestre-game-1.scope");
+        let source = watch(&[12, 34], "ferestre-game-1.scope");
         assert!(source.starts_with("const pids = [12,34];\n"));
         assert!(source.contains("const unit = \"ferestre-game-1.scope\";"));
         assert!(tell(":1.7").contains("callDBus(\":1.7\", '/'"));

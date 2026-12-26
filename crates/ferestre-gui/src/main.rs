@@ -3919,14 +3919,8 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
     }
     if row.action == Action::Stop {
         let (child, _) = row.install_as.clone().unwrap_or_default();
-        let id = {
-            let model = ui.model.borrow();
-            [&row.product_id, &child]
-                .into_iter()
-                .find(|id| suspend_ui::launch(&model, id).is_some_and(|g| g.refusal().is_none()))
-                .cloned()
-        };
-        if let Some(id) = id {
+        let mut ids = [&row.product_id, &child].into_iter();
+        if let Some(id) = ids.find(|id| suspend_ui::can_suspend(ui, id)).cloned() {
             let (ui, name) = (ui.clone(), row.name.clone());
             item(
                 "media-playback-pause-symbolic",
@@ -5036,10 +5030,10 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
             let status = child.wait();
             finished.store(true, std::sync::atomic::Ordering::Release);
             let lines = output.map(|path| state::tail_lines(&path, 64));
-            let lost = lines.as_ref().is_some_and(|lines| {
-                let text = ferestre_core::suspend::lost_text("");
-                lines.iter().any(|line| line.ends_with(&text))
-            });
+            let lost = lines
+                .as_ref()
+                .and_then(|lines| ferestre_core::suspend::ended_text(lines))
+                .map(str::to_string);
             let reason = lines.and_then(|lines| model::launch_failure(&lines));
             (status, reason, lost)
         })
@@ -5070,9 +5064,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
         match status {
             Ok((Ok(status), ..)) if status.success() => {}
             // No crash of the game's.
-            Ok((Ok(_), _, true)) => ui
-                .toasts
-                .add_toast(toast(ferestre_core::suspend::lost_text(&name))),
+            Ok((Ok(_), _, Some(text))) => suspend_ui::tell(&ui, &text),
             // Asked to stop, and it did: the exit status says how it was
             // ended, not that anything went wrong.
             Ok((Ok(_), ..)) if stopped => {

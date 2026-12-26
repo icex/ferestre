@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SYSTEMD = next((p for p in ('/usr/lib/systemd/systemd', '/lib/systemd/systemd') if Path(p).exists()), None)
 PRODUCT, NAME, SLUG = 'LOCAL-STANDIN', 'Stand-in Game', 'local-standin'
 MEGABYTES = 200
+SAVES_IN = 6
 KWIN = ('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting')
 
 
@@ -77,6 +78,10 @@ def game(folder, name):
         return True
 
     def close(*_):
+        if habit == 'slow':
+            GLib.timeout_add(SAVES_IN * 1000, save)
+            return True
+
         def shown():
             return not window.get_surface().get_state() & Gdk.ToplevelState.SUSPENDED and save()
         if habit == 'patient':
@@ -96,7 +101,7 @@ def game(folder, name):
     window.set_child(Gtk.Label(label='A stand-in for a game'))
     window.connect('close-request', close)
     window.connect('notify::is-active', active)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, save)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, close)
     GLib.timeout_add(20, beat)
     window.present()
     window.get_surface().connect('notify::state', state)
@@ -403,7 +408,8 @@ summary = "Private fixture"
         """How a real game takes it. 'restless': it moves its window as it loses
         the focus, and Wine then maps that again (Stardew Valley). 'patient': it
         closes only once it has shown another picture (Minecraft for Windows).
-        'brittle': it ends when time has passed (Minecraft Dungeons II)."""
+        'brittle': it ends when time has passed (Minecraft Dungeons II). 'slow':
+        it takes a while to save."""
         (self.session.root / 'games/standin/habit').write_text(habit)
         return self
 
@@ -630,6 +636,63 @@ def a_game_that_does_not_cope_is_told(check, session, binaries):
     launch.process.wait(30)
     told = (session.root / 'notified').read_text()
     check('but not one that was asked to close', told == '', told)
+
+
+def is_not_suspended_as_it_closes(check, session, binaries):
+    """It would be killed in the middle of its save, once its time is up."""
+    for suspended in (False, True):
+        which = 'suspended' if suspended else 'running'
+        launch = Launch(session, binaries).like('slow').begin()
+        if suspended:
+            launch.put_aside()
+        asked = launch.ferestre('end', SLUG)
+        assert asked.returncode == 0, asked.stderr
+        time.sleep(1)
+        done = launch.ferestre('suspend', SLUG)
+        check(f'a {which} game that was asked to close is not suspended', done.returncode == 1
+              and 'is closing' in done.stderr and launch.runs(), done.stderr)
+        launch.process.wait(30)
+        check(f'and saves ({which})', (launch.out / 'saved').exists() and launch.gone())
+
+
+def is_always_told_to_end(check, session, binaries):
+    """The signal reaches it, however soon after it went on."""
+    for number in range(8):
+        launch = Launch(session, binaries).begin().put_aside()
+        launch.ferestre('end', SLUG)
+        try:
+            launch.process.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
+        assert launch.gone() and (launch.out / 'saved').exists(), f'number {number} was not told'
+    check('a suspended game hears that it is to end, each time', True)
+
+
+def wakes_though_ferestre_died(check, session, binaries, backend):
+    """Killed between the freeze and what comes after it: the game stands
+    there on the screen."""
+    launch = Launch(session, binaries, backend).begin()
+    events = launch.cgroup() / 'cgroup.events'
+    for _ in range(20):
+        asked = subprocess.Popen([launch.cli, 'suspend', SLUG], env=session.env, stderr=subprocess.DEVNULL)
+        with open(events) as state:
+            while asked.poll() is None and 'frozen 1' not in state.read():
+                state.seek(0)
+        asked.kill()
+        asked.wait()
+        if launch.stands_still() and not launch.window()['min']:
+            break
+        launch.ferestre('resume', SLUG)
+        assert launch.runs()
+    else:
+        return print(f'not tried: no kill came right after the freeze ({backend})', flush=True)
+    session.kwin('workspace.activeWindow = null; workspace.activeWindow = game(); tell(true)')
+    check(f'a game that was left frozen on the screen wakes when it is clicked ({backend})', launch.runs())
+    wait(lambda: launch.record()['suspended-at'] is None, 'its launch puts the record right')
+    launch.put_aside()
+    check(f'and can be suspended again ({backend})', launch.window()['min'])
+    launch.ferestre('end', '--without-saving', SLUG)
+    launch.process.wait(30)
 
 
 def wakes_from_the_taskbar(check, launch):
@@ -1100,6 +1163,10 @@ def inside(options):
         outlives_its_launch(check, session, binaries)
         an_end_is_no_crash(check, session, binaries)
         a_lost_game_is_told(check, session, binaries)
+        is_not_suspended_as_it_closes(check, session, binaries)
+        is_always_told_to_end(check, session, binaries)
+        for backend in ('x11', 'wayland'):
+            wakes_though_ferestre_died(check, session, binaries, backend)
         launch = goes_on_while_its_memory_moves(check, session, binaries)
         leaves_other_windows_alone(check, launch)
         closes_with_a_save(check, launch)

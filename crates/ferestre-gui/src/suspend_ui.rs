@@ -93,7 +93,7 @@ fn adopt(running: &mut BTreeMap<String, stop::Launch>, now: &[Game]) -> bool {
     changed
 }
 
-fn tell(ui: &Ui, text: &str) {
+pub(crate) fn tell(ui: &Ui, text: &str) {
     ui.toasts.add_toast(
         adw::Toast::builder()
             .title(text)
@@ -113,6 +113,21 @@ pub(crate) fn launch<'a>(model: &'a Model, product_id: &str) -> Option<&'a Game>
 
 pub(crate) fn suspended<'a>(model: &'a Model, product_id: &str) -> Option<&'a Game> {
     launch(model, product_id).filter(|game| game.state == State::Suspended)
+}
+
+/// Whether a title is there that can be suspended now, and not one that is
+/// closing: it is ended if that takes long.
+pub(crate) fn can_suspend(ui: &Ui, product_id: &str) -> bool {
+    launch(&ui.model.borrow(), product_id).is_some_and(|game| game.refusal().is_none())
+        && !is_closing(ui, product_id)
+}
+
+/// Whether this window has asked a title to close. The launch's record says it
+/// too, a moment later.
+fn is_closing(ui: &Ui, product_id: &str) -> bool {
+    let running = ui.running.borrow();
+    let launch = running.get(&product_id.to_ascii_uppercase());
+    launch.is_some_and(|launch| launch.asked.is_some())
 }
 
 /// The suspended game a row is about: its own, or its bundle's child.
@@ -180,8 +195,10 @@ fn needs_account(game: &Game, player: Option<&str>) -> bool {
 
 /// Why a game's Suspend cannot be pressed, or `None` if there is no such
 /// button: games are not started so that they can be suspended.
-pub(crate) fn offer(model: &Model, product_id: &str) -> Option<Option<String>> {
+pub(crate) fn offer(ui: &Ui, product_id: &str) -> Option<Option<String>> {
+    let model = &ui.model.borrow();
     match launch(model, product_id) {
+        Some(_) if is_closing(ui, product_id) => Some(Some("The game is closing.".into())),
         Some(game) => Some(game.refusal().map(str::to_string)),
         None => {
             let on = model
@@ -336,7 +353,8 @@ pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
         });
         games.cloned().collect::<Vec<_>>()
     };
-    let (running, held) = (live(State::Running), live(State::Suspended));
+    let (mut running, held) = (live(State::Running), live(State::Suspended));
+    running.retain(|game| can_suspend(ui, &game.record.product_id));
     if running.is_empty() && held.is_empty() {
         return start_title(ui, product_id, name);
     }
@@ -358,8 +376,10 @@ pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
             dialog.set_default_response(Some("suspend"));
             dialog.set_close_response("cancel");
             let answer = dialog.choose_future(&ui.window).await;
+            let other = &game.record.product_id;
             let go = match answer.as_str() {
-                "suspend" => suspend_now(&ui, &game.record.product_id).await,
+                // It may have closed meanwhile, or be about to.
+                "suspend" => !can_suspend(&ui, other) || suspend_now(&ui, other).await,
                 "both" => true,
                 _ => false,
             };
