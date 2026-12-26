@@ -380,6 +380,9 @@ impl Bar {
                 player: None,
                 capabilities: options.capabilities.clone(),
                 can_stop: false,
+                can_suspend: false,
+                suspend_refusal: None,
+                away: 0,
             };
             bar.enter(dir, launch);
         }

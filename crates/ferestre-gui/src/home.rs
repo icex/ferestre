@@ -30,6 +30,9 @@ fn tagline(model: &Model, row: &LibraryRow, gamepass: bool) -> String {
     if row.action == Action::Stop {
         return "Running now".into();
     }
+    if row.action == Action::Suspended {
+        return "Suspended · Goes on where you were".into();
+    }
     if row.has_update() {
         return "Update available".into();
     }
@@ -113,7 +116,7 @@ fn features(model: &Model, library: &[LibraryRow], gamepass: &[&LibraryRow]) -> 
     let mut installed: Vec<&LibraryRow> = library.iter().filter(|r| r.installed).collect();
     installed.sort_by_key(|r| {
         (
-            r.action != Action::Stop,
+            !r.action.is_live(),
             std::cmp::Reverse(model.last_played(&r.product_id)),
         )
     });
@@ -845,6 +848,8 @@ fn feature_button(ui: &Ui, row: &LibraryRow, child: &impl IsA<gtk::Widget>) -> g
     button.add_css_class("art-button");
     let action = if row.action == Action::Stop {
         "Running"
+    } else if row.action == Action::Suspended {
+        "Suspended"
     } else {
         row.action.label()
     };
@@ -859,11 +864,18 @@ fn feature_button(ui: &Ui, row: &LibraryRow, child: &impl IsA<gtk::Widget>) -> g
     button
 }
 
+fn capitalized(text: &str) -> String {
+    let mut rest = text.chars();
+    rest.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(rest).collect()
+    })
+}
+
 /// A landscape tile for "Jump back in": the banner, the name, and what state
 /// it is in. Named like a card (`game-<id>-primary`), because it is the
 /// title's one card on Home.
 fn landscape(ui: &Ui, row: &LibraryRow) -> gtk::Widget {
-    let running = row.action == Action::Stop;
+    let running = row.action.is_live();
     let key = row.product_id.to_ascii_uppercase();
     // Only a banner on disk. A path to one never fetched (only featured
     // titles' are) was a blank tile in Jump back in, waiting on a slot
@@ -882,7 +894,11 @@ fn landscape(ui: &Ui, row: &LibraryRow) -> gtk::Widget {
     }
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&sized(&art, Some(320), 180)));
-    let (state, class) = if running {
+    let since = suspend_ui::of_row(&ui.model.borrow(), row)
+        .map(|game| capitalized(&suspend_ui::since(game)));
+    let (state, class) = if let Some(since) = &since {
+        (since.as_str(), "update")
+    } else if running {
         let part = |p: &str| row.subtitle.split("  ·  ").any(|s| s == p);
         if part("starting") {
             ("Starting…", "ok")
@@ -1321,7 +1337,12 @@ pub(crate) fn render_home(ui: &Ui, page: &gtk::Box) -> bool {
     let mut installed: Vec<&LibraryRow> = library.rows.iter().filter(|r| r.installed).collect();
     {
         let model = ui.model.borrow();
-        installed.sort_by_key(|r| std::cmp::Reverse(model.last_played(&r.product_id)));
+        installed.sort_by_key(|r| {
+            (
+                r.action != Action::Suspended,
+                std::cmp::Reverse(model.last_played(&r.product_id)),
+            )
+        });
     }
     let jump = take(installed, &mut shown);
     let pass = take(

@@ -55,6 +55,9 @@ pub struct Launch {
     pub ready: bool,
     /// When it was asked to close, while the window waits for it to.
     pub asked: Option<Instant>,
+    /// An earlier window started it, and its game can be suspended: nothing
+    /// here waits for it to exit.
+    pub earlier: bool,
 }
 
 impl Launch {
@@ -65,6 +68,7 @@ impl Launch {
             started,
             ready: false,
             asked: None,
+            earlier: false,
         }
     }
 }

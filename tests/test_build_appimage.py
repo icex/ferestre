@@ -187,7 +187,8 @@ class InGameBarTests(Builds):
         found = {p.name for p in (appdir / 'usr/share').rglob('*')}
         self.assertFalse({n for n in found if 'vulkan' in n or n.endswith('.so.0')}, found)
         docs = appdir / 'usr/share/doc/ferestre'
-        self.assertTrue((docs / 'IN-GAME-BAR.md').is_file() and (docs / 'CHAT.md').is_file())
+        for name in ('IN-GAME-BAR.md', 'CHAT.md', 'SUSPEND-GAMES.md'):
+            self.assertTrue((docs / name).is_file(), name)
 
     def test_a_package_may_lack_any_part_and_says_so(self):
         appdir, said = self.pack(FERESTRE_OVERLAY_BIN='none')

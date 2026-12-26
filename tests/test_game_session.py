@@ -532,6 +532,43 @@ class SessionProcessTests(unittest.TestCase):
             finally:
                 hold.close(); os.close(fd)
 
+    def test_the_profile_is_let_go_of_while_the_game_is_suspended(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-suspended-') as directory:
+            scope = Path(directory)
+            events = scope / 'cgroup.events'
+            events.write_text('populated 1\nfrozen 0\n')
+            child = subprocess.Popen(['sleep', '60'])
+            did = []
+            hold = type('Hold', (), {'close': lambda self: did.append('released')})()
+            groups = {os.getpid(): '/own', child.pid: str(scope)}
+            with patch.object(session, 'cgroup_of', groups.get), \
+                    patch.object(session, 'start_performance', lambda hold, env: did.append('held')):
+                follower = session.threading.Thread(target=session.follow_scope, args=(child, hold, {}))
+                follower.start()
+                try:
+                    # A plain file is read once a second: no kernel says it changed.
+                    for state, expected in (('frozen 1', ['released']), ('frozen 0', ['released', 'held'])):
+                        time.sleep(.3)
+                        events.write_text('populated 1\n' + state + '\n')
+                        deadline = time.monotonic() + 5
+                        while did != expected and time.monotonic() < deadline:
+                            time.sleep(.05)
+                        self.assertEqual(did, expected)
+                finally:
+                    child.kill(); child.wait(); follower.join(5)
+                self.assertFalse(follower.is_alive())
+
+    def test_the_games_scope_goes_round_the_command_and_not_to_the_game(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-scope-') as directory:
+            root = Path(directory)
+            write(root / 'in-scope', '#!/bin/sh\nshift\nIN_SCOPE=1 exec "$@"\n')
+            env = dict(os.environ, FERESTRE_PERFORMANCE='0', FERESTRE_DESKTOP_INTEGRATION='0',
+                       FERESTRE_GAME_SCOPE=json.dumps([str(root / 'in-scope'), '--']))
+            code = "import os;print(os.environ.get('IN_SCOPE'), os.environ.get('FERESTRE_GAME_SCOPE'))"
+            result = subprocess.run([sys.executable, str(SCRIPT), '--performance-only', '--',
+                                     sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.stdout, '1 None\n', result.stderr)
+
     def test_partial_profile_output_cannot_stall_game_start_indefinitely(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-profile-timeout-') as directory:
             root = Path(directory)

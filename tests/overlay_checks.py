@@ -202,7 +202,7 @@ def controller(rig):
     rig.start()
     rig.open()
     until('the screen reader to see the bar', tree.names, 30)
-    rig.check('the focus starts on Resume', tree.focus() == 'Resume', tree.focus())
+    rig.check('the focus starts on Back to game', tree.focus() == 'Back to game', tree.focus())
     seen = []
     for _ in range(5):
         rig.pad.press('right')
@@ -279,7 +279,7 @@ def controller(rig):
     rig.pad.press('right', 'a', 'b')
     names = tree.names()
     rig.check('a controller that the game gets too does nothing in the bar',
-              tree.focus() == 'Resume' and not rig.overlay.is_closed(), (tree.focus(), rig.overlay.seen))
+              tree.focus() == 'Back to game' and not rig.overlay.is_closed(), (tree.focus(), rig.overlay.seen))
     rig.check('and the bar says why',
               "This controller can't be used in the bar with this game's Proton" in names, names)
     rig.close()
@@ -294,7 +294,7 @@ def names(rig):
     unnamed = tree.unnamed()
     rig.check('everything that takes the focus has a name', not unnamed, unnamed)
     found = tree.names()
-    want = {'Resume', 'Menu', 'Session', 'Chat', 'Discord', 'Settings', 'Close Friends', 'Game volume'}
+    want = {'Back to game', 'Menu', 'Session', 'Chat', 'Discord', 'Settings', 'Close Friends', 'Game volume'}
     rig.check('a screen reader finds the parts', want <= found, want - found)
     rig.close()
     # Small headings are grey beside the white of what they are about.
@@ -314,7 +314,7 @@ def keyboard(rig):
     rig.start(family=None)
     rig.open()
     rig.key('ctrl', 'tab')
-    rig.check('Ctrl+Tab goes to the first widget', tree.where() == ('Session', 'Resume'), tree.where())
+    rig.check('Ctrl+Tab goes to the first widget', tree.where() == ('Session', 'Back to game'), tree.where())
     rig.key('ctrl', 'm')
     before = rig.opened['widgets']['Session']
     for _ in range(4):
@@ -440,13 +440,49 @@ def stop(rig):
     rig.state(stop='no-answer')
     rest(.2)
     rig.check('the answer is shown', any('answer' in (name or '') for name in tree.names()), tree.names())
-    rig.check('and the focus is where the question was asked', tree.where() == ('Session', 'Resume'), tree.where())
+    rig.check('and the focus is where the question was asked', tree.where() == ('Session', 'Back to game'), tree.where())
     rig.close()
     rig.launch(can_stop=False)
     rig.open()
     rig.check('without a way to stop the game its button is off, and it says why',
               tree.sensitive('Stop game') == [False] and any("can't close" in (n or '') for n in tree.names()),
               tree.sensitive('Stop game'))
+    rig.close()
+
+
+def suspend(rig):
+    """Session's Suspend, with the controller and by its reason."""
+    tree = Tree()
+    layout(rig)
+    rig.start()
+    rig.open()
+    rig.check('without the setting there is no Suspend', not tree.sensitive('Suspend'), tree.names())
+    rig.close()
+    rig.launch(can_suspend=True)
+    rig.open()
+    rig.check('Suspend is there and says what it costs',
+              tree.sensitive('Suspend') == [True] and tree.says('disconnects online play'), tree.names())
+    rig.shot('suspend')
+    x, _, width, _ = rig.opened['widgets']['Session']
+    rig.check('and the widget still fits', x + width <= rig.session.size[0], rig.opened['widgets'])
+    rig.pad.press('rb')
+    rig.check('RB goes to the widget', soon(lambda: tree.where()[0] == 'Session'), tree.where())
+    for _ in range(4):
+        if tree.where() == ('Session', 'Suspend'):
+            break
+        rig.pad.press('down')
+        rest(.3)
+    rig.check('and down to Suspend', tree.where() == ('Session', 'Suspend'), tree.where())
+    rig.pad.press('a')
+    closed = rig.overlay.wait('closed')
+    rig.check('it closes the bar and asks for it once', closed['reason'] == 'suspend'
+              and rig.overlay.requests().count('suspend') == 1, (closed, rig.overlay.requests()))
+    why = 'This game uses anti-cheat, which may take the pause for cheating.'
+    rig.launch(can_suspend=False, suspend_refusal=why)
+    rig.open()
+    rig.check('where it cannot be suspended the button is off, and it says why',
+              tree.sensitive('Suspend') == [False] and tree.says(why), tree.names())
+    rig.shot('suspend-refused')
     rig.close()
 
 
@@ -2616,7 +2652,7 @@ def signed_out(rig):
 
 
 # The last ones end the picture that stands for the game.
-CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, pinned, unanswered, notice, resized,
+CHECKS = (controller, uncounted, twice, names, keyboard, moving, outside, taps, stop, suspend, pinned, unanswered, notice, resized,
           lists, chat, again, leaving, microphone, kept_out, players, in_use, hung, rested, locking, unlocking, lockers, locked_calls,
           service, workers, kept, sound, launched, minimizing, minimizing_call, desktops, two_players, next_game,
           signed_out)

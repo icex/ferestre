@@ -763,6 +763,11 @@ impl Sources for Workers {
                 }
             }
             Request::Stop => self.stop(),
+            Request::Suspend => {
+                if let Some(id) = &*self.current.borrow() {
+                    self.overlay.request_suspend(id);
+                }
+            }
         }
     }
 }

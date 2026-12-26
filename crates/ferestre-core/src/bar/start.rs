@@ -420,6 +420,11 @@ fn keep(watch: &Watch, program: &Program, tell: impl FnOnce(&str)) -> Result<(),
                 Err(e) => return Err(e.to_string()),
             }
         }
+        if watch.is_suspended() {
+            // It may go for lack of games: the next one is not a crash.
+            starts = 0;
+            continue;
+        }
         if watch.registered() {
             continue;
         }

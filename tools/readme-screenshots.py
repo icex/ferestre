@@ -11,7 +11,7 @@ What it does
 
         home.png               Home: hero carousel, quick links, shelves
         library-handheld.png   fullscreen My Library, a focused card, update badge
-        running-game.png       a running title's Resume / Stop overlay
+        running-game.png       a running title's Return to game / Stop overlay
         install-game.png       the install dialog over the blurred library
         stop-confirmation.png  the Stop confirmation, Cancel selected by the controller
         notifications.png      three stacked "Starting ..." notifications
@@ -642,7 +642,7 @@ class Scene:
         driver = self.driver()
         driver.seek(f"{name} · Play")
         driver.press(0, lambda root: s.row_button(root, name, "Stop"), "the game to run")
-        self.wait(lambda _: s.row_button(self.frame, name, "Resume"), "the game to be up")
+        self.wait(lambda _: s.row_button(self.frame, name, "Return to game"), "the game to be up")
         time.sleep(1.5)  # the card is rebuilt once the game is up
         return driver
 
@@ -651,7 +651,7 @@ class Scene:
         driver = self.start_running()
         time.sleep(1)
         self.dismiss_notifications()
-        driver.seek(f"{name} · Resume")
+        driver.seek(f"{name} · Return to game")
         self.capture(2)
 
     def dismiss_notifications(self):

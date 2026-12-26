@@ -328,7 +328,7 @@ class Rig:
         heard = lambda: sum('"pressed"' in line for line in self.overlay.journal)
         before, end = heard(), time.monotonic() + 5 * base.SLOW
         self.click(self.opened['buttons'][name])
-        while name not in ('Menu', 'Resume') and heard() == before and time.monotonic() < end:
+        while name not in ('Menu', 'Back to game') and heard() == before and time.monotonic() < end:
             time.sleep(.02)
         return heard() > before
 

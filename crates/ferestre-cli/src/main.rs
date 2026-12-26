@@ -26,6 +26,7 @@ mod cancel;
 mod desktop;
 mod presence;
 mod self_update;
+mod suspend;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, IsTerminal, Write};
@@ -254,6 +255,35 @@ enum Cmd {
         #[arg(long, value_name = "RUNTIME")]
         runtime: Option<String>,
     },
+
+    /// Suspend a running game: it stands still, its memory is moved out of the
+    /// way, and `resume` lets it go on where it was. Needs "Suspend games" in
+    /// the settings, turned on before the game was started. Like Quick Resume,
+    /// but a suspended game is lost at a restart, shutdown or sign-out.
+    Suspend {
+        /// Product id, or a recipe's slug.
+        #[arg(value_name = "TITLE")]
+        title: String,
+    },
+
+    /// Let a suspended game go on.
+    Resume {
+        #[arg(value_name = "TITLE")]
+        title: String,
+    },
+
+    /// Close a game that can be suspended. A suspended one goes on first, so
+    /// that it can save.
+    End {
+        #[arg(value_name = "TITLE")]
+        title: String,
+        /// End it at once. What it has not saved is lost.
+        #[arg(long)]
+        without_saving: bool,
+    },
+
+    /// List the suspended games.
+    Suspended,
 
     /// Keep the screen on and the machine awake while a game another
     /// launcher started runs in `prefix`: what `run` leaves behind for a game
@@ -535,6 +565,13 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         ),
         Cmd::ImportSteam { dry_run, user } => cmd_import_steam(cli, *dry_run, user.as_deref()),
         Cmd::ImportEpic { dry_run } => cmd_import_epic(cli, *dry_run),
+        Cmd::Suspend { title } => suspend::cmd_suspend(cli, title),
+        Cmd::Resume { title } => suspend::cmd_resume(cli, title),
+        Cmd::End {
+            title,
+            without_saving,
+        } => suspend::cmd_end(cli, title, *without_saving),
+        Cmd::Suspended => suspend::cmd_suspended(cli),
         Cmd::KeepAwake { name, prefix } => cmd_keep_awake(name, prefix),
         Cmd::KeepAwakeWatch => {
             ferestre_core::game_watch::run_in_background()?;
@@ -1911,6 +1948,13 @@ fn prepare_launch(
     // way a second copy works, and closing the first is the person's call.
     // Not for a dry run, which starts nothing.
     if !request.dry_run {
+        let games = suspend::games(paths);
+        let suspended = games.find(&recipe.title.product_id);
+        if suspended.is_some_and(|game| game.state == ferestre_core::suspend::State::Suspended) {
+            let message = running::refusal_suspended(&recipe.title.name, &recipe.title.product_id);
+            return Err(already_running(paths, &recipe, message));
+        }
+        suspend::warn_of_little_room(&games, &recipe.title.name);
         let images = running::running_in(&prefix.join("pfx"));
         if !images.is_empty() {
             return Err(already_running(
@@ -2056,7 +2100,8 @@ fn launch_prepared_with(
     // Controller play is not activity to the desktop, which would dim, lock
     // and blank the screen, then suspend, mid-game. Held until the title
     // has ended, as this function waits for it.
-    let _awake = ferestre_core::keep_awake::hold(&format!("Playing {}", recipe.title.name));
+    let why = format!("Playing {}", recipe.title.name);
+    let awake = Mutex::new(Some(ferestre_core::keep_awake::hold(&why)));
     // Add-ons are part of this running title too: moving or removing one must
     // not invalidate the immutable inventory or a mount the game is using.
     let mut related_locks = Vec::new();
@@ -2200,11 +2245,8 @@ fn launch_prepared_with(
     // From here on a signal must not end this process outright: it holds a
     // claim on the service, released only by finishing.
     let forwarding = Forwarding::install()?;
-    forwarding.set_session(Some(Arc::new(PrefixSession::for_runtime(
-        &runtime.path,
-        &prefix,
-        &recipe.launch.executable,
-    ))));
+    let stops = PrefixSession::for_runtime(&runtime.path, &prefix, &recipe.launch.executable);
+    forwarding.set_session(Some(Arc::new(stops)));
     // Before the service is looked for: a launch finishing now must not stop a
     // service this one is about to reuse.
     let _service_use = if local {
@@ -2227,7 +2269,7 @@ fn launch_prepared_with(
     }
     // Dropped when this returns, once the title has exited: the runner then
     // tells Xbox the game has stopped.
-    let _presence = (!local).then(|| {
+    let presence = (!local).then(|| {
         presence::Presence::start(presence::setup(
             &dirs.xodus_cli(),
             paths.config_dir(),
@@ -2250,10 +2292,28 @@ fn launch_prepared_with(
             );
         }
     }
+    let session = dirs.scripts_dir.join("game-session.py");
+    let player = (!local)
+        .then(|| bar::player(roles.as_ref(), profiles.as_ref()))
+        .flatten();
+    // The game is put in its scope by the script.
+    let suspendable = session
+        .is_file()
+        .then(|| {
+            let player = player.clone();
+            suspend::begin(
+                &mut plan, paths, &options, &recipe, &prefix, &game_dir, player,
+            )
+        })
+        .flatten();
+    if let Some(launch) = &suspendable {
+        let stops = PrefixSession::for_runtime(&runtime.path, &prefix, &recipe.launch.executable);
+        forwarding.set_session(Some(Arc::new(stops.of_launch(Arc::clone(launch)))));
+    }
     // Dropped when this returns: the overlay's entry for the game ends, and
     // the folder goes. After everything else has read the plan, so that only
     // Wine is told where the folder is.
-    let _bar = bar::start(
+    let bar = bar::start(
         &mut plan,
         paths,
         &bar::Launching {
@@ -2261,13 +2321,22 @@ fn launch_prepared_with(
             runtime: &runtime,
             prefix: &prefix,
             game_dir: &game_dir,
-            player: (!local)
-                .then(|| bar::player(roles.as_ref(), profiles.as_ref()))
-                .flatten(),
+            player,
+            can_suspend: suspendable.as_ref().is_some_and(|l| l.scope().is_some()),
+            suspend_refusal: suspendable
+                .as_ref()
+                .and_then(|launch| launch.record()?.refused),
         },
         bar,
     );
-    let session = dirs.scripts_dir.join("game-session.py");
+    if let Some((bar, launch)) = bar.as_ref().zip(suspendable.as_ref()) {
+        let launch = Arc::downgrade(launch);
+        bar.on_suspend(move || {
+            if let Some(launch) = launch.upgrade() {
+                suspend::from_bar(&launch);
+            }
+        });
+    }
     let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
     if let Some(cpus) = cpus {
         use std::os::unix::process::CommandExt;
@@ -2277,13 +2346,23 @@ fn launch_prepared_with(
             command.pre_exec(move || ferestre_core::cpu_topology::restrict_to(&cpus));
         }
     }
-    run_teed(
-        command,
-        &log,
-        &forwarding,
-        sync_note.as_slice(),
-        &recipe.launch.normal_exit_codes,
-    )
+    let holds = suspend::Holds {
+        awake: &awake,
+        why: &why,
+        presence: presence.as_ref(),
+        bar: bar.as_ref(),
+    };
+    let code = holds.during(suspendable.as_deref(), || {
+        run_teed(
+            command,
+            &log,
+            &forwarding,
+            sync_note.as_slice(),
+            &recipe.launch.normal_exit_codes,
+        )
+    });
+    let how = suspendable.map(|launch| launch.finish());
+    suspend::told(how, &recipe.title.name, code?)
 }
 
 /// On a machine whose CPUs are numbered with gaps, a mapping Wine can use
@@ -3732,6 +3811,10 @@ struct TitleLock {
 impl TitleLock {
     fn take(paths: &Paths, product_id: &str, mode: LockMode) -> Result<Option<Self>> {
         use std::os::fd::AsRawFd;
+        if matches!(mode, LockMode::Change) {
+            // Its launch may have crashed, and its lock gone with it.
+            suspend::games(paths).refuse_change(product_id)?;
+        }
         let directory = paths.state_dir().join("locks");
         std::fs::create_dir_all(&directory)
             .with_context(|| format!("creating {}", directory.display()))?;
@@ -4669,6 +4752,9 @@ fn run_teed(
     Ok(ExitCode::from(code))
 }
 
+/// How long the processes of a game get to go after `wineserver -k`.
+const AFTER_KILL: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long a stopped title gets to close by itself, and how long a finished
 /// launch waits for the rest of its Wine session.
 const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -4755,9 +4841,24 @@ struct PrefixSession {
     executable: String,
     grace: std::time::Duration,
     running: Box<dyn Fn() -> bool + Send + Sync>,
+    /// The launch, if its game can be suspended.
+    launch: Option<Arc<ferestre_core::suspend::Launch>>,
 }
 
 impl PrefixSession {
+    fn of_launch(mut self, launch: Arc<ferestre_core::suspend::Launch>) -> Self {
+        self.launch = Some(launch);
+        self
+    }
+
+    /// A suspended game can neither answer nor close, and a signal would end
+    /// it without a save.
+    fn wake(&self) {
+        if let Some(launch) = &self.launch {
+            launch.wake();
+        }
+    }
+
     fn for_runtime(runtime: &Path, prefix: &Path, executable: &str) -> Self {
         let wine_prefix = prefix.join("pfx");
         let probe = wine_prefix.clone();
@@ -4772,6 +4873,7 @@ impl PrefixSession {
             wine_prefix,
             grace: SESSION_WAIT,
             running: Box::new(move || wineserver_running(&probe) == Some(true)),
+            launch: None,
         }
     }
 
@@ -4804,6 +4906,9 @@ impl PrefixSession {
         kill.arg("-k");
         if let Ok(mut child) = kill.spawn() {
             wait_at_most(&mut child, std::time::Duration::from_secs(10));
+        }
+        if let Some(launch) = &self.launch {
+            launch.end_rest(AFTER_KILL);
         }
     }
 }
@@ -4838,6 +4943,11 @@ impl Shared {
 
     /// A signal arrived: pass it to the title, and start ending its session.
     fn deliver(self: &Arc<Self>, signal: i32) {
+        // Before the signal, and not with the lock held: it takes a moment.
+        let session = self.lock().session.clone();
+        if let Some(session) = session {
+            session.wake();
+        }
         let mut state = self.lock();
         state.signals += 1;
         state.last = signal;
@@ -9275,6 +9385,8 @@ summary = "Runs."
             prefix: &prefix,
             game_dir: &game,
             player: bar::player(Some(&roles), Some(&profiles)),
+            can_suspend: false,
+            suspend_refusal: None,
         };
         let prepare = |paths: &Paths, wait: &dyn Fn() -> bool| {
             bar::prepare(paths, &prepared.options, &prepared.runtime, wait)
@@ -9661,6 +9773,7 @@ summary = "Added by hand"
                 executable: "Game.exe".into(),
                 grace,
                 running: Box::new(move || running.load(std::sync::atomic::Ordering::SeqCst)),
+                launch: None,
             })
         }
 

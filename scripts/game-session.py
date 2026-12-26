@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -449,6 +450,47 @@ def report_display(address):
             pass
 
 
+def cgroup_of(pid):
+    try:
+        for line in Path(f'/proc/{pid}/cgroup').read_text().splitlines():
+            if line.startswith('0::/'):
+                return '/sys/fs/cgroup' + line[3:]
+    except OSError:
+        pass
+    return None
+
+
+def follow_scope(child, hold, env):
+    """Let go of the performance profile while the game is suspended: its
+    scope is frozen then (crates/ferestre-core/src/suspend)."""
+    import select
+    own, scope = cgroup_of(os.getpid()), None
+    # systemd-run goes into the scope just before it becomes the game.
+    while scope in (None, own):
+        if child.poll() is not None:
+            return
+        time.sleep(.1)
+        scope = cgroup_of(child.pid)
+    try:
+        with open(scope + '/cgroup.events', encoding='ascii') as events:
+            changes, suspended = select.poll(), False
+            changes.register(events, select.POLLPRI)
+            while child.poll() is None:
+                events.seek(0)
+                state = events.read().splitlines()
+                if ('frozen 1' in state) != suspended:
+                    suspended = not suspended
+                    if suspended:
+                        hold.close()
+                    else:
+                        start_performance(hold, env)
+                if 'populated 0' in state:
+                    return
+                changes.poll(1000)
+    except OSError as error:
+        print(f'-- the performance profile stays on while the game is suspended: {error}', file=sys.stderr)
+
+
 def start_performance(hold, env, steam=False):
     if not steam and env.get('FERESTRE_PERFORMANCE_READY') == '1':
         return None
@@ -548,7 +590,8 @@ def run(command, env, screen, performance_only=False):
     selected, use_gamescope, native = (dict(env), False, False) if performance_only else (
         selection(env, runtime, screen, bool(shutil.which('gamescope'))))
     hold, compositor = PerformanceHold(), GamescopeHold()
-    child = None
+    child = follower = None
+    scope = json.loads(selected.pop('FERESTRE_GAME_SCOPE', None) or '[]')
     pending = []
     def forward(signum, _):
         pending.append(signum)
@@ -583,6 +626,9 @@ def run(command, env, screen, performance_only=False):
         selected['FERESTRE_PERFORMANCE_READY'] = '1'
         if wrapper:
             command = [wrapper, *command]
+        # Everything from here on is the game's, and stands still with it: also
+        # this script when the shim runs it again, and the Gamescope it starts.
+        command = [*scope, *command]
         if pending:
             return 128 + pending[0]
         # Xodus image descriptors and the GUI Stop channel must reach Proton.
@@ -590,10 +636,15 @@ def run(command, env, screen, performance_only=False):
         for signum in pending:
             if child.poll() is None:
                 child.send_signal(signum)
+        if scope and hold.process is not None:
+            follower = threading.Thread(target=follow_scope, args=(child, hold, env))
+            follower.start()
         code = child.wait()
         return code if code >= 0 else 128 - code
     finally:
         compositor.close()
+        if follower is not None:
+            follower.join()
         hold.close()
         for sig, handler in previous.items():
             signal.signal(sig, handler)

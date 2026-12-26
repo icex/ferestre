@@ -13,7 +13,7 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/library-handheld.png" alt="My games in the fullscreen handheld layout, with a top bar of tabs, compatibility labels, an Update badge and Xbox controller hints"><br><strong>Play from the couch with a controller</strong></td>
-    <td width="50%"><img src="docs/screenshots/running-game.png" alt="A running game's card with Resume and Stop"><br><strong>Switch between running games</strong></td>
+    <td width="50%"><img src="docs/screenshots/running-game.png" alt="A running game's card with Return to game and Stop"><br><strong>Switch between running games</strong></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/install-game.png" alt="The install dialog with the download size, library folder and free space"><br><strong>Choose where each game installs</strong></td>
@@ -200,7 +200,7 @@ Open **My Library → Updates**, then choose **Update**. Ferestre updates the ex
 
 ### Switch between games
 
-Running game cards show **Resume** and **Stop**. Resume returns to the existing game window. Stop opens an in-app confirmation with **Cancel** selected first.
+Running game cards show **Return to game** and **Stop**. Return to game goes to the existing game window. Stop opens an in-app confirmation with **Cancel** selected first.
 
 If a game is already running from somewhere else, such as a Steam shortcut, **Play** does not start a second copy. Ferestre asks instead: **Leave It Running**, **Close It**, or **Close and Start Again**. Closing asks the game to quit and ends it after 15 seconds if it has not, so unsaved progress may be lost.
 
@@ -226,6 +226,10 @@ Text entry, destination selection, installation, queues and confirmation dialogs
 Press the controller's **Xbox** or **PS** button during a game. On X11 **Super+Shift+G** opens the bar too; on Wayland set a shortcut up in **Settings → In-game bar (experimental)**. The bar shows the game's volume, its frame rate, your achievements and which friends are online, and has Discord and Xbox chat. Pin the frame rate to keep it on screen while you play. It works on KDE Plasma, GNOME, Sway and X11.
 
 The bar is experimental. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how Discord and its calls treat your microphone and sign-ins, and where it does not work.
+
+### Put a game aside and go on later
+
+Turn on **Settings → Suspend games (experimental)** and start the game. **Suspend**, in its card's **More actions** or in the in-game bar, then puts it aside where it is, and **Resume** goes on there. It is like Quick Resume on an Xbox, but a suspended game is lost at a restart, shutdown or sign-out, so save first. For now it needs KDE Plasma on Wayland, and games with anti-cheat cannot be suspended. See [Suspend games](docs/SUSPEND-GAMES.md).
 
 ### Update Ferestre and its runtime
 
@@ -326,6 +330,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Updates](docs/UPDATES.md) | Signed application/runtime updates and recovery |
 | [Desktop integration](docs/DESKTOP-INTEGRATION.md) | HDR, scaling, refresh rate, window controls and performance helpers |
 | [Accounts](docs/ACCOUNTS.md) | Sign-in, Store/Player selection, saves and sign-out |
+| [Suspend games](docs/SUSPEND-GAMES.md) | Experimental, off by default: putting a game aside and going on later, what is lost and which games cannot |
 | [In-game bar](docs/IN-GAME-BAR.md) | Experimental: opening the bar over a game, its controls, Xbox chats, Discord and calls, and where it works |
 | [Online presence](docs/PRESENCE.md) | What Xbox friends see while you play |
 | [Neural rendering](docs/NEURAL-RENDERING.md) | Experimental DLSS 5 neural rendering on RX 9000 cards, per game |

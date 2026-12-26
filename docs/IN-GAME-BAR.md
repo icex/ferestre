@@ -73,7 +73,9 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 ## What is in it
 
 - **Session**: the game, the Player, the time played, and Stop, which asks the
-  game to close and never ends it by force.
+  game to close and never ends it by force. With [Suspend games](SUSPEND-GAMES.md)
+  turned on there is also Suspend. The bar closes, and is back when the game goes
+  on.
 - **Audio**: the volume of the game alone.
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says

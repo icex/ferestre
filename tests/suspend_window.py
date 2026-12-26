@@ -1,0 +1,259 @@
+"""The launcher's window with a game that is suspended: run by
+suspend_session.py --window DIR, in its private session. Presses the real
+buttons through AT-SPI and leaves screenshots in DIR."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+
+OTHER, OTHER_NAME = 'LOCAL-OTHER', 'Other Game'
+PLAYER, PLAYER_NAME = '1' * 32, 'Test Player'
+# The client of somebody who is signed in.
+CLIENT = f'''#!/bin/sh
+case "$1" in
+account-profiles) echo '{{"schema": 1, "capabilities": ["store-player-accounts"], "default_profile": "{PLAYER}",
+    "profiles": [{{"id": "{PLAYER}", "label": "{PLAYER_NAME}", "signed_in": true, "legacy_saves": true,
+    "save_namespace": "{'a' * 64}"}}]}}';;
+account) echo '{{"gamertag": "{PLAYER_NAME}", "xuid": "1"}}';;
+library) echo '{{"items": []}}';;
+migrate-accounts) echo '{{}}';;
+*) exit 1;;
+esac
+'''
+
+
+def screenshot(session, path):
+    from PIL import Image
+    import gi
+    gi.require_version('Gio', '2.0')
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    with tempfile.TemporaryFile(dir=session.root) as file:
+        fds = Gio.UnixFDList.new()
+        handle = fds.append(file.fileno())
+        reply, _ = bus.call_with_unix_fd_list_sync(
+            'org.kde.KWin', '/org/kde/KWin/ScreenShot2', 'org.kde.KWin.ScreenShot2', 'CaptureWorkspace',
+            GLib.Variant('(a{sv}h)', ({}, handle)), None, Gio.DBusCallFlags.NONE, 10000, fds)
+        info = reply.unpack()[0]
+        size = info['stride'] * info['height']
+        deadline = time.monotonic() + 10
+        while os.fstat(file.fileno()).st_size < size and time.monotonic() < deadline:
+            time.sleep(.01)
+        file.seek(0)
+        order = 'RGBA' if info['format'] in (16, 17, 18) else 'BGRA'
+        image = Image.frombuffer('RGBA', (info['width'], info['height']), file.read(size), 'raw', order,
+                                 info['stride'], 1)
+        image.convert('RGB').save(path)
+
+
+def run(check, session, binaries, shots, Launch):
+    shots.mkdir(parents=True, exist_ok=True)
+    env = session.env
+    env.update(GTK_A11Y='atspi', GDK_BACKEND='wayland', FERESTRE_APPLICATION_ID='io.github.icex.ferestre.SuspendTest')
+    address = f"unix:path={session.run_dir / 'a11y'}"
+    config = session.root / 'a11y.conf'
+    config.write_text((session.root / 'bus.conf').read_text().replace(env['DBUS_SESSION_BUS_ADDRESS'], address))
+    session.start('a11y', ['dbus-daemon', '--nofork', f'--config-file={config}'])
+    env['AT_SPI_BUS_ADDRESS'] = address
+    until = time.monotonic() + 10
+    while not (session.run_dir / 'a11y').exists() and time.monotonic() < until:
+        time.sleep(.05)
+    registry = next(p for p in ('/usr/lib/at-spi2-registryd', '/usr/libexec/at-spi2-registryd') if Path(p).exists())
+    session.start('registry', [registry])
+    os.environ.update({key: env[key] for key in ('AT_SPI_BUS_ADDRESS', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')})
+    import gui_smoke as s
+    s.Atspi.init()
+
+    launch = Launch(session, binaries, settings='')
+    launch.describe('other', OTHER, OTHER_NAME, 'local-other')
+    settings = launch.config / 'settings.toml'
+    # What a stop asks through: Wine's taskkill, which the game hears.
+    tools = session.root / 'runtime/files/bin'
+    for name, text in (('wine', f'kill $(cat {session.root}/games/other/out/pid)'), ('wineserver', 'exit 0')):
+        (tools / name).write_text(f'#!/bin/sh\n{text}\n')
+        (tools / name).chmod(0o755)
+    window = None
+
+    def opened():
+        nonlocal window
+        window = session.start('window', [str(binaries / 'ferestre-gui')])
+        app = s.find_app(window.pid, time.monotonic() + 20)
+        return wait(app, lambda root: next(iter(s.find_all(root, role='frame')), None), 'the window')
+
+    def wait(root, test, what, limit=20):
+        return s.wait_for(root, test, what, time.monotonic() + limit)
+
+    def button(root, name, role='button'):
+        return next(iter(s.find_all(root, role=role, name=name)), None)
+
+    def press(name):
+        s.click_named(frame, name)
+
+    def text(part):
+        return lambda root: s.find_all(root, name_contains=part)
+
+    def shot(name):
+        time.sleep(.6)
+        screenshot(session, shots / f'{name}.png')
+
+    def out(folder, file):
+        return session.root / 'games' / folder / 'out' / file
+
+    def beats(folder):
+        def read():
+            try:
+                return int(out(folder, 'beat').read_text())
+            except (OSError, ValueError):
+                return 0
+        time.sleep(.2)
+        before = read()
+        time.sleep(.5)
+        return read() > before
+
+    def in_front(title):
+        session.kwin("const w = workspace.windowList().filter(w => w.caption.includes('" + title + "'))[0];"
+                     "if (w) { w.minimized = false; workspace.activeWindow = w; } tell(true)")
+
+    frame = opened()
+    s.select_in_list(frame, 'Settings')
+    # The row, and the switch in it, which is what can be pressed.
+    switch = wait(frame, lambda root: s.find_all(root, role='switch', name='Suspend games')[1:], 'the switch')[-1]
+    check('it is off until it is turned on', 'suspend-games' not in settings.read_text())
+    s.click(switch)
+    wait(frame, text('Suspended games are not saved'), 'what it costs')
+    shot('1-first-use')
+    press('OK')
+    wait(frame, text('Memory of suspended games goes to'), 'where the memory goes')
+    check('turning it on says what it costs, and where memory goes', 'enabled = true' in settings.read_text().split(
+        'suspend-games')[1])
+    session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(true, true); tell(true)')
+    time.sleep(1)
+    shot('2-settings')
+    session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(false, false); tell(true)')
+
+    s.select_in_list(frame, 'My Library')
+    press('Stand-in Game · Play')
+    wait(frame, lambda _: out('standin', 'beat').exists(), 'the game runs')
+    launch.seen()
+    in_front('Ferestre')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'its card')
+    shot('3-running-card')
+
+    def details():
+        # A redraw closes the menu, and the state may just have changed.
+        for _ in range(5):
+            press('More actions for Stand-in Game')
+            try:
+                wait(frame, lambda root: button(root, 'Game details'), 'the menu', limit=2)
+                return press('Game details')
+            except s.Failure:
+                continue
+        raise AssertionError('no menu')
+    details()
+    wait(frame, lambda root: button(root, 'Suspend Stand-in Game'), 'Suspend')
+    check('a running game can be suspended from its page', button(frame, 'Return to game Stand-in Game'))
+    shot('4-running-page')
+    press('Suspend Stand-in Game')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Resume'), 'its card says so')
+    check('it stands still', not beats('standin'))
+    shot('5-suspended-card')
+    s.select_in_list(frame, 'Home')
+    wait(frame, text('uspended'), 'Home shows it')
+    shot('6-suspended-home')
+
+    window.terminate()
+    window.wait(10)
+    check('it outlives the window', not beats('standin') and launch.cgroup().exists())
+    # Every amount of free memory is little for the window that follows.
+    env['FERESTRE_SUSPEND_FREE_TO_PLAY_MB'] = str(1 << 30)
+    (session.root / 'client/xodus-cli').write_text(CLIENT)
+    frame = opened()
+    s.select_in_list(frame, 'My Library')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Resume'), 'a new window finds it')
+    details()
+    wait(frame, lambda root: button(root, 'End game Stand-in Game'), 'its page')
+    shot('7-suspended-page')
+    press('Resume Stand-in Game')
+    wait(frame, lambda _: beats('standin'), 'it goes on')
+    check('a new window resumes it', launch.window()['active'])
+
+    in_front('Ferestre')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'a new window can return to it, and stop it')
+    press('Other Game · Play')
+    wait(frame, text('Stand-in Game is running'), 'the question')
+    shot('8-another-game')
+    press('Suspend it and play')
+    wait(frame, lambda _: button(frame, 'Play Other Game anyway'), 'the question about memory')
+    check('it is asked first when little memory is free', not out('other', 'beat').exists())
+    shot('9-little-memory')
+    press('Play Other Game anyway')
+    wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
+    check('another game starts with the first one suspended', beats('other') and not beats('standin'))
+
+    in_front('Ferestre')
+    press('Stand-in Game · End game')
+    wait(frame, text('End Stand-in Game?'), 'the question')
+    shot('10-end')
+    press('End without saving')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Play'), 'it has ended')
+    check('and the first one ended', launch.gone() and beats('other'))
+    check('which is no crash', not s.find_all(frame, name_contains='exited with code'))
+
+    def suspend_other():
+        done = launch.ferestre('suspend', OTHER)
+        assert done.returncode == 0 and not beats('other'), done.stderr
+
+    # Suspended while the window asks whether to stop it: a frozen game would
+    # not hear Wine, and what comes after it takes no save.
+    press('Other Game · Stop')
+    wait(frame, text('Stop Other Game?'), 'the question')
+    suspend_other()
+    press('Stop Game')
+    wait(frame, lambda _: out('other', 'saved').exists(), 'it saves', limit=10)
+    wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has ended')
+    check('a stop wakes a game that was suspended just then', True)
+
+    # Its launch crashes, and later the game is ended by something else.
+    out('other', 'beat').unlink()
+    press('Other Game · Play')
+    wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
+    wait(frame, lambda root: button(root, 'Other Game · Return to game'), 'its card')
+    suspend_other()
+    file = next(f for f in (launch.home / '.local/state/ferestre/game-scopes').glob('*.json')
+                if json.loads(f.read_text())['product-id'] == OTHER)
+    record = json.loads(file.read_text())
+    group = Path(record['cgroup'])
+    assert group.is_relative_to(session.unit), group
+    os.kill(record['run'], signal.SIGKILL)
+    wait(frame, text('Other Game is still suspended'), 'what became of it')
+    check('a launch that crashes is no crash of a suspended game', not s.find_all(frame, name_contains='killed by')
+          and button(frame, 'Other Game · Resume'))
+    shot('11-launch-ended')
+
+    # As if it were a Store game, started with this account.
+    file.write_text(json.dumps({**record, 'player': PLAYER}))
+    app = s.find_app(window.pid, time.monotonic() + 20)
+    time.sleep(1.5)
+    s.click(wait(frame, lambda root: next(iter(s.find_all(root, role='button', name_contains=PLAYER_NAME)), None),
+                 'the account'))
+    s.click_named(app, 'Sign out')
+    wait(frame, text('before signing out'), 'why not')
+    check('its account cannot be signed out', not s.find_all(app, name='Sign out?'))
+    shot('12-sign-out')
+    s.click(wait(frame, lambda root: next(iter(s.find_all(root, role='button', name_contains=PLAYER_NAME)), None),
+                 'the account'))
+    s.click_named(app, 'Accounts')
+    accounts = wait(app, lambda root: next(iter(s.find_all(root, role='frame', name='Accounts')), None), 'Accounts')
+    s.click_named(accounts, f'Sign out {PLAYER_NAME}')
+    time.sleep(1)
+    check('nor in Accounts', not s.find_all(app, name=f'Sign out {PLAYER_NAME}?'))
+
+    (group / 'cgroup.kill').write_text('1')
+    wait(frame, text('has ended since'), 'that it is lost')
+    wait(frame, lambda root: button(root, 'Other Game · Play'), 'its card')
+    check('and one that is lost without its launch is told', not file.exists())
+    window.terminate()
+    window.wait(10)

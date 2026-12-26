@@ -24,6 +24,7 @@
 //! channel; one started elsewhere is not seen, and a second copy is not
 //! refused.
 
+use crate::suspend;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -165,6 +166,32 @@ pub fn processes_in(proc_root: &Path, uid: u32, prefix: &Path) -> Vec<WineProces
     found
 }
 
+/// Every process of `uid` that Wine runs in `prefix`, its server and its own
+/// services included, in whatever namespaces.
+pub(crate) fn everything_in(proc_root: &Path, uid: u32, prefix: &Path) -> Vec<u32> {
+    let is_wine = |cmdline: &[u8]| {
+        let first = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+        let first = String::from_utf8_lossy(first).to_ascii_lowercase();
+        let name = first.rsplit(['\\', '/']).next().unwrap_or_default().trim();
+        name.ends_with(".exe") || name.starts_with("wineserver")
+    };
+    let entries = std::fs::read_dir(proc_root).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let dir = entry.path();
+            let own = owner(&std::fs::read_to_string(dir.join("status")).ok()?)? == uid;
+            if !own || !is_wine(&std::fs::read(dir.join("cmdline")).ok()?) {
+                return None;
+            }
+            environment(&std::fs::read(dir.join("environ")).ok()?)
+                .iter()
+                .any(|(key, value)| key == "WINEPREFIX" && same_dir(Path::new(value), prefix))
+                .then_some(pid)
+        })
+        .collect()
+}
+
 /// Wine's own processes start with any title and can outlive it by a few
 /// seconds; none of them means a title is running. They are the
 /// [`SYSTEM_IMAGES`], which [`processes_in`] already leaves out, and Proton's
@@ -208,7 +235,8 @@ pub fn running_in(prefix: &Path) -> Vec<String> {
 /// Every `WINEPREFIX` a title of `uid` runs in, each once, read from
 /// `proc_root`. Unlike [`processes_in`] this sees into containers: Steam and
 /// the Epic Games Launcher may run Proton in one, and knowing that a game
-/// runs needs no way to reach its Wine server.
+/// runs needs no way to reach its Wine server. A suspended title is not one
+/// that runs.
 pub fn prefixes_in_use(proc_root: &Path, uid: u32) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(proc_root) else {
         return Vec::new();
@@ -225,6 +253,9 @@ pub fn prefixes_in_use(proc_root: &Path, uid: u32) -> Vec<PathBuf> {
             let env = environment(&std::fs::read(dir.join("environ")).ok()?);
             let process = WineProcess { pid, image, env };
             if title_images(std::slice::from_ref(&process)).is_empty() {
+                return None;
+            }
+            if suspend::is_process_frozen(proc_root, Path::new("/sys/fs/cgroup"), pid) {
                 return None;
             }
             let (_, prefix) = process.env.into_iter().find(|(k, _)| k == "WINEPREFIX")?;
@@ -251,6 +282,14 @@ pub fn refusal(name: &str, images: &[String]) -> String {
         "{name} is already running in its prefix ({}). Close the game, or press Play in \
          Ferestre and choose Close It, then start it again.",
         images.join(", ")
+    )
+}
+
+/// What `ferestre run` says when the title is suspended.
+pub fn refusal_suspended(name: &str, product_id: &str) -> String {
+    format!(
+        "{name} is suspended. Resume it in Ferestre, from the taskbar, or with: ferestre \
+         resume {product_id}"
     )
 }
 
@@ -320,6 +359,29 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("cmdline"), cmdline).unwrap();
         std::fs::write(dir.join("environ"), env).unwrap();
+    }
+
+    #[test]
+    fn wines_server_and_services_belong_to_a_prefix_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let env = b"WINEPREFIX=/games/a/pfx/\0";
+        fake_process(root, 1, 1000, b"C:\\Game\\Title.exe\0", env);
+        fake_process(root, 2, 1000, b"/opt/files/bin/wineserver\0-d\0", env);
+        fake_process(root, 3, 1000, b"C:\\windows\\system32\\services.exe\0", env);
+        // A shell in that environment, and another prefix's.
+        fake_process(root, 4, 1000, b"/bin/bash\0", env);
+        fake_process(
+            root,
+            5,
+            1000,
+            b"services.exe\0",
+            b"WINEPREFIX=/games/b/pfx\0",
+        );
+        fake_process(root, 6, 1001, b"services.exe\0", env);
+        let mut found = everything_in(root, 1000, Path::new("/games/a/pfx"));
+        found.sort();
+        assert_eq!(found, [1, 2, 3]);
     }
 
     #[test]

@@ -168,6 +168,18 @@ impl Overlay {
         })
     }
 
+    /// Have launch `id` suspend its game once the bar has closed. Its entry
+    /// ends when it has.
+    pub fn request_suspend(&self, id: &str) {
+        let Some(entry) = self.entry(id).filter(|entry| entry.launch.can_suspend) else {
+            return;
+        };
+        let message = FromOverlay::Suspend { id: id.to_string() };
+        if send(&entry.stream, &message).is_err() {
+            entry.hang_up();
+        }
+    }
+
     fn entry(&self, id: &str) -> Option<Arc<Entry>> {
         let entry = self.shared.lock().get(id).cloned()?;
         entry.running().then_some(entry)

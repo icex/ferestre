@@ -61,6 +61,9 @@ fn status(ui: &Ui, row: &LibraryRow, downloading: Option<&str>) -> Option<Status
             "software-update-available-symbolic",
         ));
     }
+    if row.action == Action::Suspended {
+        return Some(("Suspended".into(), "media-playback-pause-symbolic"));
+    }
     if row.action == Action::Stop {
         return Some(("Running".into(), "media-playback-start-symbolic"));
     }
@@ -436,7 +439,8 @@ pub(crate) fn render_recent(ui: &Ui) {
         }
         content.append(&text);
         let action = match row.action {
-            Action::Stop => "Resume",
+            Action::Stop => "Return to game",
+            Action::Suspended => "Resume",
             _ => "Play",
         };
         let button = gtk::Button::builder()

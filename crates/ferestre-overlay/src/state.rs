@@ -214,6 +214,8 @@ pub enum Request {
     #[serde(serialize_with = "in_words")]
     Press(Item),
     Stop,
+    /// Suspend the game, once the bar has closed.
+    Suspend,
 }
 
 /// The audio and social workers, and the launch.
