@@ -128,7 +128,6 @@ beside it.
 - **New messages and invites are not announced while you play.** To know of them
   Ferestre would have to ask Xbox all the time. They are there when you open the
   bar.
-- With an older Xodus client the widget only lists the friends.
 
 ## Chat and calls
 
@@ -217,8 +216,8 @@ short:
 - `Command::Show` names what is on the screen. Only that is read again.
 - `People::set_player` for another Player, `People::signed_out` when one signs out.
 - The main window draws it in `friends_ui.rs` and `friends_ui/` of `ferestre-gui`.
-- With `Support::TooOld` the client has no `social-v2`: the bar goes on with
-  `bar::social::Social`, as before.
+- With `Support::TooOld` the client has no `social-v2`. The bar leaves its widget
+  out then, and the main window says why there is nothing.
 
 The bar's widget is `people.rs` in `ferestre-overlay`. It makes the page that is
 open into a list of entries, each with a key that says whom it is about, and

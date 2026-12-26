@@ -1,11 +1,10 @@
 //! What the audio and social workers say, in the widgets' terms.
 
 use ferestre_core::bar::audio;
-use ferestre_core::bar::social::{self, Failure, Online, Status};
+use ferestre_core::bar::social::{self, Failure, Status};
 
 use crate::state::{
-    Achievement, AchievementsState, AudioState, AudioStatus, Friend, FriendsState, Listing,
-    Playing, Progress, SocialStatus,
+    Achievement, AchievementsState, AudioState, AudioStatus, Progress, SocialStatus,
 };
 
 impl From<audio::AudioState> for AudioState {
@@ -51,46 +50,10 @@ fn status(status: Status, failure: Option<Failure>) -> (SocialStatus, Option<Str
     }
 }
 
-impl From<social::FriendsState> for FriendsState {
-    fn from(said: social::FriendsState) -> Self {
-        let (status, message) = status(said.status, said.failure);
-        Listing {
-            status,
-            message,
-            items: said.items.into_iter().map(Friend::from).collect(),
-            as_of: said.as_of,
-            stale: said.stale,
-        }
-    }
-}
-
-impl From<social::Friend> for Friend {
-    fn from(said: social::Friend) -> Self {
-        let state = said.state.and_then(|state| match state {
-            Online::Online => Some("Online"),
-            Online::Away => Some("Away"),
-            Online::Offline => Some("Offline"),
-            Online::Unknown => None,
-        });
-        let playing = said.playing.into_iter().map(|game| Playing {
-            name: game.name,
-            device: game.device,
-            rich_presence: game.rich_presence,
-        });
-        Friend {
-            gamertag: said.gamertag.unwrap_or_else(|| "Unknown name".into()),
-            picture: said.picture,
-            favorite: said.favorite == Some(true),
-            state: state.map(String::from),
-            playing: playing.collect(),
-        }
-    }
-}
-
 impl From<social::AchievementsState> for AchievementsState {
     fn from(said: social::AchievementsState) -> Self {
         let (status, message) = status(said.status, said.failure);
-        Listing {
+        AchievementsState {
             status,
             message,
             items: said.items.into_iter().map(Achievement::from).collect(),
@@ -185,19 +148,5 @@ mod tests {
         assert_eq!(sentence("Cannot reach Xbox"), "Cannot reach Xbox.");
         assert_eq!(sentence("Sign in again."), "Sign in again.");
         assert_eq!(sentence(""), "");
-    }
-
-    #[test]
-    fn a_friend_without_a_status_is_not_offline() {
-        let friend = |state| {
-            Friend::from(social::Friend {
-                state,
-                ..social::Friend::default()
-            })
-        };
-        assert_eq!(friend(None).state, None);
-        assert_eq!(friend(Some(Online::Unknown)).state, None);
-        assert_eq!(friend(Some(Online::Away)).state.as_deref(), Some("Away"));
-        assert!(!friend(None).gamertag.is_empty());
     }
 }

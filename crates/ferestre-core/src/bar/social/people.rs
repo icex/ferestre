@@ -31,7 +31,7 @@ mod work;
 
 pub use menu::{Act, Change, Item, Question};
 
-use super::{address, now_unix, text, Failure, Online, Status, TIMING};
+use super::{address, now_unix, text, Failure, Status, TIMING};
 use super::{pictures, Fetch};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cell::{Cell, RefCell};
@@ -86,6 +86,15 @@ impl Id {
         let digits = self.0.trim_start_matches('0');
         (digits.len(), digits)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Online {
+    Online,
+    Away,
+    Offline,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A field Xbox did not give is `None`.
@@ -518,7 +527,7 @@ pub enum Support {
     #[default]
     Asking,
     Ready,
-    /// It has not. The bar then shows what [`super::Social`] reads.
+    /// It has not. The bar leaves its widget out then.
     TooOld,
     /// It could not be asked, or there is no Player. The lists say so too.
     Trouble(Failure),
@@ -559,7 +568,7 @@ pub struct View {
     pub busy: BTreeSet<PersonId>,
     /// Xbox's page was opened for this Player before.
     pub page_known: bool,
-    /// People who are neither friends nor ask to be.
+    /// People who may be in neither list, friends or requests.
     pub others: BTreeMap<PersonId, Person>,
 }
 

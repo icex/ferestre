@@ -310,8 +310,9 @@ Some checks run the login's own bar, as `ferestre run` starts it:
   (`crates/ferestre-core/tests/fixtures/fake-social-client.sh`) gives the
   friends, the achievements and the unlocks. The lists have to be read before the
   bar is opened, and the pictures are on the disk already. The bar is opened by
-  the Xbox button, by `ferestre bar toggle` and, on X11, by the shortcut. It has
-  to end by itself after the last game.
+  the Xbox button, by `ferestre bar toggle` and, on X11, by the shortcut. With an
+  older client neither list has a place on it, also after a sign-out, until a
+  game starts with a newer one. It has to end by itself after the last game.
 - `friends_…` (`tests/overlay_friends.py`): the pages of Friends, with the
   stand-in for the client's `social` commands (`fake-social-v2.py`) and a script in
   place of the browser. `friends_pages` uses all of it with a controller alone,
@@ -604,7 +605,7 @@ accounts with invented people, requests, chats, parties and invites. To use both
 in a test of a view, make a folder for the run and in it
 
 - a link `client` to `fake-social-client.sh`: that is the client's program,
-- `capabilities` with `"friends-v1","social-v2","send-message-v1"`,
+- `capabilities` with `"social-v2","send-message-v1"`,
 - `profiles` with
   `{"id":"abababababababababababababababab","label":"Anna"},{"id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","label":"Ben"}`.
 

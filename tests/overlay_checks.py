@@ -23,7 +23,7 @@ import time
 import overlay_session as base
 from overlay_session import SLOW, rest, until
 from overlay_widgets import (ACHIEVEMENTS, BOATS, COLOURS, FRIENDS, HERE, HERON, LAMP, MILES, OWL, PADS, READY, Bar,
-                             draw, listing, now)
+                             draw, listing, now, people)
 
 PARTS = {'Ferestre bar', 'Session', 'Audio', 'Performance', 'Achievements', 'Friends', 'Chat', 'Settings'}
 WIDE = '{width}x{height}'
@@ -107,6 +107,10 @@ class Tree:
     def names(self):
         kind = self.Atspi.StateType
         return {node.get_name() for node, states in self.nodes() if states.contains(kind.SHOWING)}
+
+    def says(self, words):
+        """Whether these words are in anything on the screen."""
+        return any(words in (name or '') for name in self.names())
 
 
 def layout(rig, **saved):
@@ -660,39 +664,43 @@ def lists(rig):
     rig.check('and comes into the row that is still there', soon(
         lambda: coloured(rig.shot('lists'), OWL, faces) > 1.5 * owls), owls)
 
-    # It fails, and the player tries again without letting go of the controller.
-    rig.state(friends=listing('failed', message='The answer made no sense.'))
-    until('the message', lambda: 'The answer made no sense.' in tree.names())
+    # Whose friends they are is not known, and the player tries again without
+    # letting go of the controller.
+    rig.launch(id='00000000000000d1')
+    rig.state(nobody='unreadable')
+    until('the message', lambda: 'Ferestre\'s accounts could not be read.' in tree.names())
     for _ in range(8):
         if tree.where() == ('Friends', 'Try again'):
             break
         rig.pad.press('rb')
-    rig.check('a list that failed says why', tree.where() == ('Friends', 'Try again'), tree.where())
+    rig.check('without them Friends says why', tree.where() == ('Friends', 'Try again'), tree.where())
     rig.overlay.requests(clear=True)
     rig.pad.press('a')
     rig.check('Try again asks for it', {'refresh': 'friends'} in rig.overlay.requests(), rig.overlay.requests())
-    rig.state(friends=listing('loading'))
+    rig.state(nobody='loading')
     rest(.3)
     during = tree.where()
     rig.shot('lists-loading')
-    rig.state(friends=listing('offline'))
+    rig.state(nobody='unreadable')
     rest(.3)
     again_ = tree.where()
-    rig.state(friends=READY['friends'])
-    until('the list', lambda: 'MarmaladeOwl' in tree.names())
+    rig.state(people=READY['people'])
+    until('the list', lambda: tree.says('MarmaladeOwl'))
     after = tree.where()
     rig.check('and the focus stays in the widget, whatever comes', during == ('Friends', 'Loading…')
-              and again_ == ('Friends', 'Try again') and after[0] == 'Friends' and 'Cobalt Heron' in after[1],
-              (during, again_, after))
-    rig.pad.press('down')
-    second = tree.where()
-    rig.state(friends=listing(items=list(reversed(FRIENDS))))
+              and again_ == ('Friends', 'Try again') and after[0] == 'Friends' and after[1], (during, again_, after))
+    for _ in range(4):
+        if 'MarmaladeOwl' in (tree.where()[1] or ''):
+            break
+        rig.pad.press('down')
+    owl = tree.where()
+    rig.state(people=people(FRIENDS[1:]))
     rest(.3)
-    rig.check('nor do newer lists move it', 'MarmaladeOwl' in second[1] and tree.where()[0] == 'Friends'
-              and tree.where()[1] is not None, (second, tree.where()))
+    rig.check('nor do newer lists move it', 'MarmaladeOwl' in (owl[1] or '') and tree.where() == owl,
+              (owl, tree.where()))
 
     # A client from before these lists.
-    rig.state(friends=listing('too-old'), achievements=listing('too-old'))
+    rig.state(people={'support': 'TooOld'}, achievements=listing('too-old'))
     shown = lambda: tree.names() & {'Friends', 'Achievements', 'Close Friends', 'Close Achievements'}
     rig.check('without a client for them they have no place on the bar', soon(lambda: not shown()), shown())
     rig.check('and the focus is not lost with them', soon(lambda: tree.where()[0] in ('Ferestre bar', 'Session')),
@@ -704,7 +712,7 @@ def lists(rig):
     rig.check('Settings says why', soon(lambda: any('Not on the bar: Friends and Achievements' in (name or '')
                                                     for name in tree.names())), tree.names())
     rig.shot('lists-too-old')
-    rig.state(friends=READY['friends'], achievements=READY['achievements'])
+    rig.state(people=READY['people'], achievements=READY['achievements'])
     rig.check('and with a newer one they are back', soon(lambda: {'Close Friends', 'Close Achievements'} <= tree.names()),
               tree.names())
     rig.close()
@@ -1717,20 +1725,22 @@ PLAYERS = {'ab' * 16: 'Cobalt Heron', 'cd' * 16: 'Ștefan 猫'}
 
 
 class Client:
-    """The stand-in for the Xodus client, in a folder of its own. The fixture
-    says which files are its answers."""
+    """The stand-in for the Xodus client, in a folder of its own. The fixtures
+    say which files are its answers."""
 
     def __init__(self, folder):
         self.dir = folder
         folder.mkdir()
         (folder / 'xodus-cli').symlink_to(CLIENT)
-        self.knows('friends-v1', 'achievements-v1')
+        self.knows('achievements-v1', 'social-v2')
         more = {'signed_in': True, 'legacy_saves': False, 'save_namespace': 'a' * 64}
         self.set('profiles', ','.join(json.dumps({'id': who, 'label': name, **more}, ensure_ascii=False)
                                       for who, name in PLAYERS.items()))
         self.set('watch', {'schema': 1, 'event': 'baseline'})
-        self.set('friends', self.friends(FRIENDS))
         self.set('list', self.achievements(ACHIEVEMENTS))
+        subprocess.run([str(CLIENT.with_name('fake-social-v2.py')), str(folder), '--init'], check=True)
+        first = next(iter(PLAYERS))
+        self.change(first, lambda me: [one.update(picture=url) for one, url in zip(me['people'], (HERON, OWL))])
 
     def knows(self, *capabilities):
         self.set('capabilities', ','.join(map(json.dumps, ('store-player-accounts', *capabilities))))
@@ -1740,11 +1750,21 @@ class Client:
         part.write_text((answer if isinstance(answer, str) else json.dumps(answer)) + '\n')
         part.rename(self.dir / name)
 
-    @staticmethod
-    def friends(items):
-        return {'schema': 1, 'command': 'friends', 'status': 'ok', 'total': len(items), 'truncated': False,
-                'online': sum(item.get('state') in ('Online', 'Away') for item in items), 'refresh_after': 30,
-                'friends': items}
+    def change(self, player, how):
+        """Changes what there is of a Player's friends and chats."""
+        world = json.loads((self.dir / 'world.json').read_text())
+        how(world[player])
+        self.set('world.json', world)
+
+    def rules(self, **rules):
+        """What goes wrong with them from now on, by command."""
+        self.set('social.json', {name.replace('_', '-'): rule for name, rule in rules.items()})
+
+    def asked(self, command=None, player=None):
+        """What it was asked of them, each with the time, the Player and the command."""
+        path = self.dir / 'asked'
+        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [line for line in lines if command in (None, line[2]) and player in (None, line[1])]
 
     @staticmethod
     def achievements(items):
@@ -1812,8 +1832,7 @@ def workers(rig):
     tree = Tree()
     client = Client(rig.runtime / 'client')
     one, two = PLAYERS
-    client.set(f'friends-{one}', {'schema': 1, 'command': 'friends', 'status': 'error', 'code': 'network'})
-    client.set(f'friends-{two}', client.friends([{'gamertag': 'Tin Whistle', 'state': 'Online'}]))
+    client.rules(**{f'friends {one}': {'code': 'network'}})
     for title in '5', '6':
         client.set(f'watch-{title}', {'schema': 1, 'event': 'baseline'})
     pictures = rig.runtime / 'workers/cache/ferestre/bar-pictures'
@@ -1827,22 +1846,24 @@ def workers(rig):
     titles = lambda what: sorted(line.split()[-1] for line in client.calls(what))
     rig.check('the unlocks of both games are followed from the start', soon(lambda: titles('watch') == ['5', '6']),
               client.calls())
-    friends = sorted(f'--profile {player} friends --json' for player in PLAYERS)
     rig.check('and their lists are read before somebody looks', soon(lambda: titles('list') == ['5', '6']
-              and sorted(client.calls('friends')) == friends), client.calls())
+              and client.asked('friends', two)), client.calls())
 
     rig.pad.press('guide')
     opened(rig, 'controller')
     rig.check('Session names the Player', soon(lambda: 'Cobalt Heron' in tree.names()), tree.names())
     rig.tab('Friends')
     rig.check('a list that failed can be tried again', soon(lambda: 'Try again' in tree.names()), tree.names())
-    client.set(f'friends-{one}', client.friends(FRIENDS))
-    for _ in range(8):
-        if tree.where() == ('Friends', 'Try again'):
+    # It is below the invites and requests, which are there.
+    for _ in range(14):
+        where = tree.where()
+        if where == ('Friends', 'Try again'):
             break
-        rig.pad.press('rb')
+        rig.pad.press('down' if where[0] == 'Friends' else 'rb')
+    # Not before: the worker tries again by itself, too.
+    client.rules()
     rig.pad.press('a')
-    rig.check('Try again reads them', soon(lambda: 'MarmaladeOwl' in tree.names(), 15), tree.names())
+    rig.check('Try again reads them', soon(lambda: tree.says('QuietMaple'), 15), tree.names())
     rig.check('and the focus stays in the widget', tree.where()[0] == 'Friends', tree.where())
     x, y, width, height = rig.opened['widgets'].get('Friends', (0, 0, *rig.session.size))
     rig.check('with the pictures from the disk', soon(lambda: coloured(rig.shot('workers-friends'), OWL) > 500))
@@ -1898,8 +1919,8 @@ def workers(rig):
     opened(rig, 'command')
     rig.check('the other game has its own Player', soon(lambda: PLAYERS[two] in tree.names())
               and 'Cobalt Heron' not in tree.names() - {None}, tree.names())
-    rig.check('and that Player\'s friends', soon(lambda: 'Tin Whistle' in tree.names())
-              and 'MarmaladeOwl' not in tree.names(), tree.names())
+    rig.check('and that Player\'s friends', soon(lambda: tree.says('Tin Whistle')) and not tree.says('QuietMaple'),
+              tree.names())
     rig.shot('workers-other')
     toggle(rig, env)
     bar.wait('focus')
@@ -1910,30 +1931,52 @@ def workers(rig):
 
     # A client from before the lists.
     client.knows()
+    asked = len(client.asked())
     third = FakeLaunch(rig, 43, player=one, title='7')
     rig.game = rig.scene('workers-old', third.dir)
     toggle(rig, env)
     opened(rig, 'command')
-    lists_ = {'Close Friends', 'Close Achievements'}
-    rig.check('an older client: neither list has a place on the bar', soon(lambda: not tree.names() & (
-        lists_ | {'Friends', 'Achievements'})), tree.names())
+    lists_ = {'Friends', 'Achievements', 'Close Friends', 'Close Achievements'}
+    rig.check('an older client: neither list has a place on the bar', soon(lambda: not tree.names() & lists_),
+              tree.names())
     rig.tab('Settings')
     rig.check('and Settings says what is missing', soon(lambda: any('newer Xodus client' in (name or '')
                                                                for name in tree.names())), tree.names())
+    leaving = Leaving(rig, one)
+    end_chat(rig, 'signed-out', player=one)
+    rest(1.5)
+    during = tree.names() & lists_
+    leaving.end()
+    rest(1.5)
+    rig.check('a sign-out brings neither back', not during and not tree.names() & lists_, (during, tree.names()))
     toggle(rig, env)
     bar.wait('focus')
-    rig.check('nothing was asked of it', not [line for line in client.calls() if line.endswith(' 7')], client.calls())
+    rig.check('nothing was asked of it', not [line for line in client.calls() if line.endswith(' 7')]
+              and len(client.asked()) == asked, client.calls())
+
+    # The client is updated while that game runs.
+    client.knows('achievements-v1', 'social-v2')
+    fourth = FakeLaunch(rig, 46, player=one, title='5')
+    end_game(rig)
+    rig.game = rig.scene('workers-new', fourth.dir)
+    toggle(rig, env)
+    opened(rig, 'command')
+    rig.check('after an update of the client both are there in the next game',
+              soon(lambda: {'Friends', 'Achievements'} <= tree.names()), tree.names())
+    toggle(rig, env)
+    bar.wait('focus')
 
     # Nothing left to do.
     ended = time.monotonic()
     third.end()
+    fourth.end()
     bar.wait('idle', 25)
     after = time.monotonic() - ended
     rig.check('it ends about ten seconds after the last game', bar.child.wait(5) == 0 and 8 < after < 16 * SLOW,
               (after, bar.child.returncode))
     rig.check('and no client is left', not client.running(), client.running())
     # Its output is a file of the player's.
-    private = ('Heron', 'Owl', 'XBL3', *PLAYERS)
+    private = ('Heron', 'Maple', 'Whistle', 'XBL3', *PLAYERS)
     rig.check('nothing private is in what it says', not [line for line in bar.journal if any(p in line for p in private)],
               [line for line in bar.journal if any(p in line for p in private)])
     rig.overlay = None
@@ -1947,7 +1990,7 @@ def kept(rig):
     login(rig, 'kept', shown, XODUS_CLI_DIR=str(client.dir))
     game = FakeLaunch(rig, 44, player=player, title='5')
     folder = rig.runtime / 'kept/cache/ferestre/bar-lists' / player
-    files = [folder / 'friends.json', folder / '5.json']
+    files = [folder / 'people-friends.json', folder / '5.json']
     rig.check('a Player\'s lists are kept on the disk', soon(lambda: all(file.exists() for file in files)),
               list(folder.glob('*')))
     modes = [file.stat().st_mode & 0o777 for file in (folder, *files)]
@@ -1960,19 +2003,19 @@ def kept(rig):
         saved = json.loads(file.read_text())
         saved['not_before'] = saved['what']['as_of'] = now() - 25 * 3600
         file.write_text(json.dumps(saved))
-    for name, command in ('friends', 'friends'), ('list', 'achievements'):
-        client.set(name, {'schema': 1, 'command': command, 'status': 'error', 'code': 'network'})
+    client.set('list', {'schema': 1, 'command': 'achievements', 'status': 'error', 'code': 'network'})
+    client.rules(friends={'code': 'network'})
     env = login(rig, 'kept', shown, XODUS_CLI_DIR=str(client.dir))
     game = FakeLaunch(rig, 45, player=player, title='5')
     rig.game = rig.scene('kept', game.dir)
-    rig.check('Xbox is asked for new ones', soon(lambda: len(client.calls('friends')) == len(client.calls('list')) == 2),
+    rig.check('Xbox is asked for new ones', soon(lambda: len(client.asked('friends')) == len(client.calls('list')) == 2),
               client.calls())
     toggle(rig, env)
     opened(rig, 'command')
-    rig.check('and without an answer the last ones are shown', soon(lambda: {'First Light', 'MarmaladeOwl'} <= tree.names()),
-              tree.names())
+    rig.check('and without an answer the last ones are shown', soon(
+        lambda: tree.says('First Light') and tree.says('QuietMaple')), tree.names())
     ages = lambda: [name for name in tree.names() if name and '1 day ago' in name]
-    rig.check('with their age', soon(ages), tree.names())
+    rig.check('with their age', soon(lambda: len(ages()) == 2), tree.names())
     rig.shot('kept')
     toggle(rig, env)
     rig.overlay.wait('focus')
@@ -2474,7 +2517,7 @@ def signed_out(rig):
     tree = Tree()
     (rig.chat / 'heard').write_text('')
     env = login(rig, 'signed-out', XODUS_CLI_DIR=str(Client(rig.runtime / 'client-signed-out').dir))
-    mine, other = 'aa' * 16, 'bb' * 16
+    mine, other = PLAYERS
     kept_ = lambda player=mine: sorted(path.name for path in
                                        (rig.runtime / 'signed-out/cache/ferestre/bar-lists').glob(f'{player}/*'))
     game, second = FakeLaunch(rig, 61, player=mine), FakeLaunch(rig, 63, player=mine)
@@ -2492,13 +2535,13 @@ def signed_out(rig):
     rig.tab('Chat')
     until('the chat', lambda: 'show' in commands(), 5)
     rig.say(event='call', site='discord', state='active', muted=False)
-    until('the lists', lambda: kept_() == ['5.json', 'friends.json'], 10)
+    until('the lists', lambda: kept_() == ['5.json', 'people-friends.json'], 10)
     leaving = Leaving(rig, other)
     ask('signed-out', player=other)
     leaving.end()
     rig.check('another Player who signs out leaves the call alone', 'quit' not in commands() and running()
               and 'Hang up' in tree.names(), (commands(), tree.names()))
-    rig.check('and the lists', kept_() == ['5.json', 'friends.json'], kept_())
+    rig.check('and the lists', kept_() == ['5.json', 'people-friends.json'], kept_())
     leaving = Leaving(rig, mine)
     ask('signed-out', player=mine)
     found = tree.names()
@@ -2555,7 +2598,7 @@ def signed_out(rig):
         rig.pad.press('rb')
     rig.pad.press('a')
     rig.check('and there it can be started again', soon(lambda: 'show' in commands()), commands())
-    until('the next lists', lambda: kept_(other) == ['5.json', 'friends.json'], 10)
+    until('the next lists', lambda: kept_(other) == ['5.json', 'people-friends.json'], 10)
     # The window did not know who it was.
     leaving = Leaving(rig, None)
     ask('signed-out', player=None)

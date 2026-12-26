@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ferestre_core::bar::social::Failure;
+use ferestre_core::bar::Launch;
 use ferestre_core::frames::Reading;
 use gtk::prelude::*;
 use gtk::{accessible, glib};
@@ -14,9 +16,7 @@ use crate::chat::{CallState, ToChat};
 use crate::draw::{icon, Graph, Icon, POINTS};
 use crate::layout::Kind;
 use crate::pictures::{Pictures, Place};
-use crate::state::{
-    Achievement, AudioStatus, Friend, List, Listing, Request, SocialStatus, State, Stop,
-};
+use crate::state::{Achievement, AudioStatus, List, Nobody, Request, SocialStatus, State, Stop};
 use crate::ui::Later;
 
 /// Something the player did in the bar.
@@ -789,49 +789,45 @@ impl Performance {
     }
 }
 
-// The two lists.
+// Achievements.
 
-/// Why a list cannot be shown, and whether trying again can help.
-fn trouble(status: &SocialStatus, list: List) -> Option<(&'static str, String, String, bool)> {
-    let what = match list {
-        List::Friends => "Friends",
-        _ => "Achievements",
-    };
+/// Why they cannot be shown, and whether trying again can help.
+fn trouble(status: &SocialStatus) -> Option<(&'static str, &'static str, String, bool)> {
     let (shape, title, text, again) = match status {
         SocialStatus::Loading | SocialStatus::Ready => return None,
         SocialStatus::Offline => (
             "offline",
-            "Can't reach Xbox".into(),
+            "Can't reach Xbox",
             "Check the connection. The game goes on without it.".into(),
             true,
         ),
         SocialStatus::SignInNeeded => (
             "account",
-            "Sign in to see this".into(),
+            "Sign in to see this",
             "This Player's sign-in has ended. Sign in again in Ferestre's window.".into(),
             false,
         ),
         SocialStatus::Refused => (
             "lock",
-            format!("Xbox does not show {} here", what.to_lowercase()),
+            "Xbox does not show achievements here",
             "The account's privacy or family settings may not allow it.".into(),
             true,
         ),
         SocialStatus::Failed => (
             "warning",
-            format!("{what} can't be shown now"),
+            "Achievements can't be shown now",
             "Something went wrong.".into(),
             true,
         ),
         SocialStatus::TooOld => (
             "update",
-            format!("{what} need a newer Xodus client"),
+            "Achievements need a newer Xodus client",
             "Update it in Ferestre's settings.".into(),
             false,
         ),
         SocialStatus::Throttled { retry_after_s } => (
             "waiting",
-            "Xbox asks to wait".into(),
+            "Xbox asks to wait",
             format!("It is tried again in {}.", {
                 let text = time_text(*retry_after_s);
                 if *retry_after_s < 60 {
@@ -846,53 +842,55 @@ fn trouble(status: &SocialStatus, list: List) -> Option<(&'static str, String, S
     Some((shape, title, text, again))
 }
 
-/// A list with a heading, or what stands in its place.
-struct Page {
-    root: gtk::Box,
-    list: List,
+/// The list with a heading, or what stands in its place.
+pub struct Achievements {
+    pub root: gtk::Box,
 }
 
-impl Page {
-    fn new(list: List) -> Self {
-        Page {
-            root: column(0),
-            list,
-        }
+impl Achievements {
+    pub fn new() -> Self {
+        Achievements { root: column(0) }
     }
 
-    fn show<T>(
-        &self,
-        listing: &Listing<T>,
-        acts: &Acts,
-        empty: (&'static str, &str, &str),
-        head: impl FnOnce(&gtk::Box),
-        rows: impl FnOnce(&gtk::Box),
-    ) {
+    pub fn render(&self, state: &State, acts: &Acts, pictures: &Pictures) {
         let scrolled = self.scroll().map(|scroll| scroll.vadjustment().value());
         clear(&self.root);
-        let again = || action("Try again", acts, Act::Request(Request::Refresh(self.list)));
-        let mut trouble = trouble(&listing.status, self.list);
-        if let (Some(trouble), Some(text)) = (&mut trouble, &listing.message) {
-            trouble.2.clone_from(text);
-        }
-        if listing.items.is_empty() {
-            let page = match trouble {
-                Some((shape, title, text, can)) => message(shape, &title, &text, can.then(again)),
-                None if listing.status == SocialStatus::Loading => loading("Loading…"),
-                None => message(empty.0, empty.1, empty.2, None),
-            };
-            self.root.append(&page);
+        let has_no_title = |launch: &Launch| launch.title_id.is_none();
+        if state.launch.as_ref().is_some_and(has_no_title) {
+            self.root.append(&message(
+                "achievements",
+                "Xbox games only",
+                "This game does not say which Xbox title it is.",
+                None,
+            ));
             return;
         }
-        let top = column(6);
-        top.set_margin_top(12);
-        top.set_margin_bottom(10);
-        top.set_margin_start(16);
-        top.set_margin_end(16);
-        head(&top);
-        if trouble.is_some() || listing.stale {
-            let why = trouble.map_or_else(|| "Not up to date".into(), |(_, title, _, _)| title);
-            let when = listing
+        let known = &state.achievements;
+        let mut trouble = trouble(&known.status);
+        if let (Some(trouble), Some(text)) = (&mut trouble, &known.message) {
+            trouble.2.clone_from(text);
+        }
+        if known.items.is_empty() {
+            let again = || {
+                let refresh = Request::Refresh(List::Achievements);
+                action("Try again", acts, Act::Request(refresh))
+            };
+            self.root.append(&match trouble {
+                Some((shape, title, text, can)) => message(shape, title, &text, can.then(again)),
+                None if known.status == SocialStatus::Loading => loading("Loading…"),
+                None => message(
+                    "achievements",
+                    "No achievements",
+                    "This game does not have any.",
+                    None,
+                ),
+            });
+            return;
+        }
+        let top = heading(&known.items);
+        if trouble.is_some() || known.stale {
+            let why = trouble.map_or("Not up to date", |(_, title, _, _)| title);
+            let when = known
                 .as_of
                 .map_or(String::new(), |at| format!(" · from {}", ago(at)));
             top.append(&wrapped(&format!("{why}{when}"), "note"));
@@ -900,16 +898,10 @@ impl Page {
         self.root.append(&top);
         let line = gtk::Box::builder().css_classes(["line"]).build();
         self.root.append(&line);
-        let list = column(0);
-        list.set_margin_start(6);
-        list.set_margin_end(6);
-        list.set_margin_top(4);
-        list.set_margin_bottom(6);
-        rows(&list);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&list)
+            .child(&achievement_rows(&known.items, pictures))
             .focusable(false)
             .build();
         self.root.append(&scroll);
@@ -925,96 +917,53 @@ impl Page {
     }
 }
 
-/// One line of a list. It takes the focus so that a controller can scroll.
-fn list_row(accessible: &str) -> gtk::Box {
-    let line = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(12)
-        .css_classes(["row"])
-        .focusable(true)
-        .accessible_role(gtk::AccessibleRole::ListItem)
-        .build();
-    name(&line, accessible);
-    line
+/// How many there are and are done.
+fn heading(items: &[Achievement]) -> gtk::Box {
+    let done = items.iter().filter(|item| item.unlocked);
+    let earned: u64 = done.clone().map(|item| item.gamerscore).sum();
+    let possible: u64 = items.iter().map(|item| item.gamerscore).sum();
+    let done = done.count();
+    let top = column(6);
+    top.set_margin_top(12);
+    top.set_margin_bottom(10);
+    top.set_margin_start(16);
+    top.set_margin_end(16);
+    let line = row(8);
+    let count = label(&format!("{done} of {} unlocked", items.len()), "strong");
+    count.set_hexpand(true);
+    line.append(&count);
+    line.append(&label(
+        &format!("{earned} / {possible} Gamerscore"),
+        "quiet",
+    ));
+    top.append(&line);
+    top.append(&bar(done as f64 / items.len() as f64));
+    top
 }
 
-fn more(list: &gtk::Box, count: usize) {
-    if count > MAX_ROWS {
-        let rest = label(&format!("And {} more", count - MAX_ROWS), "note");
+fn achievement_rows(items: &[Achievement], pictures: &Pictures) -> gtk::Box {
+    let rows = column(0);
+    rows.set_margin_start(6);
+    rows.set_margin_end(6);
+    rows.set_margin_top(4);
+    rows.set_margin_bottom(6);
+    // Nearest to done first, then the locked ones, then the rest.
+    let mut sorted: Vec<_> = items.iter().collect();
+    sorted.sort_by_key(|item| {
+        let percent = item.progress.as_ref().map_or(0, |p| p.percent.min(100));
+        (item.unlocked, item.secret, 100 - percent)
+    });
+    for item in sorted.into_iter().take(MAX_ROWS) {
+        rows.append(&achievement_row(item, pictures));
+    }
+    if items.len() > MAX_ROWS {
+        let rest = label(&format!("And {} more", items.len() - MAX_ROWS), "note");
         rest.set_margin_start(10);
         rest.set_margin_top(6);
         rest.set_margin_bottom(6);
-        list.append(&rest);
+        rows.append(&rest);
     }
-}
-
-pub struct Achievements(Page);
-
-impl Achievements {
-    pub fn new() -> Self {
-        Achievements(Page::new(List::Achievements))
-    }
-
-    pub fn root(&self) -> &gtk::Box {
-        &self.0.root
-    }
-
-    pub fn render(&self, state: &State, acts: &Acts, pictures: &Pictures) {
-        if state
-            .launch
-            .as_ref()
-            .is_some_and(|launch| launch.title_id.is_none())
-        {
-            clear(&self.0.root);
-            self.0.root.append(&message(
-                "achievements",
-                "Xbox games only",
-                "This game does not say which Xbox title it is.",
-                None,
-            ));
-            return;
-        }
-        let listing = &state.achievements;
-        let items = &listing.items;
-        let done = items.iter().filter(|item| item.unlocked);
-        let earned: u64 = done.clone().map(|item| item.gamerscore).sum();
-        let possible: u64 = items.iter().map(|item| item.gamerscore).sum();
-        let done = done.count();
-        let empty = (
-            "achievements",
-            "No achievements",
-            "This game does not have any.",
-        );
-        self.0.show(
-            listing,
-            acts,
-            empty,
-            |top| {
-                let line = row(8);
-                let count = label(&format!("{done} of {} unlocked", items.len()), "strong");
-                count.set_hexpand(true);
-                line.append(&count);
-                line.append(&label(
-                    &format!("{earned} / {possible} Gamerscore"),
-                    "quiet",
-                ));
-                top.append(&line);
-                top.append(&bar(done as f64 / items.len() as f64));
-            },
-            |list| {
-                // Nearest to done first, then the locked ones, then the rest.
-                let mut sorted: Vec<_> = items.iter().collect();
-                sorted.sort_by_key(|item| {
-                    let percent = item.progress.as_ref().map_or(0, |p| p.percent.min(100));
-                    (item.unlocked, item.secret, 100 - percent)
-                });
-                for item in sorted.into_iter().take(MAX_ROWS) {
-                    list.append(&achievement_row(item, pictures));
-                }
-                more(list, items.len());
-            },
-        );
-    }
+    rows
 }
 
 fn bar(share: f64) -> gtk::ProgressBar {
@@ -1037,7 +986,18 @@ fn achievement_title(item: &Achievement) -> &str {
 fn achievement_row(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     let title = achievement_title(item);
     let state = if item.unlocked { "unlocked" } else { "locked" };
-    let line = list_row(&format!("{title}, {state}, {} Gamerscore", item.gamerscore));
+    // It takes the focus so that a controller can scroll.
+    let line = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .css_classes(["row"])
+        .focusable(true)
+        .accessible_role(gtk::AccessibleRole::ListItem)
+        .build();
+    name(
+        &line,
+        &format!("{title}, {state}, {} Gamerscore", item.gamerscore),
+    );
     line.append(&tile(item, pictures));
     let text = column(2);
     text.set_hexpand(true);
@@ -1133,130 +1093,36 @@ pub fn unlock_notice(item: &Achievement, pictures: &Pictures) -> gtk::Box {
     line
 }
 
-pub struct Friends(Page);
+/// Friends while there is nobody's to show. The rest of it is in
+/// [`crate::people`].
+pub struct Friends {
+    pub root: gtk::Box,
+}
 
 impl Friends {
     pub fn new() -> Self {
-        Friends(Page::new(List::Friends))
+        Friends { root: column(0) }
     }
 
-    pub fn root(&self) -> &gtk::Box {
-        &self.0.root
+    pub fn render(&self, state: &State, acts: &Acts) {
+        clear(&self.root);
+        let sign_in = |text| message("account", "Sign in to see this", text, None);
+        self.root.append(&match state.nobody {
+            Nobody::Loading => loading("Loading…"),
+            Nobody::SignedOut => sign_in(Failure::SignedOut.message()),
+            Nobody::NotSignedIn => sign_in("No Xbox account is signed in to Ferestre."),
+            Nobody::Unreadable => message(
+                "warning",
+                "Friends can't be shown now",
+                "Ferestre's accounts could not be read.",
+                Some(action(
+                    "Try again",
+                    acts,
+                    Act::Request(Request::Refresh(List::Friends)),
+                )),
+            ),
+        });
     }
-
-    pub fn render(&self, state: &State, acts: &Acts, pictures: &Pictures) {
-        let items = &state.friends.items;
-        let group = |wanted| -> Vec<_> {
-            let theirs = items.iter().filter(|friend| presence(friend) == wanted);
-            theirs.collect()
-        };
-        let online = group(Presence::Online);
-        let (away, others) = (group(Presence::Away), group(Presence::NotOnline));
-        let empty = (
-            "friends",
-            "No friends on the list yet",
-            "Add some in the Xbox app or on its site.",
-        );
-        self.0.show(
-            &state.friends,
-            acts,
-            empty,
-            |top| {
-                let text = format!("{} of {} online", online.len(), items.len());
-                top.append(&label(&text, "strong"));
-            },
-            |list| {
-                let mut left = MAX_ROWS;
-                for (title, group) in [
-                    ("ONLINE", &online),
-                    ("AWAY", &away),
-                    ("NOT ONLINE", &others),
-                ] {
-                    if group.is_empty() || left == 0 {
-                        continue;
-                    }
-                    let head = label(&format!("{title} ({})", group.len()), "section");
-                    head.set_margin_start(10);
-                    head.set_margin_top(8);
-                    head.set_margin_bottom(4);
-                    list.append(&head);
-                    for friend in group.iter().take(left) {
-                        list.append(&friend_row(friend, pictures));
-                    }
-                    left = left.saturating_sub(group.len());
-                }
-                more(list, items.len());
-            },
-        );
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Presence {
-    Online,
-    /// Signed in, and not there.
-    Away,
-    /// Or not shared.
-    NotOnline,
-}
-
-fn presence(friend: &Friend) -> Presence {
-    match friend.state.as_deref() {
-        Some(state) if state.eq_ignore_ascii_case("away") => Presence::Away,
-        Some(state) if !state.eq_ignore_ascii_case("offline") => Presence::Online,
-        _ => Presence::NotOnline,
-    }
-}
-
-fn friend_row(friend: &Friend, pictures: &Pictures) -> gtk::Box {
-    let playing = friend.playing.first();
-    let about = match (friend.state.as_deref(), playing) {
-        (None, _) => "Status not shared".to_string(),
-        (Some(_), Some(playing)) => {
-            let game = playing.name.as_deref().unwrap_or("Playing");
-            match playing.rich_presence.as_deref() {
-                Some(more) if !more.is_empty() && more != game => format!("{game} · {more}"),
-                _ => game.to_string(),
-            }
-        }
-        (Some(state), None) => state.to_string(),
-    };
-    let presence = presence(friend);
-    // The dot says it too, but only to the eye.
-    let state = match (presence, playing) {
-        (Presence::Online, Some(_)) => ", online",
-        (Presence::Away, Some(_)) => ", away",
-        _ => "",
-    };
-    let line = list_row(&format!("{}{state}, {about}", friend.gamertag));
-    let face = gtk::Overlay::new();
-    let letter = friend.gamertag.chars().next().unwrap_or('?');
-    let initial = label(&letter.to_uppercase().to_string(), "face");
-    initial.set_xalign(0.5);
-    face.set_child(Some(&initial));
-    if let Some(url) = &friend.picture {
-        face.add_overlay(&pictures.of(url, Place::Face));
-    }
-    face.set_valign(gtk::Align::Center);
-    let dot = gtk::Box::builder()
-        .css_classes(["dot"])
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::End)
-        .build();
-    match presence {
-        Presence::Online => dot.add_css_class("online"),
-        Presence::Away => dot.add_css_class("away"),
-        Presence::NotOnline => {}
-    }
-    face.add_overlay(&dot);
-    line.append(&face);
-    let text = column(1);
-    text.set_hexpand(true);
-    text.set_valign(gtk::Align::Center);
-    text.append(&label(&friend.gamertag, "strong"));
-    text.append(&label(&about, "quiet"));
-    line.append(&text);
-    line
 }
 
 // Chat.
@@ -1532,27 +1398,9 @@ mod tests {
             SocialStatus::TooOld,
             SocialStatus::Throttled { retry_after_s: 90 },
         ] {
-            for list in [List::Friends, List::Achievements] {
-                let (_, title, text, _) = trouble(&status, list).unwrap();
-                assert!(!title.is_empty() && !text.is_empty());
-            }
+            let (_, title, text, _) = trouble(&status).unwrap();
+            assert!(!title.is_empty() && !text.is_empty());
         }
-        assert!(trouble(&SocialStatus::Ready, List::Friends).is_none());
-    }
-
-    #[test]
-    fn only_those_who_are_there_count_as_online() {
-        let friend = |state: Option<&str>| Friend {
-            state: state.map(Into::into),
-            ..Friend::default()
-        };
-        for (state, wanted) in [
-            (Some("Online"), Presence::Online),
-            (Some("Away"), Presence::Away),
-            (Some("Offline"), Presence::NotOnline),
-            (None, Presence::NotOnline),
-        ] {
-            assert_eq!(presence(&friend(state)), wanted, "{state:?}");
-        }
+        assert!(trouble(&SocialStatus::Ready).is_none());
     }
 }

@@ -48,17 +48,21 @@ HERON, OWL, LAMP, BOATS, MILES = ART = [
     f'https://pictures.example/{name}.png' for name in ('heron', 'owl', 'lamp', 'boats', 'miles')]
 COLOURS = dict(zip(ART, ((196, 32, 160), (236, 140, 24), (240, 208, 40), (24, 150, 190), (120, 80, 220))))
 
+
+def friend(number, tag, state='Offline', presence='Last seen 2h ago: Home', **more):
+    return {'xuid': f'25000000000{number:05}', 'gamertag': tag, 'friend': True, 'state': state, 'presence': presence,
+            **more}
+
+
 FRIENDS = [
-    {'gamertag': 'Cobalt Heron', 'favorite': True, 'state': 'Online', 'picture': HERON,
-     'playing': [{'name': 'Harbour Lights', 'device': 'Scarlett', 'rich_presence': 'Night shift, day 12'}]},
-    {'gamertag': 'MarmaladeOwl', 'state': 'Online', 'picture': OWL,
-     'playing': [{'name': 'Tin Rockets', 'device': 'WindowsOneCore'}]},
-    {'gamertag': 'a very long gamertag that will not fit', 'state': 'Online',
-     'playing': [{'name': 'The Extraordinarily Long Voyage of the Good Ship Persistence: Definitive Edition'}]},
-    {'gamertag': 'Quiet Fern', 'state': 'Away', 'picture': 'https://pictures.example/gone.png'},
-    {'gamertag': 'Ștefan 猫', 'state': 'Offline'},
-    {'gamertag': 'Old Lantern \U0001f3ee', 'state': 'Offline'},
-    {'gamertag': 'Hidden Person'},
+    friend(1, 'Cobalt Heron', 'Online', 'Harbour Lights: Night shift, day 12', favorite=True, picture=HERON),
+    friend(2, 'MarmaladeOwl', 'Online', 'Tin Rockets', picture=OWL),
+    friend(3, 'a very long gamertag that will not fit', 'Online',
+           'The Extraordinarily Long Voyage of the Good Ship Persistence: Definitive Edition'),
+    friend(4, 'Quiet Fern', 'Away', 'Home', picture='https://pictures.example/gone.png'),
+    friend(5, 'Ștefan 猫'),
+    friend(6, 'Old Lantern \U0001f3ee'),
+    friend(7, 'Hidden Person', None, None),
 ]
 ACHIEVEMENTS = [
     {'id': '1', 'name': 'First Light', 'description': 'Light the harbour lamp.', 'gamerscore': 10, 'icon': LAMP,
@@ -81,9 +85,14 @@ def listing(status='ready', items=(), **more):
     return dict({'status': status, 'items': list(items), 'as_of': now() - 30 if items else None}, **more)
 
 
+def people(items=FRIENDS, status='Ready', **more):
+    """What the worker of Friends says of them, in its own words."""
+    return {'support': 'Ready', 'player': 'Cobalt Heron', 'friends': listing(status, items, **more)}
+
+
 READY = {
     'audio': {'status': 'ready', 'volume': .8, 'muted': False},
-    'friends': listing(items=FRIENDS), 'achievements': listing(items=ACHIEVEMENTS),
+    'people': people(), 'achievements': listing(items=ACHIEVEMENTS),
     'battery': [82, True], 'played-s': 4980, 'player-name': 'Cobalt Heron',
 }
 
@@ -400,6 +409,13 @@ TROUBLE = {
     'loading': 'loading', 'empty': 'ready', 'offline': 'offline', 'sign-in': 'sign-in-needed',
     'refused': 'refused', 'failed': 'failed', 'wait': {'throttled': {'retry_after_s': 95}},
 }
+# The same in Friends. Where it is about nobody the bar itself says why.
+FRIENDLESS = {
+    'loading': {'nobody': 'loading'}, 'empty': {'people': people(())},
+    'offline': {'people': people((), 'Offline', failure='network')}, 'sign-in': {'nobody': 'not-signed-in'},
+    'refused': {'people': people((), 'Refused', failure='forbidden')}, 'failed': {'nobody': 'unreadable'},
+    'wait': {'people': people((), {'Throttled': {'retry_after_s': 95}}, failure='throttled')},
+}
 AUDIO = {
     'loading': None, 'empty': 'no-match', 'offline': 'ambiguous',
     'refused': {'unavailable': 'No PipeWire sound server answers.'},
@@ -442,7 +458,7 @@ def shots(rig):
         rig.shot('all')
     each('ready', ALL)
     # Other scripts and emoji, which take fonts of their own.
-    rig.state(friends=listing(items=[dict(friend, state='Online') for friend in FRIENDS[4:6]]))
+    rig.state(people=people([dict(one, state='Online', presence='Home') for one in FRIENDS[4:6]]))
     rest(1)
     each('names', ['Friends'])
     rig.state(**READY)
@@ -450,17 +466,17 @@ def shots(rig):
         few(rig, compact)
         return
     aside = rig.frames.path.with_name('frames-aside')
-    for name, status in TROUBLE.items():
+    for number, (name, status) in enumerate(TROUBLE.items(), 0x10):
         # Once without a frame counter, as in a game with anti-cheat.
         if name == 'empty':
             rig.frames.path.rename(aside)
         elif aside.exists():
             aside.rename(rig.frames.path)
         # Without the launch the earlier data stays, so start from nothing.
-        rig.launch(id=f'{len(name):016}')
+        rig.launch(id=f'{number:016x}')
         why = {'message': 'Its answer made no sense.'} if name == 'failed' else {}
-        update = {'played-s': 4980, 'player-name': 'Cobalt Heron', 'friends': listing(status, **why),
-                  'achievements': listing(status, **why), 'battery': [9, False]}
+        update = {'played-s': 4980, 'player-name': 'Cobalt Heron', 'achievements': listing(status, **why),
+                  'battery': [9, False], **FRIENDLESS[name]}
         if AUDIO.get(name):
             update['audio'] = {'status': AUDIO[name]}
         rig.state(**update)
@@ -474,7 +490,7 @@ def shots(rig):
              if name in AUDIO else ('Friends', 'Achievements'))
     # An older client: both lists have no place on the bar, which gets shorter.
     rig.launch(id='00000000000000ab')
-    rig.state(friends=listing('too-old'), achievements=listing('too-old'))
+    rig.state(people={'support': 'TooOld'}, achievements=listing('too-old'))
     rig.close()
     rig.open()
     rig.tab('Settings')
@@ -485,7 +501,7 @@ def shots(rig):
     rig.launch(id='00000000000000aa')
     rig.close()
     rig.open()
-    rig.state(**dict(READY, friends=listing('offline', FRIENDS, stale=True, as_of=now() - 4000),
+    rig.state(**dict(READY, people=people(status='Offline', failure='network', stale=True, as_of=now() - 4000),
                      achievements=listing({'throttled': {'retry_after_s': 30}}, ACHIEVEMENTS, stale=True,
                                           as_of=now() - 300),
                      audio={'status': 'ready', 'volume': 1.3, 'muted': True}))

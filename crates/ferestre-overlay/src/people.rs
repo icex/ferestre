@@ -761,8 +761,8 @@ fn day(at: &glib::DateTime) -> String {
     }
 }
 
-/// Whether this widget is for what the model says. Without a client for it, or
-/// without a Player, the older list says so.
+/// Whether there is something to draw. Without a client for it Friends is left
+/// out, and without a Player [`crate::widgets::Friends`] says so.
 pub fn is_for(view: &View) -> bool {
     !matches!(
         view.support,
@@ -2584,7 +2584,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_client_and_no_player_have_the_older_list() {
+    fn an_old_client_and_no_player_have_nothing_to_draw() {
         for (support, own) in [
             (Support::Asking, true),
             (Support::Ready, true),

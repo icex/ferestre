@@ -1,13 +1,13 @@
 #!/bin/sh
-# A stand-in for the Xodus client's friends and achievements commands, for the
-# tests of `bar::social` and tests/overlay_checks.py. A test links to it from a
-# folder of its own, and the files there say what to answer:
+# A stand-in for the Xodus client's achievements commands, for the tests of
+# `bar::social` and tests/overlay_checks.py. A test links to it from a folder of
+# its own, and the files there say what to answer:
 #
 #   capabilities   what account-profiles lists; none: a client without the
 #                  command
 #   profiles       the Players it lists; none: nobody
 #   default        which of them is its own account, as JSON; none: no one
-#   friends, list  the answer of that command; "hang" never answers
+#   list           the answer of that command; "hang" never answers
 #   list-wait      seconds that list takes to give the answer it had at first
 #   watch          the first lines of the watch; the ones added later follow
 #   watch-exit     make the watch end by itself, with this status
@@ -19,7 +19,7 @@
 # program in FERESTRE_TEST_XODUS the client answers them itself, see
 # real-social-client.py.
 #
-# friends-PLAYER, list-TITLE and watch-TITLE are for that one alone.
+# list-TITLE and watch-TITLE are for that one alone.
 #
 # Every call goes to "calls".
 dir=$(dirname "$0")
@@ -56,7 +56,6 @@ case "$1 $3 $4" in
     [ -z "$FERESTRE_TEST_XODUS" ] || social=real-social-client.py
     exec "$(dirname "$(readlink -f "$0")")/$social" "$dir" "$@"
     ;;
-"--profile friends "*) answer "$(of friends "$2")" ;;
 "--profile achievements list")
     if [ -e "$dir/list-wait" ]; then
         cp "$dir/list" "$dir/list-then"

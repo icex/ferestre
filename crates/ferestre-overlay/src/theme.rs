@@ -99,16 +99,12 @@ label { color: inherit; }
 .row:hover { background: rgba(255, 255, 255, 0.05); }
 .panel .row:focus { outline-offset: -2px; background: rgba(255, 255, 255, 0.07); }
 .face { background: #4a4a50; color: #f3f3f4; border-radius: 18px; min-width: 36px; min-height: 36px; font-weight: 700; }
-.face.done { background: @bar_accent; color: #161617; }
 .photo { border-radius: 18px; }
 .tile, .art { border-radius: 6px; min-width: 104px; min-height: 58px; background: #4a4a50; }
 .tile.done { background: @bar_accent; color: #161617; }
 .art { background: #1c1c1e; }
 .art.locked { filter: saturate(0.75) brightness(0.82); }
 .lock { min-width: 20px; min-height: 20px; border-radius: 10px; margin: 4px; background: rgba(18, 18, 20, 0.85); }
-.dot { min-width: 10px; min-height: 10px; border-radius: 7px; background: #8a8a8f; border: 2px solid #262628; }
-.dot.online { background: #6ccb5f; }
-.dot.away { background: #f0b429; }
 
 .own { padding: 10px 8px 8px 16px; }
 .badge { min-width: 16px; min-height: 16px; border-radius: 10px; border: 2px solid #262628; margin: 0 -4px -4px 0; }

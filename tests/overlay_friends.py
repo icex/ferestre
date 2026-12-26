@@ -34,15 +34,13 @@ class Friends:
                  player=ANNA, change=None):
         self.rig, self.tree, self.name = rig, Tree(), name
         self.client = Client(rig.runtime / f'client-{name}')
-        self.client.knows('friends-v1', 'achievements-v1', 'social-v2', 'send-message-v1')
-        subprocess.run([str((self.client.dir / 'xodus-cli').resolve().with_name('fake-social-v2.py')),
-                        str(self.client.dir), '--init'], check=True)
+        self.client.knows('achievements-v1', 'social-v2', 'send-message-v1')
+        self.change, self.rules, self.asked = self.client.change, self.client.rules, self.client.asked
         self.root = rig.runtime / name
         pictures = self.root / 'cache/ferestre/bar-pictures'
         pictures.mkdir(parents=True, mode=0o700)
         for url in (HERON, OWL):
             draw(url, pictures / hashlib.sha256(url.encode()).hexdigest(), 100)
-        self.change(ANNA, lambda me: (me['people'][0].update(picture=HERON), me['people'][1].update(picture=OWL)))
         if change:
             self.change(player, change)
         self.pages = self.root / 'pages'
@@ -73,20 +71,6 @@ class Friends:
 
     def opened_pages(self):
         return self.pages.read_text().splitlines() if self.pages.exists() else []
-
-    def change(self, player, how):
-        path = self.client.dir / 'world.json'
-        world = json.loads(path.read_text())
-        how(world[player])
-        self.client.set('world.json', world)
-
-    def rules(self, **rules):
-        self.client.set('social.json', {name.replace('_', '-'): rule for name, rule in rules.items()})
-
-    def asked(self, command=None, player=None):
-        path = self.client.dir / 'asked'
-        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        return [line for line in lines if command in (None, line[2]) and player in (None, line[1])]
 
     def open(self):
         toggle(self.rig, self.env)
@@ -131,10 +115,10 @@ class Friends:
         self.rig.pad.press('right' if to == 'Chats' else 'left', 'a')
 
     def sees(self, words, timeout=8):
-        return soon(lambda: any(words in (name or '') for name in self.tree.names()), timeout)
+        return soon(lambda: self.tree.says(words), timeout)
 
     def misses(self, words):
-        return soon(lambda: not any(words in (name or '') for name in self.tree.names()), 4)
+        return soon(lambda: not self.tree.says(words), 4)
 
 
 def shots(rig):

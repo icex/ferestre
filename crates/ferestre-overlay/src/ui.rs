@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use ferestre_core::bar::social::people::Support;
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 
@@ -181,9 +182,9 @@ pub struct Ui {
     audio: Rc<widgets::Audio>,
     performance: Rc<widgets::Performance>,
     achievements: widgets::Achievements,
-    friends: widgets::Friends,
-    /// Friends with a client that can do more than list them.
+    /// Friends, and what is there while it has nobody's.
     people: Rc<People>,
+    friends: widgets::Friends,
     pub pictures: Rc<Pictures>,
     chat_room: widgets::ChatRoom,
     settings: widgets::Settings,
@@ -221,7 +222,7 @@ impl Ui {
         let people = People::new(&acts, &pictures);
         let friends_body = widgets::column(0);
         for body in [
-            friends.root().upcast_ref::<gtk::Widget>(),
+            friends.root.upcast_ref::<gtk::Widget>(),
             people.root.upcast_ref(),
         ] {
             body.set_vexpand(true);
@@ -232,7 +233,7 @@ impl Ui {
             (Kind::Session, session.root.clone()),
             (Kind::Audio, audio.root.clone()),
             (Kind::Performance, performance.root.clone()),
-            (Kind::Achievements, achievements.root().clone()),
+            (Kind::Achievements, achievements.root.clone()),
             (Kind::Friends, friends_body),
             (Kind::Chat, chat_room.root.clone()),
             (Kind::Settings, settings.root.clone()),
@@ -508,12 +509,12 @@ impl Ui {
 
     // What is on screen.
 
-    /// Whether Friends is the one with chats and more.
+    /// Whether Friends has somebody's to show.
     fn has_people(&self) -> bool {
         has_people(&self.state.borrow())
     }
 
-    /// Whether the player is in that one.
+    /// Whether the player is in it then.
     fn in_people(&self) -> bool {
         self.region() == Some(Region::Widget(Kind::Friends)) && self.has_people()
     }
@@ -522,13 +523,11 @@ impl Ui {
     /// the bar then.
     fn is_left_out(&self, kind: Kind) -> bool {
         let state = self.state.borrow();
-        let status = match kind {
-            Kind::Friends if has_people(&state) => return false,
-            Kind::Friends => &state.friends.status,
-            Kind::Achievements => &state.achievements.status,
-            _ => return false,
-        };
-        *status == SocialStatus::TooOld
+        match kind {
+            Kind::Friends => state.has_no_friends,
+            Kind::Achievements => state.achievements.status == SocialStatus::TooOld,
+            _ => false,
+        }
     }
 
     /// The widgets on the page now, in the order of the bar.
@@ -932,6 +931,7 @@ impl Ui {
             // Nothing of one game may be shown for another.
             *state = State {
                 battery: state.battery,
+                has_no_friends: state.has_no_friends,
                 ..State::default()
             };
             touched.extend(Kind::ALL);
@@ -958,16 +958,22 @@ impl Ui {
             state.audio = update.audio;
             touched.push(Kind::Audio);
         }
-        if let Some(friends) = update.friends.filter(|list| *list != state.friends) {
-            state.friends = friends;
+        if let Some(nobody) = update.nobody.filter(|nobody| *nobody != state.nobody) {
+            state.nobody = nobody;
             touched.push(Kind::Friends);
         }
         if update.people_gone {
             state.people = None;
             touched.push(Kind::Friends);
         }
-        if update.people.is_some() {
-            state.people = update.people;
+        if let Some(view) = update.people {
+            match view.support {
+                Support::TooOld => state.has_no_friends = true,
+                Support::Ready => state.has_no_friends = false,
+                // The client has not answered, or was not asked.
+                Support::Asking | Support::Trouble(_) => {}
+            }
+            state.people = Some(view);
             touched.push(Kind::Friends);
         }
         if let Some(list) = update
@@ -1086,10 +1092,10 @@ impl Ui {
             Kind::Friends => {
                 let people = state.people.as_ref().filter(|_| has_people(&state));
                 self.people.root.set_visible(people.is_some());
-                self.friends.root().set_visible(people.is_none());
+                self.friends.root.set_visible(people.is_none());
                 match people {
                     Some(view) => self.people.render(view, self.people_seen()),
-                    None => self.friends.render(&state, &self.acts, &self.pictures),
+                    None => self.friends.render(&state, &self.acts),
                 }
             }
             Kind::Chat => {
@@ -1210,8 +1216,8 @@ impl Ui {
             (List::Friends, Kind::Friends),
             (List::Achievements, Kind::Achievements),
         ] {
-            let other = kind == Kind::Friends && self.has_people();
-            let on = self.is_watched(kind) && !other;
+            let has_own = kind == Kind::Friends && self.has_people();
+            let on = self.is_watched(kind) && !has_own;
             (self.acts)(Act::Request(Request::Watch(list, on)));
         }
         self.people.watch(self.people_seen());
@@ -1219,7 +1225,7 @@ impl Ui {
 
     fn people_seen(&self) -> Seen {
         match (self.is_watched(Kind::Friends), self.shown.get()) {
-            // Also before it is known which of the two it is.
+            // Also before it is known whether there is somebody's.
             (true, true) => Seen::Open,
             (true, false) => Seen::Pinned,
             _ => Seen::No,
@@ -2071,7 +2077,7 @@ impl Ui {
     }
 }
 
-/// Whether there is a client for the Friends widget with everything in it.
+/// Whether Friends has somebody's to show.
 fn has_people(state: &State) -> bool {
     let people = state.people.as_ref();
     people.is_some_and(|view| people::is_for(view))

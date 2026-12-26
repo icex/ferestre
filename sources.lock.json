@@ -3,7 +3,7 @@
   "components": {
     "xodus": {
       "repository": "https://github.com/icex/xodus.git",
-      "commit": "d01a5507b806be155c82d7f9ef6b6b95e15e62e6",
+      "commit": "b8b0989960e62c9a2211c5e9bd6ffe4bef57cd89",
       "upstream": "https://github.com/xodus-gaming/xodus.git",
       "upstream_commit": "4ba69362e263ac065151a8f5a7e6bcbe2865f4e0",
       "modified_paths": [
@@ -26,8 +26,6 @@
         "crates/xodus-cli/src/commands/achievements/tests.rs",
         "crates/xodus-cli/src/commands/collections.rs",
         "crates/xodus-cli/src/commands/download.rs",
-        "crates/xodus-cli/src/commands/friends.rs",
-        "crates/xodus-cli/src/commands/friends/tests.rs",
         "crates/xodus-cli/src/commands/login.rs",
         "crates/xodus-cli/src/commands/messages.rs",
         "crates/xodus-cli/src/commands/messages/tests.rs",

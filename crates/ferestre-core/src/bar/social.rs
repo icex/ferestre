@@ -1,28 +1,24 @@
-//! Friends and achievements for the bar, read by the Xodus client.
+//! Achievements for the bar, read by the Xodus client. [`people`] has the friends
+//! and their chats, for the bar and the main window.
 //!
-//! Like `presence`, this never holds a token: it runs the client's `friends`
-//! and `achievements` commands for the Player a game was started with, and
-//! reads the JSON they write. One [`Social`] belongs to one launch and has one
-//! worker. States go out through a callback, commands come in through
-//! [`Social::send`].
+//! Like `presence`, this never holds a token: it runs the client's
+//! `achievements` commands for the Player a game was started with, and reads the
+//! JSON they write. One [`Social`] belongs to one launch and has one worker.
+//! States go out through a callback, commands come in through [`Social::send`].
 //!
-//! The lists are read once when the game starts, with their pictures
-//! ([`pictures`]), so that they are there when somebody looks, and after that
-//! only while their widget is shown. The last ones are kept on the disk
-//! ([`saved`]) and shown until then. Neither is read sooner than Xbox allows: a
-//! `refresh_after` or `retry_after` is kept even when the widget is closed and
-//! opened again, or another game of the same Player starts. `achievements
-//! watch` is different. It runs from the start of the game to its end, because
-//! its first read is what tells a new unlock from an old one. The list and the
-//! start of a watch keep to a wait the watch was given. A watch that already
-//! runs has a pace of its own, and is not told of a wait the list was given.
+//! The list is read once when the game starts, with its pictures ([`pictures`]),
+//! so that it is there when somebody looks, and after that only while its widget
+//! is shown. The last one is kept on the disk ([`saved`]) and shown until then.
+//! It is not read sooner than Xbox allows: a `retry_after` is kept even when the
+//! widget is closed and opened again, or another game of the same Player starts.
+//! `achievements watch` is different. It runs from the start of the game to its
+//! end, because its first read is what tells a new unlock from an old one. The
+//! list and the start of a watch keep to a wait the watch was given. A watch that
+//! already runs has a pace of its own, and is not told of a wait the list was
+//! given.
 //!
-//! "Try again" ([`SocialCommand::RefreshFriends`]) cuts short only the waits
+//! "Try again" ([`SocialCommand::RefreshAchievements`]) cuts short only the waits
 //! this module chose by itself after a failure.
-//!
-//! A client with [`people::CAPABILITY`] can do more with friends. [`people`]
-//! has that, for the bar and the main window. The list here is then read only
-//! while it is shown.
 //!
 //! Nothing here writes to a log. What the client says on stderr is dropped,
 //! and a field of its JSON that is not listed below is not kept.
@@ -46,8 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// What `account-profiles --json` lists for each part of this.
-pub const FRIENDS_CAPABILITY: &str = "friends-v1";
+/// What `account-profiles --json` lists for the `achievements` commands.
 pub const ACHIEVEMENTS_CAPABILITY: &str = "achievements-v1";
 
 /// Why there is no fresh answer. Down to `NotAccepting` they are the client's
@@ -198,77 +193,17 @@ pub enum Status {
 /// `items` are the last ones read. They stay through a failure, which `status`
 /// and `failure` then describe, until the Player turns out to be signed out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct FriendsState {
-    pub status: Status,
-    pub failure: Option<Failure>,
-    pub items: Vec<Friend>,
-    /// The client read only the first part of a very long list.
-    pub truncated: bool,
-    /// When `items` were read, in seconds since 1970.
-    pub as_of: Option<u64>,
-    /// `items` are older than they should be.
-    pub stale: bool,
-}
-
-impl FriendsState {
-    pub fn online(&self) -> usize {
-        self.items.iter().filter(|f| f.is_online()).count()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Online {
-    Online,
-    Away,
-    Offline,
-    #[serde(other)]
-    Unknown,
-}
-
-/// A field Xbox did not give is `None`. No `state` is not the same as offline:
-/// the person's privacy settings may hide it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Friend {
-    #[serde(deserialize_with = "text")]
-    pub gamertag: Option<String>,
-    #[serde(deserialize_with = "address")]
-    pub picture: Option<String>,
-    pub favorite: Option<bool>,
-    pub follows_you: Option<bool>,
-    pub state: Option<Online>,
-    pub playing: Vec<Playing>,
-}
-
-impl Friend {
-    pub fn is_online(&self) -> bool {
-        matches!(self.state, Some(Online::Online | Online::Away))
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Playing {
-    #[serde(deserialize_with = "text")]
-    pub title_id: Option<String>,
-    #[serde(deserialize_with = "text")]
-    pub name: Option<String>,
-    #[serde(deserialize_with = "text")]
-    pub device: Option<String>,
-    #[serde(deserialize_with = "text")]
-    pub rich_presence: Option<String>,
-}
-
-/// See [`FriendsState`] for what the shared fields mean.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AchievementsState {
     pub status: Status,
     pub failure: Option<Failure>,
     pub items: Vec<Achievement>,
     pub unlocked: u32,
     pub gamerscore: Gamerscore,
+    /// The client read only the first part of a very long list.
     pub truncated: bool,
+    /// When `items` were read, in seconds since 1970.
     pub as_of: Option<u64>,
+    /// `items` are older than they should be.
     pub stale: bool,
     /// New unlocks are being reported.
     pub watching: bool,
@@ -339,7 +274,6 @@ pub struct AchievementUnlocked {
 pub enum Update {
     /// What the client calls the Player: their gamertag.
     Player(String),
-    Friends(FriendsState),
     Achievements(AchievementsState),
     Unlocked(AchievementUnlocked),
     /// What came of [`SocialCommand::Picture`]. `None`: there is none to show.
@@ -355,18 +289,13 @@ pub enum Update {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SocialCommand {
     /// Whether the widget is on screen. Showing it sends its state at once.
-    ShowFriends(bool),
     ShowAchievements(bool),
     /// The person asked to try again. It sends the state at once. A wait that
     /// Xbox asked for goes on, and it then says how long that still is.
-    RefreshFriends,
     RefreshAchievements,
     /// Get a friend's `picture` or an achievement's `icon`, [`FACE_PX`] or
     /// [`ICON_PX`] wide, from the disk or from its host.
-    Picture {
-        url: String,
-        px: u32,
-    },
+    Picture { url: String, px: u32 },
     /// The Player signs out: [`forget`] was called, and this launch is done
     /// with them.
     SignedOut,
@@ -476,8 +405,6 @@ impl Timing {
 }
 
 const THROTTLE_FALLBACK: u64 = 300;
-/// Friends are not read more often than this, whatever the client says.
-const FRIENDS_MIN: u64 = 30;
 /// Progress in the list. The watch reports unlocks sooner.
 const ACHIEVEMENTS_EVERY: u64 = 120;
 /// After an unlock, at the soonest.
@@ -492,7 +419,6 @@ const BACKOFF_LAST: u64 = 300;
 /// How often a list that nobody looks at is asked for.
 const TRIES_AHEAD: u32 = 5;
 /// In the Player's folder, beside a file for each title.
-const FRIENDS_FILE: &str = "friends";
 const WAIT_FILE: &str = "achievements-wait";
 const WATCH_RESTARTS: u32 = 5;
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
@@ -562,7 +488,6 @@ enum Message {
     Command(SocialCommand),
     Stop,
     Probed(Result<About, Failed>),
-    Friends(Result<Value, Failed>),
     Achievements(Result<Value, Failed>),
     /// A line of the watch with this number.
     Watch(u32, String),
@@ -826,7 +751,8 @@ impl Pace {
     fn hurry(&mut self, timing: Timing) {
         self.waiting = false;
         if !self.firm {
-            self.not_before = hurried(self.not_before, self.asked_at, timing);
+            let soon = self.asked_at.map(|at| at + timing.seconds(REFRESH_MIN));
+            self.not_before = self.not_before.min(soon);
         }
     }
 
@@ -852,41 +778,12 @@ impl Pace {
     }
 }
 
-/// When to ask again after somebody has pressed "Try again".
-fn hurried(
-    not_before: Option<Instant>,
-    asked_at: Option<Instant>,
-    timing: Timing,
-) -> Option<Instant> {
-    let soon = asked_at.map(|at| at + timing.seconds(REFRESH_MIN));
-    not_before.min(soon)
-}
-
-/// What one Player's friends commands said last, for every launch of theirs:
-/// Xbox counts the requests of the account, not of the game.
-#[derive(Clone, Default)]
-struct FriendsMemory {
-    state: FriendsState,
-    /// One of the launches is asking right now.
-    asking: bool,
-    asked_at: Option<Instant>,
-    not_before: Option<Instant>,
-    /// As in [`Pace`].
-    firm: bool,
-    old_at: Option<Instant>,
-}
-
 /// The client's program and the Player.
 type Key = (PathBuf, String);
-type Memories = BTreeMap<Key, FriendsMemory>;
-
-fn memories() -> MutexGuard<'static, Memories> {
-    static MEMORIES: Mutex<Memories> = Mutex::new(BTreeMap::new());
-    MEMORIES.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Until when the achievements service asked to be left alone, and how it said
-/// so. This too is for every launch of the Player.
+/// so. That is for every launch of the Player: Xbox counts the requests of the
+/// account, not of the game.
 #[derive(Clone, Copy)]
 struct ServiceWait {
     until: Instant,
@@ -923,13 +820,12 @@ struct Worker {
     cancelled: Arc<AtomicBool>,
     pictures: Pictures,
 
-    capabilities: Option<Vec<String>>,
+    /// The client has the `achievements` commands.
+    has_commands: bool,
     probing: bool,
     probe_at: Option<Instant>,
     probe_failures: u32,
 
-    friends: FriendsState,
-    friends_pace: Pace,
     achievements: AchievementsState,
     achievements_pace: Pace,
     /// What the watch reported. A list can be older than that.
@@ -959,12 +855,10 @@ impl Worker {
             updates,
             messages,
             cancelled: Arc::default(),
-            capabilities: None,
+            has_commands: false,
             probing: false,
             probe_at: Some(Instant::now()),
             probe_failures: 0,
-            friends: FriendsState::default(),
-            friends_pace: Pace::default(),
             achievements: AchievementsState::default(),
             achievements_pace: Pace::default(),
             new_unlocks: Vec::new(),
@@ -983,12 +877,10 @@ impl Worker {
         if !player.is_some_and(valid_profile_id) {
             worker.config.player = None;
             worker.probe_at = None;
-            worker.fail_friends(Failure::NoPlayer.into());
             if worker.config.title_id.is_some() {
                 worker.fail_achievements(Failure::NoPlayer.into());
             }
         }
-        worker.friends_pace.ahead = worker.config.player.is_some();
         worker.achievements_pace.ahead =
             worker.config.player.is_some() && worker.config.title_id.is_some();
         worker
@@ -1002,10 +894,7 @@ impl Worker {
                 self.probe_at,
                 self.watch_at,
                 self.pictures.next(),
-                self.ready(FRIENDS_CAPABILITY)
-                    .then(|| self.friends_pace.next())
-                    .flatten(),
-                self.ready(ACHIEVEMENTS_CAPABILITY)
+                self.is_ready()
                     .then(|| self.achievements_pace.next())
                     .flatten(),
             ];
@@ -1027,13 +916,9 @@ impl Worker {
         (self.updates)(Update::Finished);
     }
 
-    /// Whether there is someone to ask about and a client that can.
-    fn ready(&self, capability: &str) -> bool {
-        let title = capability != ACHIEVEMENTS_CAPABILITY || self.config.title_id.is_some();
-        let known = self.capabilities.as_ref();
-        self.config.player.is_some()
-            && title
-            && known.is_some_and(|all| all.iter().any(|c| c == capability))
+    /// Whether there is a list to ask for and a client that can.
+    fn is_ready(&self) -> bool {
+        self.has_commands && self.config.player.is_some() && self.config.title_id.is_some()
     }
 
     /// Start whatever is due.
@@ -1048,18 +933,7 @@ impl Worker {
                 probe(&client, &player, limit, cancelled)
             });
         }
-        if self.ready(FRIENDS_CAPABILITY) && self.friends_pace.due(now) && self.may_ask_friends(now)
-        {
-            self.friends_pace.asked(now);
-            let command = self.command(&["friends", "--json"]);
-            self.ask(Message::Friends, move |limit, cancelled| {
-                read(command, "friends", limit, cancelled)
-            });
-        }
-        if self.ready(ACHIEVEMENTS_CAPABILITY)
-            && self.achievements_pace.due(now)
-            && self.may_ask_achievements(now)
-        {
+        if self.is_ready() && self.achievements_pace.due(now) && self.may_ask_achievements(now) {
             self.achievements_pace.asked(now);
             self.unlocked_meanwhile = false;
             let title = self.config.title_id.clone().unwrap_or_default();
@@ -1108,14 +982,6 @@ impl Worker {
 
     fn handle(&mut self, message: Message) {
         match message {
-            Message::Command(SocialCommand::ShowFriends(shown)) => {
-                self.friends_pace.show(shown);
-                if shown {
-                    self.recall_friends();
-                    self.retry_probe();
-                    self.say_friends();
-                }
-            }
             Message::Command(SocialCommand::ShowAchievements(shown)) => {
                 self.achievements_pace.show(shown);
                 if shown {
@@ -1123,7 +989,6 @@ impl Worker {
                     self.say_achievements();
                 }
             }
-            Message::Command(SocialCommand::RefreshFriends) => self.refresh_friends(),
             Message::Command(SocialCommand::RefreshAchievements) => self.refresh_achievements(),
             Message::Command(SocialCommand::Picture { url, px }) => {
                 if let Some(path) = self.pictures.ask(&url, px) {
@@ -1137,10 +1002,8 @@ impl Worker {
                 }
             }
             // From before the Player signed out.
-            Message::Probed(_) | Message::Friends(_) | Message::Achievements(_)
-                if self.config.player.is_none() => {}
+            Message::Probed(_) | Message::Achievements(_) if self.config.player.is_none() => {}
             Message::Probed(result) => self.probed(result),
-            Message::Friends(result) => self.got_friends(result),
             Message::Achievements(result) => self.got_achievements(result),
             Message::Watch(number, line) => {
                 if self.watch.as_ref().is_some_and(|w| w.number == number) {
@@ -1179,18 +1042,11 @@ impl Worker {
                 if let Some(name) = about.name {
                     (self.updates)(Update::Player(name));
                 }
-                let lacks = |name: &str| !about.capabilities.iter().any(|c| c == name);
-                // Then `people` reads the friends before anybody looks.
-                self.friends_pace.ahead &= lacks(people::CAPABILITY);
-                let (friends, achievements) =
-                    (lacks(FRIENDS_CAPABILITY), lacks(ACHIEVEMENTS_CAPABILITY));
-                self.capabilities = Some(about.capabilities);
+                let mut listed = about.capabilities.iter();
+                self.has_commands = listed.any(|name| name == ACHIEVEMENTS_CAPABILITY);
                 self.probe_failures = 0;
-                if friends {
-                    self.fail_friends(Failure::ClientTooOld.into());
-                }
                 if self.config.title_id.is_some() {
-                    if achievements {
+                    if !self.has_commands {
                         self.fail_achievements(Failure::ClientTooOld.into());
                     } else if self.watch.is_none() && self.watch_at.is_none() {
                         self.watch_at = Some(Instant::now());
@@ -1208,8 +1064,6 @@ impl Worker {
             self.probe_failures = self.probe_failures.saturating_add(1);
             self.probe_at = Some(Instant::now() + wait);
         }
-        self.friends.status = failed.failure.status(None);
-        self.friends.failure = Some(failed.failure);
         if self.config.title_id.is_some() {
             self.achievements.status = failed.failure.status(None);
             self.achievements.failure = Some(failed.failure);
@@ -1217,12 +1071,9 @@ impl Worker {
         self.say_shown();
     }
 
-    /// To a widget that is shown. A client that is too old is said to one that
-    /// is not as well: it can be left out then.
+    /// To the widget, if it is shown. A client that is too old is said to one
+    /// that is not as well: it can be left out then.
     fn say_shown(&mut self) {
-        if self.friends_pace.shown || self.friends.status == Status::TooOld {
-            self.say_friends();
-        }
         if self.achievements_pace.shown || self.achievements.status == Status::TooOld {
             self.say_achievements();
         }
@@ -1242,17 +1093,6 @@ impl Worker {
         }
     }
 
-    fn save_friends(&mut self, new: bool) {
-        // Another launch may have read them since.
-        self.recall_friends();
-        let state = &self.friends;
-        let waits = self.friends_pace.firm && state.failure.is_some_and(Failure::passes);
-        if state.as_of.is_some() || waits {
-            let wait = self.friends_pace.asked_wait(self.timing);
-            self.save(FRIENDS_FILE, new, wait, state);
-        }
-    }
-
     fn save_achievements(&self, new: bool) {
         let title = self.config.title_id.as_deref();
         if let Some(title) = title.filter(|_| self.achievements.as_of.is_some()) {
@@ -1263,37 +1103,11 @@ impl Worker {
 
     /// What was kept the last time, to be shown until there is something newer.
     fn recall(&mut self) {
-        let Some(key) = self.key() else {
+        let (Some(player), Some(title)) = (&self.config.player, self.config.title_id.clone())
+        else {
             return;
         };
-        // This launch has just begun, so they may have signed in again since.
-        memories()
-            .retain(|of, memory| *of != key || memory.state.failure != Some(Failure::SignedOut));
-        let dir = saved::dir(&self.config.cache, &key.1);
-        if let Some((mut state, left)) = saved::read::<FriendsState>(&dir, FRIENDS_FILE) {
-            if left == 0 {
-                (state.status, state.failure) = (Status::Loading, None);
-            }
-            let mut pace = Pace::default();
-            pace.recall(left, state.as_of, self.timing);
-            let memory = FriendsMemory {
-                state,
-                not_before: pace.not_before,
-                firm: pace.firm,
-                old_at: pace.old_at,
-                ..FriendsMemory::default()
-            };
-            // Another launch of theirs, which has it, knows better.
-            memories().entry(key).or_insert(memory);
-        }
-        self.recall_friends();
-        if self.friends.as_of.is_some() {
-            self.new_friends();
-            self.say_friends();
-        }
-        let Some(title) = self.config.title_id.clone() else {
-            return;
-        };
+        let dir = saved::dir(&self.config.cache, player);
         if let Some((failure, left)) = saved::read::<Failure>(&dir, WAIT_FILE) {
             if left > 0 {
                 self.keep_service_wait(failure, left);
@@ -1317,15 +1131,8 @@ impl Worker {
         // A list that there cannot be does not begin to ask for them.
         let cannot_be =
             |failure: &Failure| matches!(failure, Failure::ClientTooOld | Failure::NoTitle);
-        let friends = self.friends.failure.filter(cannot_be);
         let achievements = self.achievements.failure.filter(cannot_be);
-        let failed = Failed::from(Failure::SignedOut);
-        self.fail_friends(failed);
-        self.fail_achievements(failed);
-        if let Some(failure) = friends {
-            self.friends.status = failure.status(None);
-            self.friends.failure = friends;
-        }
+        self.fail_achievements(Failure::SignedOut.into());
         if let Some(failure) = achievements {
             self.achievements.status = failure.status(None);
             self.achievements.failure = achievements;
@@ -1338,198 +1145,20 @@ impl Worker {
     /// them: the client can still answer for a moment, and that would be kept.
     fn signed_out(&mut self) {
         self.forget();
-        self.share_friends();
         self.config.player = None;
         (self.probe_at, self.watch_at) = (None, None);
         if let Some(mut watch) = self.watch.take() {
             end_child(&mut watch.child);
         }
         self.achievements.watching = false;
-        self.say_friends();
         self.say_achievements();
     }
 
-    // Friends.
+    // Achievements.
 
     fn key(&self) -> Option<Key> {
         Some((self.config.client.clone(), self.config.player.clone()?))
     }
-
-    /// When the widget is shown: what another launch of this Player read.
-    fn recall_friends(&mut self) {
-        let Some(key) = self.key() else {
-            return;
-        };
-        let Some(memory) = memories().get(&key).cloned() else {
-            return;
-        };
-        let nothing_yet = self.friends.status == Status::Loading;
-        if memory.state.as_of > self.friends.as_of || nothing_yet {
-            self.friends = memory.state;
-            self.friends_pace.old_at = memory.old_at;
-        }
-        if !memory.asking && memory.not_before > self.friends_pace.not_before {
-            self.friends_pace.not_before = memory.not_before;
-            self.friends_pace.firm = memory.firm;
-        }
-    }
-
-    fn refresh_friends(&mut self) {
-        if !self.ready(FRIENDS_CAPABILITY) {
-            self.probe_again();
-        }
-        self.friends_pace.hurry(self.timing);
-        if let Some(key) = self.key() {
-            // The last request may have been another launch's.
-            if let Some(memory) = memories().get_mut(&key).filter(|memory| !memory.asking) {
-                if !memory.firm {
-                    memory.not_before = hurried(memory.not_before, memory.asked_at, self.timing);
-                }
-                self.friends_pace.not_before = memory.not_before;
-                self.friends_pace.firm = memory.firm;
-            }
-            if self.friends.items.is_empty() && self.friends_pace.is_soon(self.timing) {
-                self.friends.status = Status::Loading;
-                self.friends.failure = None;
-            }
-        }
-        self.say_friends();
-    }
-
-    /// Whether this launch may ask now. If another one of this Player has
-    /// just done so, its answer is taken instead, as soon as it is there.
-    fn may_ask_friends(&mut self, now: Instant) -> bool {
-        let Some(key) = self.key() else {
-            return false;
-        };
-        let mut all = memories();
-        let memory = all.entry(key).or_default();
-        let Some(at) = memory.not_before.filter(|at| *at > now) else {
-            memory.asking = true;
-            memory.asked_at = Some(now);
-            // Should the other end without an answer, this passes.
-            memory.not_before = Some(now + self.timing.answer);
-            return true;
-        };
-        if memory.asking {
-            self.friends_pace.not_before = Some(at.min(now + self.timing.seconds(1)));
-            return false;
-        }
-        let memory = memory.clone();
-        drop(all);
-        self.friends = memory.state;
-        self.friends_pace.old_at = memory.old_at;
-        self.friends_pace.not_before = Some(at);
-        self.friends_pace.firm = memory.firm;
-        self.new_friends();
-        self.say_friends();
-        false
-    }
-
-    /// There is a list: its pictures should be there when somebody looks.
-    fn new_friends(&mut self) {
-        if self.friends.status == Status::Ready {
-            self.friends_pace.ahead = false;
-        }
-        let faces = self.friends.items.iter().filter_map(|f| f.picture.as_ref());
-        self.pictures.ahead(faces, FACE_PX);
-    }
-
-    fn got_friends(&mut self, result: Result<Value, Failed>) {
-        let now = Instant::now();
-        let read = result.and_then(|value| {
-            let items = entries::<Friend>(&value["friends"]).ok_or(Failure::BadResponse)?;
-            Ok((value, items))
-        });
-        match read {
-            Ok((value, items)) => {
-                let every = value["refresh_after"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .max(FRIENDS_MIN);
-                self.friends_pace.succeeded(now, self.timing.seconds(every));
-                self.friends = FriendsState {
-                    status: Status::Ready,
-                    failure: None,
-                    items,
-                    truncated: value["truncated"] == true,
-                    as_of: Some(now_unix()),
-                    stale: false,
-                };
-                self.new_friends();
-            }
-            Err(failed) if failed.failure == Failure::SignedOut => {
-                self.forget();
-                self.say_achievements();
-            }
-            Err(failed) => self.fail_friends(failed),
-        }
-        self.share_friends();
-        if self.friends_pace.is_first() {
-            self.save_friends(true);
-        }
-        self.say_friends();
-    }
-
-    /// With the other launches of this Player.
-    fn share_friends(&self) {
-        if let Some(key) = self.key() {
-            memories().insert(
-                key,
-                FriendsMemory {
-                    state: self.friends.clone(),
-                    asking: false,
-                    asked_at: self.friends_pace.asked_at,
-                    not_before: self.friends_pace.not_before,
-                    firm: self.friends_pace.firm,
-                    old_at: self.friends_pace.old_at,
-                },
-            );
-        }
-    }
-
-    /// The answer to a running request will not be waited for. Another launch
-    /// may ask, but this request counted too.
-    fn leave_friends(&mut self) {
-        if !self.friends_pace.asking {
-            return;
-        }
-        let Some(key) = self.key() else {
-            return;
-        };
-        if let Some(memory) = memories().get_mut(&key) {
-            let wait = self.timing.seconds(FRIENDS_MIN);
-            memory.asking = false;
-            memory.not_before = self.friends_pace.asked_at.map(|at| at + wait);
-            memory.firm = false;
-        }
-    }
-
-    fn fail_friends(&mut self, failed: Failed) {
-        self.friends_pace
-            .failed(Instant::now(), failed, self.timing);
-        self.friends.status = failed.failure.status(failed.retry_after);
-        self.friends.failure = Some(failed.failure);
-        if self.friends.status == Status::SignInNeeded {
-            self.friends.items.clear();
-            self.friends.as_of = None;
-        }
-    }
-
-    fn say_friends(&mut self) {
-        let mut state = self.friends.clone();
-        self.finish_state(&self.friends_pace, &mut state.status);
-        state.stale = is_stale(&self.friends_pace, state.status, state.as_of);
-        (self.updates)(Update::Friends(state));
-    }
-
-    fn finish_state(&self, pace: &Pace, status: &mut Status) {
-        if let Status::Throttled { retry_after_s } = status {
-            *retry_after_s = pace.left(Instant::now(), self.timing);
-        }
-    }
-
-    // Achievements.
 
     fn service_wait(&self, now: Instant) -> Option<ServiceWait> {
         let wait = service_waits().get(&self.key()?).copied();
@@ -1551,7 +1180,7 @@ impl Worker {
 
     fn refresh_achievements(&mut self) {
         let has_title = self.config.title_id.is_some();
-        if has_title && !self.ready(ACHIEVEMENTS_CAPABILITY) {
+        if has_title && !self.has_commands {
             self.probe_again();
         }
         self.achievements_pace.hurry(self.timing);
@@ -1584,7 +1213,7 @@ impl Worker {
         false
     }
 
-    /// As [`Worker::new_friends`].
+    /// There is a list: its pictures should be there when somebody looks.
     fn new_achievements(&mut self) {
         if self.achievements.status == Status::Ready {
             self.achievements_pace.ahead = false;
@@ -1641,8 +1270,6 @@ impl Worker {
             }
             Err(failed) if failed.failure == Failure::SignedOut => {
                 self.forget();
-                self.share_friends();
-                self.say_friends();
             }
             Err(failed) => {
                 let throttled = failed.failure == Failure::Throttled;
@@ -1674,8 +1301,12 @@ impl Worker {
 
     fn say_achievements(&mut self) {
         let mut state = self.achievements.clone();
-        self.finish_state(&self.achievements_pace, &mut state.status);
-        state.stale = is_stale(&self.achievements_pace, state.status, state.as_of);
+        let (pace, now) = (&self.achievements_pace, Instant::now());
+        if let Status::Throttled { retry_after_s } = &mut state.status {
+            *retry_after_s = pace.left(now, self.timing);
+        }
+        let is_old = pace.old_at.is_some_and(|at| now >= at);
+        state.stale = state.as_of.is_some() && (state.status != Status::Ready || is_old);
         (self.updates)(Update::Achievements(state));
     }
 
@@ -1820,8 +1451,6 @@ impl Worker {
     fn stop(&mut self, messages: &mpsc::Receiver<Message>) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.pictures.stop();
-        self.leave_friends();
-        self.save_friends(false);
         self.save_achievements(false);
         let Some(watch) = &mut self.watch else {
             return;
@@ -1845,11 +1474,6 @@ impl Worker {
             }
         }
     }
-}
-
-fn is_stale(pace: &Pace, status: Status, as_of: Option<u64>) -> bool {
-    let old = pace.old_at.is_some_and(|at| Instant::now() >= at);
-    as_of.is_some() && (status != Status::Ready || old)
 }
 
 #[cfg(test)]

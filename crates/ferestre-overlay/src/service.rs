@@ -13,7 +13,7 @@
 //! account that is the Player in Ferestre now, for these alone: see
 //! [`Workers::look_at_accounts`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -43,8 +43,8 @@ use crate::bar::Bar;
 use crate::chat::Handed;
 use crate::pads::Feed;
 use crate::state::{
-    AudioState, AudioStatus, Friend, List, Listing, Picture, Request, SocialStatus, Sources, Stop,
-    Update,
+    AchievementsState, AudioState, AudioStatus, List, Nobody, Picture, Request, SocialStatus,
+    Sources, Stop, Update,
 };
 use crate::{emit, Control};
 
@@ -85,16 +85,6 @@ struct OwnAccount {
     asking: bool,
 }
 
-/// Who is the Player in Ferestre now.
-enum Chosen {
-    Asking,
-    Unreadable,
-    Nobody,
-    /// Signs out right now.
-    Leaving,
-    Player(String),
-}
-
 pub enum What {
     Social(social::Update),
     /// With the number of the worker, see [`Game::audio_number`].
@@ -123,8 +113,9 @@ pub struct Workers {
     client: PathBuf,
     cache: PathBuf,
     people: RefCell<Option<People>>,
-    /// Whom it is about.
+    /// Whom it is about, and while it is about nobody the reason.
     whose: RefCell<Option<String>>,
+    nobody: Cell<Nobody>,
     /// The last that it said.
     view: RefCell<Option<Arc<View>>>,
     default: RefCell<OwnAccount>,
@@ -163,6 +154,7 @@ pub fn start(send: &UnboundedSender<Control>) -> Result<Option<Rc<Workers>>> {
             cache: paths.cache_dir().into(),
             people: RefCell::default(),
             whose: RefCell::default(),
+            nobody: Cell::default(),
             view: RefCell::default(),
             default: RefCell::default(),
             games: RefCell::default(),
@@ -213,6 +205,7 @@ impl Workers {
         for launch in &launches {
             if !games.contains_key(&launch.id) {
                 games.insert(launch.id.clone(), self.begin(launch));
+                self.look_at_old_client();
             }
         }
         if let Some(triggers) = &*self.triggers.borrow() {
@@ -229,30 +222,27 @@ impl Workers {
     }
 
     /// Whom Friends is about while the bar is about this game.
-    fn player_of(&self, game: &Game) -> Option<String> {
-        if game.launch.player.is_some() {
-            return game.launch.player.clone().filter(|_| !game.signed_out);
+    fn player_of(&self, game: &Game) -> Result<String, Nobody> {
+        if let Some(player) = &game.launch.player {
+            return if game.signed_out {
+                Err(Nobody::SignedOut)
+            } else {
+                Ok(player.clone())
+            };
         }
-        match self.chosen() {
-            Chosen::Player(player) => Some(player),
-            _ => None,
-        }
-    }
-
-    fn chosen(&self) -> Chosen {
         let player = match accounts::load(&self.dirs.config) {
             Ok(Some(roles)) => Some(roles.player),
             Ok(None) => match &self.default.borrow().is {
                 Some(Ok(player)) => player.clone(),
-                Some(Err(())) => return Chosen::Unreadable,
-                None => return Chosen::Asking,
+                Some(Err(())) => return Err(Nobody::Unreadable),
+                None => return Err(Nobody::Loading),
             },
-            Err(_) => return Chosen::Unreadable,
+            Err(_) => return Err(Nobody::Unreadable),
         };
         match player {
-            Some(player) if self.is_leaving(Some(&player)) => Chosen::Leaving,
-            Some(player) => Chosen::Player(player),
-            None => Chosen::Nobody,
+            Some(player) if self.is_leaving(Some(&player)) => Err(Nobody::SignedOut),
+            Some(player) => Ok(player),
+            None => Err(Nobody::NotSignedIn),
         }
     }
 
@@ -281,35 +271,6 @@ impl Workers {
         default.number += 1;
     }
 
-    /// What the older list says over a game without a Player, for as long as
-    /// there is nothing for the one with everything in it.
-    fn friends_of_nobody(&self) -> Listing<Friend> {
-        let no = |status, message: &str| Listing {
-            status,
-            message: Some(message.into()),
-            ..Listing::default()
-        };
-        let is_old = |view: &Arc<View>| view.support == people::Support::TooOld;
-        if self.view.borrow().as_ref().is_some_and(is_old) {
-            return Listing {
-                status: SocialStatus::TooOld,
-                ..Listing::default()
-            };
-        }
-        match self.chosen() {
-            Chosen::Asking | Chosen::Player(_) => Listing::default(),
-            Chosen::Leaving => signed_out(),
-            Chosen::Nobody => no(
-                SocialStatus::SignInNeeded,
-                "No Xbox account is signed in to Ferestre.",
-            ),
-            Chosen::Unreadable => no(
-                SocialStatus::Failed,
-                "Ferestre's accounts could not be read.",
-            ),
-        }
-    }
-
     /// Once a second. The Player that is chosen in Ferestre can change while a
     /// game without one of its own runs, or sign out. The updates are for the
     /// bar.
@@ -323,31 +284,27 @@ impl Workers {
         if let Some(leaving) = leaving.filter(is_out) {
             updates.extend(self.signed_out(leaving.player()));
         }
-        updates.extend(self.look_at_chosen());
+        updates.extend(self.look_at_player());
         updates
     }
 
-    fn look_at_chosen(&self) -> Option<Update> {
-        let mut games = self.games.borrow_mut();
+    fn look_at_player(&self) -> Option<Update> {
+        let games = self.games.borrow();
         let current = self.current.borrow();
         let game = match &*current {
-            Some(id) => games.get_mut(id),
-            None => games.values_mut().max_by_key(|game| game.launch.start_time),
-        };
-        let game = game.filter(|game| game.launch.player.is_none())?;
-        if self.default.borrow().is.is_none() {
+            Some(id) => games.get(id),
+            None => games.values().max_by_key(|game| game.launch.start_time),
+        }?;
+        if game.launch.player.is_none() && self.default.borrow().is.is_none() {
             self.ask_default();
         }
-        let is_other = self.player_of(game) != *self.whose.borrow();
-        if is_other {
-            self.show_people_of(game);
-        }
-        let friends = Some(self.friends_of_nobody());
-        let has_news = is_other || game.known.friends != friends;
-        game.known.friends.clone_from(&friends);
+        let (whose, nobody) = (self.whose.borrow().clone(), self.nobody.get());
+        self.show_people_of(game);
+        let is_other = *self.whose.borrow() != whose;
+        let has_news = is_other || self.nobody.get() != nobody;
         (has_news && current.is_some()).then(|| Update {
             people_gone: is_other,
-            friends,
+            nobody: Some(self.nobody.get()),
             ..Update::default()
         })
     }
@@ -356,6 +313,9 @@ impl Workers {
     /// once, so that they are there when somebody looks.
     fn show_people_of(&self, game: &Game) {
         let player = self.player_of(game);
+        self.nobody
+            .set(player.as_ref().err().copied().unwrap_or_default());
+        let player = player.ok();
         let before = self.whose.replace(player.clone());
         let mut people = self.people.borrow_mut();
         if let Some(people) = &*people {
@@ -374,11 +334,22 @@ impl Workers {
             ahead: true,
         };
         let send = self.send.clone();
-        // Without it Friends is the list that comes with the game.
+        // If it does not start, it is tried again in a second.
         *people = People::start(config, move |update| {
             let _ = send.unbounded_send(Control::News(News::People(update)));
         })
         .ok();
+    }
+
+    /// It may have been updated since the last game began. The achievements of a
+    /// game have a worker of their own, which asks anyway.
+    fn look_at_old_client(&self) {
+        let is_old = |view: &Arc<View>| view.support == people::Support::TooOld;
+        if self.view.borrow().as_ref().is_some_and(is_old) {
+            if let Some(people) = &*self.people.borrow() {
+                people.send(people::Command::Refresh);
+            }
+        }
     }
 
     /// Whether this Player signs out right now.
@@ -396,8 +367,11 @@ impl Workers {
                 audio_number: 0,
                 signed_out: true,
                 known: Update {
-                    friends: Some(signed_out()),
-                    achievements: Some(signed_out()),
+                    achievements: Some(AchievementsState {
+                        status: SocialStatus::SignInNeeded,
+                        message: Some(social::Failure::SignedOut.message().into()),
+                        ..AchievementsState::default()
+                    }),
                     ..Update::default()
                 },
             };
@@ -416,16 +390,10 @@ impl Workers {
         });
         let mut known = Update::default();
         if let Err(error) = &social {
-            let message = Some(format!("Its helper did not start: {error}."));
-            known.friends = Some(Listing {
+            known.achievements = Some(AchievementsState {
                 status: SocialStatus::Failed,
-                message: message.clone(),
-                ..Listing::default()
-            });
-            known.achievements = Some(Listing {
-                status: SocialStatus::Failed,
-                message,
-                ..Listing::default()
+                message: Some(format!("Its helper did not start: {error}.")),
+                ..AchievementsState::default()
             });
         }
         Game {
@@ -459,8 +427,10 @@ impl Workers {
         let mut whose = self.whose.borrow_mut();
         whose.take_if(|whose| player.is_none_or(|player| *whose == player))?;
         self.view.take();
+        self.nobody.set(Nobody::SignedOut);
         Some(Update {
             people_gone: true,
+            nobody: Some(Nobody::SignedOut),
             ..Update::default()
         })
     }
@@ -496,8 +466,7 @@ impl Workers {
         game.signed_out = new.signed_out;
         game.known = Update {
             audio: game.known.audio.take(),
-            friends: new.known.friends.or(Some(Listing::default())),
-            achievements: new.known.achievements.or(Some(Listing::default())),
+            achievements: (new.known.achievements).or(Some(AchievementsState::default())),
             ..new.known
         };
         let current = self.current.borrow().clone();
@@ -515,6 +484,7 @@ impl Workers {
         }
         Some(Update {
             audio: None,
+            nobody: Some(self.nobody.get()),
             ..game.known.clone()
         })
     }
@@ -539,7 +509,7 @@ impl Workers {
                 }
                 (default.is, default.asking) = (Some(is), false);
                 drop(default);
-                return self.look_at_chosen();
+                return self.look_at_player();
             }
         };
         let mut games = self.games.borrow_mut();
@@ -561,12 +531,6 @@ impl Workers {
                 let known = &mut game?.known;
                 known.player_name = Some(name);
                 update.player_name.clone_from(&known.player_name);
-            }
-            What::Social(social::Update::Friends(state)) => {
-                // One without a Player only says so.
-                let game = game.filter(|game| game.launch.player.is_some())?;
-                game.known.friends = Some(state.into());
-                update.friends.clone_from(&game.known.friends);
             }
             What::Social(social::Update::Achievements(state)) => {
                 let known = &mut game?.known;
@@ -602,13 +566,13 @@ impl Workers {
 
     /// Whether somebody looks at one of a game's lists.
     fn watch(&self, game: &mut Game, list: List, on: bool) {
-        let command = match list {
-            List::Audio => return self.watch_audio(game, on),
-            List::Friends => SocialCommand::ShowFriends(on),
-            List::Achievements => SocialCommand::ShowAchievements(on),
-        };
-        if let Some(social) = &game.social {
-            social.send(command);
+        match (list, &game.social) {
+            (List::Audio, _) => self.watch_audio(game, on),
+            (List::Achievements, Some(social)) => {
+                social.send(SocialCommand::ShowAchievements(on));
+            }
+            // Friends is not a game's.
+            (List::Achievements, None) | (List::Friends, _) => {}
         }
     }
 
@@ -702,15 +666,6 @@ impl Workers {
     }
 }
 
-/// The list of a Player who signs out.
-fn signed_out<T>() -> Listing<T> {
-    Listing {
-        status: SocialStatus::SignInNeeded,
-        message: Some(social::Failure::SignedOut.message().into()),
-        ..Listing::default()
-    }
-}
-
 fn tell(send: &UnboundedSender<Control>, update: Update) {
     let _ = send.unbounded_send(Control::State(Box::new(update)));
 }
@@ -721,10 +676,9 @@ impl Sources for Workers {
         self.follow();
         let before = self.current.replace(Some(launch.id.clone()));
         let mut games = self.games.borrow_mut();
-        if let Some(game) = games.get_mut(&launch.id) {
+        if let Some(game) = games.get(&launch.id) {
             if game.launch.player.is_none() {
                 self.ask_default();
-                game.known.friends = Some(self.friends_of_nobody());
             }
             self.show_people_of(game);
         }
@@ -741,6 +695,7 @@ impl Sources for Workers {
             .get(&launch.id)
             .map(|game| Update {
                 people: self.view.borrow().clone(),
+                nobody: Some(self.nobody.get()),
                 ..game.known.clone()
             })
             .unwrap_or_default()
@@ -772,21 +727,11 @@ impl Sources for Workers {
                     self.watch_audio(game, true);
                 }
             }
-            Request::Refresh(List::Friends)
-                if game
-                    .as_ref()
-                    .is_some_and(|game| game.launch.player.is_none()) =>
-            {
-                self.ask_default();
-            }
-            Request::Refresh(list) => {
-                let command = if list == List::Friends {
-                    SocialCommand::RefreshFriends
-                } else {
-                    SocialCommand::RefreshAchievements
-                };
+            // Whose they are was not known.
+            Request::Refresh(List::Friends) => self.ask_default(),
+            Request::Refresh(List::Achievements) => {
                 if let Some(social) = game.and_then(|game| game.social.as_ref()) {
-                    social.send(command);
+                    social.send(SocialCommand::RefreshAchievements);
                 }
             }
             Request::SetVolume(volume) => {

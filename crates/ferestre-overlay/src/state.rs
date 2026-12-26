@@ -51,27 +51,6 @@ pub enum SocialStatus {
     },
 }
 
-/// The names are those of the client's `friends --json`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Friend {
-    pub gamertag: String,
-    /// The address of their picture.
-    pub picture: Option<String>,
-    pub favorite: bool,
-    /// Left out when the service says nothing, which is not `Offline`.
-    pub state: Option<String>,
-    pub playing: Vec<Playing>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Playing {
-    pub name: Option<String>,
-    pub device: Option<String>,
-    pub rich_presence: Option<String>,
-}
-
 /// The names are those of the client's `achievements list --json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -96,35 +75,35 @@ pub struct Progress {
     pub target: String,
 }
 
-/// A list with where it came from. It can have items in every status: the ones
+/// The list with where it came from. It can have items in every status: the ones
 /// from the last time that it worked.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Listing<T> {
+pub struct AchievementsState {
     pub status: SocialStatus,
     /// What the worker knows about why, in place of the widget's own words.
     pub message: Option<String>,
-    pub items: Vec<T>,
+    pub items: Vec<Achievement>,
     /// When the items were read, in seconds since 1970.
     pub as_of: Option<u64>,
     /// The items are older than they should be.
     pub stale: bool,
 }
 
-impl<T> Default for Listing<T> {
-    fn default() -> Self {
-        Listing {
-            status: SocialStatus::Loading,
-            message: None,
-            items: Vec::new(),
-            as_of: None,
-            stale: false,
-        }
-    }
+/// Why Friends has nobody's friends to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Nobody {
+    /// It is not known yet whose they are, or nothing of theirs has come yet.
+    #[default]
+    Loading,
+    /// The Player signs out.
+    SignedOut,
+    /// There is no account in Ferestre.
+    NotSignedIn,
+    /// Ferestre's accounts could not be read.
+    Unreadable,
 }
-
-pub type FriendsState = Listing<Friend>;
-pub type AchievementsState = Listing<Achievement>;
 
 /// What a request to close the game came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,8 +144,8 @@ pub struct Update {
     /// The Player's name, for the launch's profile ID.
     pub player_name: Option<String>,
     pub audio: Option<AudioState>,
-    pub friends: Option<FriendsState>,
-    /// The friends and all about them, from a client that has more than a list.
+    pub nobody: Option<Nobody>,
+    /// The friends and all about them.
     #[serde(deserialize_with = "view")]
     pub people: Option<Arc<View>>,
     /// Their Player is not this one any more, or signed out.
@@ -250,8 +229,11 @@ pub struct State {
     pub launch: Option<Launch>,
     pub player_name: Option<String>,
     pub audio: Option<AudioState>,
-    pub friends: FriendsState,
+    pub nobody: Nobody,
     pub people: Option<Arc<View>>,
+    /// The Xodus client is from before Friends. It is the same one for the next
+    /// game and Player.
+    pub has_no_friends: bool,
     pub achievements: AchievementsState,
     pub stop: Option<Stop>,
     pub battery: Option<(u8, bool)>,
@@ -265,19 +247,13 @@ mod tests {
     #[test]
     fn reads_what_the_client_writes() {
         let update: Update = serde_json::from_str(
-            r#"{"friends":{"status":"ready","items":[
-                {"gamertag":"Ana","favorite":true,"follows_you":true,"picture":"https://x",
-                 "state":"Online","playing":[{"title_id":"1","name":"Hades"}]},
-                {"gamertag":"Dan","favorite":false}]},
+            r#"{"nobody":"signed-out",
                "achievements":{"status":{"throttled":{"retry_after_s":40}},"items":[
                 {"id":"3","gamerscore":30,"secret":true,"unlocked":false}]},
                "audio":{"status":{"unavailable":"no PipeWire"}}}"#,
         )
         .unwrap();
-        let friends = update.friends.unwrap();
-        assert_eq!(friends.items[0].playing[0].name.as_deref(), Some("Hades"));
-        assert_eq!(friends.items[0].picture.as_deref(), Some("https://x"));
-        assert_eq!(friends.items[1].state, None);
+        assert_eq!(update.nobody, Some(Nobody::SignedOut));
         let achievements = update.achievements.unwrap();
         assert_eq!(
             achievements.status,
@@ -288,6 +264,6 @@ mod tests {
             update.audio.unwrap().status,
             AudioStatus::Unavailable("no PipeWire".into())
         );
-        assert!(serde_json::from_str::<Update>(r#"{"freinds":{}}"#).is_err());
+        assert!(serde_json::from_str::<Update>(r#"{"nobdy":"loading"}"#).is_err());
     }
 }
