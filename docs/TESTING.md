@@ -31,10 +31,18 @@ These hold for people and agents alike.
 ## 1. Unit tests (Rust)
 
 ```sh
-cargo test --workspace                    # what CI runs
+cargo test --workspace                    # all of them
 cargo test -p ferestre-core launch_options   # one module
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+```
+
+CI runs the tests of `bar::social` by themselves, two at a time: they measure
+short times, and its machine may be busy.
+
+```sh
+cargo test --workspace -- --skip bar::social::
+cargo test -p ferestre-core --lib bar::social:: -- --test-threads=2
 ```
 
 All the decisions the GUI makes live in `crates/ferestre-gui/src/model.rs`

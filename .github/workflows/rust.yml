@@ -354,7 +354,11 @@ jobs:
       - name: Test
         env:
           FERESTRE_REQUIRE_USERNS: '1'
-        run: cargo test --locked --workspace
+        # The tests of bar::social measure short times. They run by themselves, so
+        # that a slow runner does not start all the others' programs meanwhile.
+        run: |
+          cargo test --locked --workspace -- --skip bar::social::
+          cargo test --locked -p ferestre-core --lib bar::social:: -- --test-threads=2
 
       - name: Download cancellation (offline)
         run: cargo build --locked -p ferestre-cli && python3 tests/test_download_cancel.py && python3 tests/test_transfer_controls.py && python3 tests/test_media_dependencies.py && python3 tests/test_client_dependencies.py
