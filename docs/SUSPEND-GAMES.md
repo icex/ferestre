@@ -3,7 +3,7 @@
 You can put a game aside in the middle of it, play another or do something else,
 and go on later where you were. This is experimental and off until you turn it
 on in **Settings → Suspend games (experimental)**. It counts for games started
-after that.
+after that. While it is on, choosing another game suspends the one that runs.
 
 > **Save first.** This is like Quick Resume on an Xbox, but a suspended game is
 > lost at a restart, shutdown or sign-out, which an Xbox's is not. It can also be
@@ -15,9 +15,10 @@ after that.
 
 ## Suspend and resume
 
-- In the [in-game bar](IN-GAME-BAR.md): **Suspend**, below **Stop game**. To
-  change to another game, choose it in the bar's **Games** and then **Suspend and
-  play**. A suspended game that you choose there goes on.
+- By playing another one: choose it in the **Games** of the
+  [in-game bar](IN-GAME-BAR.md), or press **Play** or **Resume** in Ferestre's
+  window. The game that runs is suspended at once, without a question.
+- In the bar: **Suspend**, below **Stop game**.
 - In the window: **More → Suspend** on the running game's card, or **Suspend** on
   its page.
 - In a terminal: `ferestre suspend GAME`.
@@ -30,10 +31,19 @@ or run `ferestre resume GAME`. `ferestre suspended` lists the suspended games.
 Closing its window from the taskbar works too: after a few seconds the game wakes
 and closes, as it does when it runs.
 
-Closing Ferestre's window leaves them as they are. When you start another game
-while one runs, Ferestre offers to suspend the first. Up to two games can be
-suspended at a time. A game started from a terminal or a shortcut is not asked
-about; you are told if suspended games leave it little memory.
+Closing Ferestre's window leaves them as they are. Up to two games can be
+suspended at a time.
+
+If the running game is not suspended, because its window came back for example, it
+goes on, the other one is not started, and Ferestre says why. For a game that
+[cannot be suspended](#which-games-cannot), or with two suspended already, the bar
+asks as it does without this setting: keep playing, or close the game. Ferestre's
+window starts the other one beside a game that cannot. With two suspended already
+it starts none, and one that you resume there runs beside the first.
+
+A game started from a terminal or a shortcut suspends no other; you are told if
+suspended games leave it little memory. If you turn the setting off while a game
+runs that can be suspended, Ferestre asks before it suspends that one for another.
 
 **End game** on a suspended game asks how: **Resume and close it** lets the game
 save as it closes, **End without saving** ends it at once. The commands are

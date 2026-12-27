@@ -238,9 +238,14 @@ impl Workers {
 
     fn read_games(&self) {
         let (running, send) = (self.overlay.launches(), self.send.clone());
+        let current = self.current.borrow().clone();
         std::thread::spawn(move || {
+            let front = running
+                .iter()
+                .find(|launch| Some(&launch.id) == current.as_ref());
             let update = Update {
                 games: Some(games::read(&running)),
+                aside: front.map(games::aside),
                 ..Update::default()
             };
             tell(&send, update);
