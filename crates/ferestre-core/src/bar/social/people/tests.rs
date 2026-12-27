@@ -332,6 +332,11 @@ impl Session {
 }
 
 /// The Player's messages with these words, in the chat and on their way.
+fn is_about(view: &View, text: &str) -> bool {
+    let search = view.search.as_ref();
+    search.is_some_and(|search| view.query(text).as_ref() == Some(&search.query))
+}
+
 fn copies(view: &View, text: &str) -> usize {
     let chat = view.chat.iter().flat_map(|chat| &chat.messages.items);
     let chat = chat.filter(|message| message.mine && message.words() == text);
@@ -577,13 +582,14 @@ fn a_request_is_accepted_once_and_the_person_is_a_friend() {
     let client = Client::new();
     let session = client.start();
     let view = session.lists();
-    client.rules(json!({"accept": {"wait": 0.3}}));
+    client.rules(json!({"accept": {"until": "busy"}}));
     let buttons = view.request_buttons(&id(KITE));
     session.press(&buttons, "Accept friend request");
     session.press(&buttons, "Accept friend request");
     session.press(&buttons, "Decline friend request");
     let busy = session.view("busy", |view| view.busy.contains(&id(KITE)));
     assert!(busy.request_buttons(&id(KITE)).is_empty());
+    client.set("busy", "");
     // Another person is not held up.
     session.press(&view.request_buttons(&id(BOAT)), "Decline friend request");
     let mut said = [session.notice(), session.notice()];
@@ -1795,10 +1801,12 @@ fn a_late_answer_to_an_old_text_is_not_shown() {
     let client = Client::new();
     let session = client.start();
     let view = session.lists();
-    client.rules(json!({"search": {"wait": 0.5}}));
+    client.rules(json!({"search": {"until": "kite"}}));
     session.search(&view, "maple");
     wait_for("the first question", || client.count(ANNA, "search") == 1);
     session.search(&view, "kite");
+    session.view("the new text", |view| is_about(view, "kite"));
+    client.set("kite", "");
     let end = Instant::now() + PATIENCE;
     let view = loop {
         let left = end.saturating_duration_since(Instant::now());
@@ -1815,9 +1823,12 @@ fn a_late_answer_to_an_old_text_is_not_shown() {
     };
     assert_eq!(names(&view), ["Red Kite"]);
     // A text that is gone has no answer either.
+    client.rules(json!({"search": {"until": "closed"}}));
     session.search(&view, "maple");
     wait_for("the last question", || client.count(ANNA, "search") == 3);
     session.people.send(Command::CloseSearch);
+    session.view("no text", |view| view.search.is_none());
+    client.set("closed", "");
     let end = Instant::now() + Duration::from_millis(1200);
     while let Ok(update) = session
         .updates
@@ -1844,11 +1855,12 @@ fn a_search_ends_with_its_player() {
             .as_ref()
             .is_some_and(|card| card.status == Status::Ready)
     });
-    client.rules(json!({format!("search {ANNA}"): {"wait": 0.5}}));
+    client.rules(json!({format!("search {ANNA}"): {"until": "Ben"}}));
     session.search(&view, "kite");
     wait_for("the second question", || client.count(ANNA, "search") == 2);
     session.people.set_player(Some(BEN.into()));
     session.view("Ben", |view| view.query("maple").is_some());
+    client.set("Ben", "");
     // Pressed before the window had the new Player's view.
     session.search(&view, "maple");
     let end = Instant::now() + Duration::from_millis(1500);
@@ -1915,11 +1927,13 @@ fn a_wait_for_an_old_text_counts_for_the_new_one() {
     let client = Client::new();
     let session = client.start();
     let view = session.lists();
-    let rule = json!({"wait": 0.4, "code": "throttled", "retry_after": 50});
+    let rule = json!({"until": "kite", "code": "throttled", "retry_after": 50});
     client.rules(json!({"search": rule}));
     session.search(&view, "maple");
     wait_for("the first question", || client.count(ANNA, "search") == 1);
     session.search(&view, "kite");
+    session.view("the new text", |view| is_about(view, "kite"));
+    client.set("kite", "");
     let view = session.found("kite");
     let failure = view.search.as_ref().unwrap().found.failure;
     assert_eq!(failure, Some(Failure::Throttled));
@@ -2195,7 +2209,7 @@ fn a_text_that_is_gone_is_not_asked_about_any_more() {
         let client = Client::new();
         let session = client.start();
         let view = session.lists();
-        client.rules(json!({"search": {"wait": 0.5}}));
+        client.rules(json!({"search": {"until": "closed"}}));
         session.search(&view, "maple");
         wait_for("the first question", || client.count(ANNA, "search") == 1);
         if let Some(text) = next {
@@ -2205,6 +2219,7 @@ fn a_text_that_is_gone_is_not_asked_about_any_more() {
         // A change has the rest read again.
         session.press(&view.menu(&id(MAPLE)).concat(), "Unfavorite");
         assert!(session.notice().good);
+        client.set("closed", "");
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(client.started("social search"), 1);
     }
