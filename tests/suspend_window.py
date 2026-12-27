@@ -9,10 +9,13 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
+# Of the keyboard, by Linux's numbers.
+ENTER, RIGHT, END, DOWN = 28, 106, 107, 108
 NAME = 'Stand-in Game'
 OTHER, OTHER_NAME = 'LOCAL-OTHER', 'Other Game'
 PLAYER, PLAYER_NAME = '1' * 32, 'Test Player'
@@ -156,6 +159,30 @@ def run(check, session, binaries, shots, Launch):
     session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(true, true); tell(true)')
     time.sleep(1)
     shot('2-settings')
+    sys.path.insert(0, str(Path(__file__).parent / 'overlay'))
+    from wayland_input import KWinInput
+    keyboard = KWinInput(str(session.run_dir / 'suspend-test'))
+
+    def key(code):
+        keyboard.key(code, True)
+        time.sleep(.05)
+        keyboard.key(code, False)
+        time.sleep(.2)
+
+    def on_choice():
+        return any(w.get_state_set().contains(s.Atspi.StateType.FOCUSED)
+                   for w in s.find_all(frame, name='Suspended games at a time'))
+    key(RIGHT)          # From the sidebar into the page.
+    for _ in range(30):
+        if on_choice():
+            break
+        key(DOWN)
+    check('the keyboard reaches how many can be suspended at a time', on_choice())
+    for code in (ENTER, END, ENTER):        # The last one is 10.
+        key(code)
+    wait(frame, lambda _: 'most = 10' in settings.read_text(), 'ten at a time')
+    check('how many can be suspended at a time is set there', 'enabled = true' in settings.read_text())
+    settings.write_text(settings.read_text().replace('most = 10\n', ''))
     session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(false, false); tell(true)')
 
     s.select_in_list(frame, 'My Library')
@@ -778,6 +805,17 @@ def run(check, session, binaries, shots, Launch):
         names = launch.suspended()[0]
         check('with five suspended, one that is resumed changes places with the one that runs', not beats('standin')
               and len(names) == 5 and NAME in names and OTHER_NAME not in names, names)
+        kept = settings.read_text()
+        done = launch.ferestre('suspend', 'local-other')
+        check('a sixth one cannot be suspended', done.returncode != 0
+              and '5 games are suspended already' in done.stdout + done.stderr, done.stdout + done.stderr)
+        settings.write_text(kept.replace('[suspend-games]\n', '[suspend-games]\nmost = 6\n'))
+        done = launch.ferestre('suspend', 'local-other')
+        check('but it can where Settings allows six', done.returncode == 0 and len(launch.suspended()[0]) == 6,
+              done.stdout + done.stderr)
+        settings.write_text(kept)
+        launch.ferestre('resume', 'local-other')
+        wait(frame, lambda _: beats('other'), 'it goes on')
         for *_, slug in more:
             launch.ferestre('end', '--without-saving', slug)
 

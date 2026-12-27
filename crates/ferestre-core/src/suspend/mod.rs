@@ -27,6 +27,7 @@ pub use room::{swap, Swap, FREE_TO_PLAY, KEEP_FREE};
 
 use crate::paths::Paths;
 use crate::running::{self, own_uid};
+use crate::settings;
 use crate::{anticheat, bar};
 use anyhow::{bail, ensure, Context, Result};
 use cgroup::Cgroup;
@@ -40,8 +41,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
-/// Games suspended at one time.
-pub const MOST: usize = 5;
 /// What a launch puts in front of the game's command line, as a JSON list. Read
 /// by `scripts/game-session.py`.
 pub const SCOPE_ENV: &str = "FERESTRE_GAME_SCOPE";
@@ -265,6 +264,8 @@ pub struct Games {
     /// What must stay free with a game suspended.
     keep_free: u64,
     free_to_play: u64,
+    /// Games suspended at one time.
+    most: usize,
 }
 
 /// What came of [`Games::suspend`].
@@ -293,6 +294,8 @@ impl Games {
             dir,
             keep_free: limit(KEEP_FREE_ENV, KEEP_FREE),
             free_to_play: limit(FREE_TO_PLAY_ENV, FREE_TO_PLAY),
+            most: settings::most_suspended_games(paths.config_dir())
+                .unwrap_or(settings::DEFAULT_SUSPENDED_GAMES),
         }
     }
 
@@ -321,8 +324,11 @@ impl Games {
     pub fn are_full(&self, leaving: Option<&str>) -> Option<String> {
         let mut held = self.suspended();
         held.retain(|game| Some(game.record.id.as_str()) != leaving);
-        (held.len() >= MOST)
-            .then(|| format!("{MOST} games are suspended already. End one of them first"))
+        let are = match held.len() {
+            1 => "1 game is".to_string(),
+            many => format!("{many} games are"),
+        };
+        (held.len() >= self.most).then(|| format!("{are} suspended already. End one of them first"))
     }
 
     /// The launch of this product that is there now.

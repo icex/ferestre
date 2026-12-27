@@ -39,8 +39,11 @@ lost. Ferestre names them and asks first. If a game is just being suspended, tha
 finished before it asks. A change to another game is given up: the first one goes on,
 and the other one is not started. The question changes with the games, and goes away
 with the last one. If Ferestre crashes or is killed, they stay
-suspended, and are there again when it is next opened. Up to five games can be
-suspended at a time.
+suspended, and are there again when it is next opened.
+
+Up to five games can be suspended at a time. **Settings → Suspended games at a time**
+changes that, from 1 to 10. If you choose fewer than are suspended now, they stay
+suspended, but no other game can be until enough of them are resumed or ended.
 
 Of two games that both run, the one that you leave is suspended too, when you choose
 the other one in the bar or press **Return to game**. If it cannot be, both go on.
@@ -49,10 +52,10 @@ If the running game is not suspended, because its window came back or too little
 memory is free for example, it goes on, the other one is not started, and Ferestre
 says why. It also goes on if you press **Cancel** when Ferestre's window asks about
 memory, or if nothing starts for another reason that the window knows. For a game that
-[cannot be suspended](#which-games-cannot), or with five suspended already, the bar
+[cannot be suspended](#which-games-cannot), or with as many suspended as you allow, the bar
 asks as it does without this setting: keep playing, or close the game. Ferestre's
-window starts the other one beside a game that cannot. With five suspended already
-it starts none, but one of the five that you resume there changes places with the
+window starts the other one beside a game that cannot. With as many
+suspended as you allow it starts none, but one of them that you resume there changes places with the
 game that runs. The first game also goes on if the bar cannot open Ferestre's window.
 
 The other game waits until the memory of the first has been moved out. If that takes

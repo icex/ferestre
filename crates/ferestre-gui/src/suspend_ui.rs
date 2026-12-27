@@ -780,6 +780,7 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
             row.add_css_class("warning");
         }
         group.add(&row);
+        group.add(&most_row(ui, &config));
     }
     let ui = ui.clone();
     switch.connect_active_notify(move |switch| {
@@ -792,6 +793,37 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         render(&ui);
     });
     group
+}
+
+/// How many games can be suspended at a time.
+fn most_row(ui: &Ui, config: &Path) -> adw::ComboRow {
+    let choices: Vec<usize> = settings::SUSPENDED_GAMES.collect();
+    let labels: Vec<String> = choices.iter().map(usize::to_string).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let most = settings::most_suspended_games(config);
+    let row = adw::ComboRow::builder()
+        .title("Suspended games at a time")
+        .subtitle(match &most {
+            Ok(_) => "Each one takes memory until you resume or end it".to_string(),
+            Err(error) => format!("{error:#}"),
+        })
+        .use_markup(false)
+        .model(&gtk::StringList::new(&labels))
+        .build();
+    row.set_widget_name("most-suspended-games");
+    let most = most.unwrap_or(settings::DEFAULT_SUSPENDED_GAMES);
+    let at = choices.iter().position(|n| *n == most);
+    row.set_selected(at.unwrap_or(0) as u32);
+    let (ui, config) = (ui.clone(), config.to_path_buf());
+    row.connect_selected_notify(move |row| {
+        let Some(most) = choices.get(row.selected() as usize) else {
+            return;
+        };
+        if let Err(error) = settings::set_most_suspended_games(&config, *most) {
+            tell(&ui, &format!("{error:#}"));
+        }
+    });
+    row
 }
 
 /// Once, as it is turned on.
