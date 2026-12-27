@@ -610,7 +610,12 @@ summary = "Runs."
             overrides("MilesMorales.exe", Some("dxgi=n,b")).as_deref(),
             Some("dxgi=n,b;atiadlxx=b")
         );
-        for own in ["atiadlxx=d", "dxgi,ATIADLXX.dll=n", "atiadlxx="] {
+        for own in [
+            "atiadlxx=d",
+            "*atiadlxx=d",
+            "dxgi,ATIADLXX.dll=n",
+            "atiadlxx=",
+        ] {
             assert_eq!(
                 overrides("MilesMorales.exe", Some(own)).as_deref(),
                 Some(own)
