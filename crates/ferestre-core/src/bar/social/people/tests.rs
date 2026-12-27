@@ -1047,6 +1047,96 @@ fn a_name_that_a_chat_needs_is_looked_up_once() {
 }
 
 #[test]
+fn names_are_kept_for_the_next_game_and_looked_up_again() {
+    let client = Client::new();
+    let strangers = client.strangers(3);
+    let [renamed, blocked, old] = [0, 1, 2].map(|n| id(&strangers[n]));
+    let face = "https://images-eds-ssl.xboxlive.com/image?url=stranger";
+    client.now(&strangers[0], json!({"picture": face}));
+    client.now(&strangers[1], json!({"blocked": true}));
+    let knows = |view: &View| strangers.iter().all(|one| view.person(&id(one)).is_some());
+    let session = client.start();
+    session.show(&[Part::Chats]);
+    session.view("all of them", knows);
+    session.finish();
+    assert_eq!(client.saved(ANNA), ["people-names.json"]);
+    assert!(!files_with(&client.path("cache"), "Hello from"));
+
+    // The next game has them at once, but only who they are.
+    client.now(&strangers[0], json!({"gamertag": "Renamed"}));
+    let session = client.start();
+    let first = session.view("the first view", |_| true);
+    assert!(knows(&first));
+    assert_eq!(first.name(&renamed), "Stranger 0");
+    let one = first.person(&renamed).unwrap();
+    assert_eq!(one.picture.as_deref(), Some(face));
+    assert!(one.friend.is_none() && one.presence.is_none());
+    assert!(first.person(&blocked).unwrap().blocked.is_none());
+    session.show(&[Part::Chats]);
+    session.view("what Xbox says now", |view| {
+        let last = view.person(&old).unwrap();
+        view.name(&renamed) == "Renamed" && !view.can_write(&blocked) && last.friend.is_some()
+    });
+    a_while();
+    assert_eq!(client.looked_up().len(), 6, "each once a game");
+    session.finish();
+
+    // Not one that is too old, or from the future.
+    let file = saved::dir(&client.path("cache"), ANNA).join("people-names.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let day = 24 * 60 * 60;
+    for name in kept["what"].as_array_mut().unwrap() {
+        let which = strangers
+            .iter()
+            .position(|one| name["who"]["xuid"] == **one);
+        name["at"] = json!(now_unix() as i64 - [day, -day, 31 * day][which.unwrap()]);
+    }
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let session = client.start();
+    let first = session.view("the first view", |_| true);
+    assert_eq!(first.name(&renamed), "Renamed");
+    assert!(first.person(&blocked).is_none() && first.person(&old).is_none());
+    // Nothing of them outlives the sign-out.
+    super::super::forget(&client.path("cache"), Some(ANNA));
+    session.people.signed_out(Some(ANNA));
+    session.finish();
+    assert_eq!(client.saved(ANNA), [""; 0]);
+}
+
+#[test]
+fn whoever_has_no_name_is_looked_up_before_those_with_a_kept_one() {
+    let client = Client::new();
+    let strangers = client.strangers(3);
+    let knows = |view: &View| strangers.iter().all(|one| view.person(&id(one)).is_some());
+    let session = client.start();
+    session.show(&[Part::Chats]);
+    session.view("all of them", knows);
+    session.finish();
+    let (_, last) = client.looked_up()[2].clone();
+    let file = saved::dir(&client.path("cache"), ANNA).join("people-names.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let names = kept["what"].as_array_mut().unwrap();
+    names.retain(|name| name["who"]["xuid"] != *last);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let session = client.start();
+    session.show(&[Part::Chats]);
+    session.view("all of them again", knows);
+    session.finish();
+    assert_eq!(client.looked_up()[3].1, last);
+}
+
+#[test]
+fn a_newer_name_leaves_the_rest_as_it_was() {
+    let mut known = Person::named(id("7"), Some("Stranger 0".into()));
+    known.picture = Some("https://example.invalid/7".into());
+    let before = known.clone();
+    known.take_name(&Person::named(id("7"), None));
+    assert_eq!(known, before);
+    known.take_name(&Person::named(id("7"), Some("Renamed".into())));
+    assert_eq!((known.name(), &known.picture), ("Renamed", &before.picture));
+}
+
+#[test]
 fn names_are_looked_up_one_by_one_and_first_those_on_the_screen() {
     let client = Client::new();
     let strangers = client.strangers(12);
@@ -1115,6 +1205,7 @@ fn names_wait_as_long_as_xbox_asks_and_are_kept_until_the_sign_out() {
     once.dedup();
     assert_eq!((once.len(), asked.len()), (6, 7));
 
+    super::super::forget(&client.path("cache"), Some(ANNA));
     session.people.signed_out(Some(ANNA));
     session.people.set_player(Some(ANNA.into()));
     let view = session.view("Anna's chats", |view| view.chats.status == Status::Ready);
@@ -1122,6 +1213,7 @@ fn names_wait_as_long_as_xbox_asks_and_are_kept_until_the_sign_out() {
     // Also when somebody else is shown by then.
     session.view("a name", |view| knows(view, 1));
     session.people.set_player(Some(BEN.into()));
+    super::super::forget(&client.path("cache"), Some(ANNA));
     session.people.signed_out(Some(ANNA));
     session.people.set_player(Some(ANNA.into()));
     let view = session.view("Anna's chats", |view| view.chats.status == Status::Ready);
@@ -2379,4 +2471,56 @@ fn a_request_to_somebody_who_was_blocked_since_is_not_said_to_wait() {
     let view = session.view("unblocked", |view| view.busy.is_empty());
     assert_eq!(view.person(&id(SYRUP)).unwrap().blocked, Some(false));
     assert_eq!(view.asked(&id(SYRUP)), None);
+}
+
+#[test]
+fn probe_in_flight_sign_out_and_switch() {
+    let client = Client::new();
+    client.strangers(6);
+    client.rules(json!({"person": {"wait": 0.5}}));
+    let session = client.start();
+    session.show(&[Part::Chats]);
+    wait_for("one", || {
+        client.saved(ANNA).contains(&"people-names.json".into())
+    });
+    let before = client.looked_up().len();
+    wait_for("another asked", || client.looked_up().len() > before);
+    let file = saved::dir(&client.path("cache"), ANNA).join("people-names.json");
+    use std::os::unix::fs::PermissionsExt;
+    eprintln!(
+        "PROBE mode {:o} {}",
+        std::fs::metadata(&file).unwrap().permissions().mode(),
+        std::fs::read_to_string(&file).unwrap()
+    );
+    super::super::forget(&client.path("cache"), Some(ANNA));
+    session.people.signed_out(Some(ANNA));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(client.saved(ANNA), [""; 0]);
+    // There and back, with one on its way.
+    session.people.set_player(Some(ANNA.into()));
+    let before = client.looked_up().len();
+    wait_for("asked", || client.looked_up().len() > before);
+    session.people.set_player(Some(BEN.into()));
+    session.show(&[]);
+    std::thread::sleep(Duration::from_secs(2));
+    eprintln!(
+        "PROBE anna {:?} ben {:?}",
+        client.saved(ANNA),
+        client.saved(BEN)
+    );
+    session.finish();
+}
+
+#[test]
+fn probe_untold() {
+    let client = Client::new();
+    client.strangers(2);
+    client.rules(json!({"person": {"wait": 0.7}}));
+    let session = client.start();
+    session.show(&[Part::Chats]);
+    wait_for("asked", || client.looked_up().len() == 1);
+    super::super::forget(&client.path("cache"), Some(ANNA));
+    std::thread::sleep(Duration::from_secs(2));
+    eprintln!("PROBE untold {:?}", client.saved(ANNA));
+    session.finish();
 }

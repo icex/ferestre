@@ -30,8 +30,14 @@ const UNSEEN: u64 = 120;
 /// time from one answer to the next question.
 const MOST_NAMES: usize = 30;
 const NAMES_APART: u64 = 3;
+/// So many of them may be of people who have a name from the disk already.
+const MOST_KNOWN: usize = MOST_NAMES / 2;
+/// How long the name of somebody who is not looked up again stays, in seconds.
+const NAME_KEPT: u64 = 30 * 24 * 60 * 60;
+const MOST_KEPT: usize = 500;
 const FRIENDS_FILE: &str = "people-friends";
 const REQUESTS_FILE: &str = "people-requests";
+const NAMES_FILE: &str = "people-names";
 const NOT_THEN: &str = "It could not go out just then.";
 
 /// Opens Xbox's page: the state folder, the Player, and whose page. Says in
@@ -227,6 +233,13 @@ struct Kept {
     barred: bool,
 }
 
+/// Somebody who was looked up, and when, in seconds since 1970.
+#[derive(Clone, Serialize, Deserialize)]
+struct KeptName {
+    who: Person,
+    at: u64,
+}
+
 struct Pending {
     change: Change,
     /// It is not known whether it was done. Their entry is read until it is.
@@ -272,6 +285,9 @@ struct Own {
     card_open: bool,
     /// Looked up already, whatever came of it.
     named: BTreeSet<PersonId>,
+    /// Known from the disk alone: their name may be old, and whether they are
+    /// blocked is not known.
+    old_names: BTreeSet<PersonId>,
     /// Nobody knows them, and they are on the screen.
     in_sight: Vec<PersonId>,
     /// Signs out: what was learnt goes with them.
@@ -725,7 +741,9 @@ impl Worker {
                     session.cancel();
                 }
                 // The window switches to nobody right after this.
-                self.own.saved.extend([Lane::Friends, Lane::Requests]);
+                self.own
+                    .saved
+                    .extend([Lane::Friends, Lane::Requests, Lane::Names]);
             }
             What::Probed(result) => self.probed(result),
             What::Answer(lane, about, result) => self.answered(lane, about, result),
@@ -1078,9 +1096,12 @@ impl Worker {
             Lane::Invites => {
                 let invites: Vec<Invite> = items(value, "invites")?;
                 for invite in &invites {
+                    let person = Person::named(invite.person.clone(), invite.gamertag.clone());
                     if view.person(&invite.person).is_none() {
-                        let person = Person::named(invite.person.clone(), invite.gamertag.clone());
                         view.others.insert(invite.person.clone(), person);
+                    } else if self.own.old_names.contains(&invite.person) {
+                        let known = view.others.get_mut(&invite.person);
+                        known.into_iter().for_each(|known| known.take_name(&person));
                     }
                 }
                 view.invites = fresh(invites);
@@ -1097,6 +1118,9 @@ impl Worker {
                 for person in &found {
                     if let Some(known) = view.others.get_mut(&person.id) {
                         known.fill_in(person);
+                        if self.own.old_names.contains(&person.id) {
+                            known.take_name(person);
+                        }
                     }
                 }
                 if let Some(search) = &mut view.search {
@@ -1112,10 +1136,16 @@ impl Worker {
             }
             Lane::Names => {
                 if let Some(person) = person_in(value) {
-                    self.learn(person);
+                    self.own.old_names.remove(&person.id);
+                    self.learn(person.clone());
+                    self.save_name(person.only_who());
                 } else if let Some(person) = read_person(value) {
                     let named = Person::named(person.id, person.gamertag);
-                    self.learn(named);
+                    let known = view.others.get(&named.id).cloned();
+                    let mut who = known.unwrap_or_else(|| named.clone());
+                    who.take_name(&named);
+                    self.learn(who.clone());
+                    self.save_name(who.only_who());
                 }
             }
             Lane::Older | Lane::Check | Lane::Change => {}
@@ -1213,21 +1243,37 @@ impl Worker {
 
     // People.
 
-    /// Somebody a chat or a party names and nobody knows yet.
+    /// Somebody a chat or a party names and nobody knows yet, or else somebody
+    /// known from the disk alone.
     fn nameless(&self) -> Option<PersonId> {
         let view = &self.own.view;
-        if self.own.named.len() >= MOST_NAMES {
+        let looked_up = self.own.named.len();
+        if looked_up >= MOST_NAMES {
             return None;
         }
         let chats = view.chats.items.iter().filter_map(Conversation::person);
         let open = self.own.chat.iter().filter(|_| self.own.chat_open);
         let parties = view.parties.items.iter();
         let members = parties.flat_map(|p| p.members.iter().filter_map(|m| m.person.as_ref()));
-        open.map(|chat| &chat.person)
+        let people = open
+            .map(|chat| &chat.person)
             .chain(&self.own.in_sight)
             .chain(members)
             .chain(chats)
-            .find(|id| id.0 != "0" && view.person(id).is_none() && !self.own.named.contains(*id))
+            .filter(|id| id.0 != "0" && !self.own.named.contains(*id));
+        let is_open = |id: &PersonId| {
+            let chat = self.own.chat.as_ref().filter(|_| self.own.chat_open);
+            chat.is_some_and(|chat| chat.person == *id)
+        };
+        let old = |id: &&PersonId| {
+            self.own.old_names.contains(*id) && (is_open(id) || looked_up < MOST_KNOWN)
+        };
+        let mut unknown = people.clone().filter(|id| view.person(id).is_none());
+        // Whether one can write to them comes before anybody's name.
+        let first = people.clone().find(|id| is_open(id) && old(id));
+        first
+            .or_else(|| unknown.next())
+            .or_else(|| people.clone().find(old))
             .cloned()
     }
 
@@ -1297,7 +1343,11 @@ impl Worker {
         let is_known = self.own.view.person(&person.id).is_some();
         // Some of its fields may be mere defaults.
         if value["partial"] != true || !is_known {
-            self.learn(person);
+            self.learn(person.clone());
+        }
+        // Whoever was only found by a search is not kept.
+        if value["partial"] != true && self.own.old_names.remove(&person.id) {
+            self.save_name(person.only_who());
         }
         Ok(())
     }
@@ -1794,12 +1844,44 @@ impl Worker {
         }
     }
 
+    /// Adds one name to those on the disk. Another game or the window may have
+    /// put some there meanwhile.
+    fn save_name(&mut self, who: Person) {
+        let Some(player) = self.own.player.as_ref().filter(|_| !self.own.leaving) else {
+            return;
+        };
+        if who.gamertag.is_none() && who.plain_gamertag.is_none() {
+            return;
+        }
+        let dir = saved::dir(&self.config.cache, player);
+        // As in `save`.
+        if !(self.own.saved.insert(Lane::Names) || saved::is_there(&dir, NAMES_FILE)) {
+            return;
+        }
+        let mut names = kept_names(&dir);
+        names.retain(|kept| kept.who.id != who.id);
+        let at = now_unix();
+        names.insert(0, KeptName { who, at });
+        names.truncate(MOST_KEPT);
+        saved::write(&dir, NAMES_FILE, 0, &names);
+    }
+
+    fn recall_names(&mut self, dir: &Path) {
+        for KeptName { who, .. } in kept_names(dir) {
+            if !self.own.view.others.contains_key(&who.id) {
+                self.own.old_names.insert(who.id.clone());
+                self.own.view.others.insert(who.id.clone(), who);
+            }
+        }
+    }
+
     /// Takes the lists from the disk that are newer than those here.
     fn recall(&mut self) {
         let Some(player) = &self.own.player else {
             return;
         };
         let dir = saved::dir(&self.config.cache, player);
+        self.recall_names(&dir);
         let timing = self.tools.timing;
         for (lane, name) in [
             (Lane::Friends, FRIENDS_FILE),
@@ -2007,6 +2089,16 @@ fn conversations(folder: &Value, from_stranger: bool) -> Result<Vec<Conversation
         last: serde_json::from_value(raw["last"].clone()).ok(),
     };
     Ok(raw.iter().map(read).collect())
+}
+
+/// The names on the disk, the newest first. Not those that are too old, or from
+/// the future: the clock was wrong then, or is now.
+fn kept_names(dir: &Path) -> Vec<KeptName> {
+    let names = saved::read::<Vec<KeptName>>(dir, NAMES_FILE);
+    let mut names = names.map(|(names, _)| names).unwrap_or_default();
+    let now = now_unix();
+    names.retain(|kept| now.checked_sub(kept.at).is_some_and(|age| age < NAME_KEPT));
+    names
 }
 
 fn newest_from_others(chat: &Chat) -> Option<&Id> {
