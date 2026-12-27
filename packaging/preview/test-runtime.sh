@@ -1,11 +1,12 @@
 #!/bin/bash
-# Turn an unpacked published runtime into the TEST runtime of a preview: the
-# same files, but for the drivers that wine-drivers.sh built.
+# Turn an unpacked, unsigned runtime that a run on GitHub built from the pins
+# into the TEST runtime of a preview: the same files under another name.
 #
-#   test-runtime.sh RUNTIME DRIVERS NOTE     prints the test runtime's folder
+#   test-runtime.sh RUNTIME MANIFEST     prints the test runtime's folder
 #
 # RUNTIME is renamed to its new name, so it has to be a copy of its own and
-# never an installed one. NOTE is a line saying what the drivers were built from.
+# never an installed one. MANIFEST is the manifest.json of the same run, which
+# has the commits.
 #
 # The name has no digit on purpose. Ferestre goes by the numbers in a runtime's
 # name (runtime_order in crates/ferestre-core/src/runtime.rs), so any released
@@ -17,28 +18,40 @@ set -euo pipefail
 NAME=TEST-bar-input
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-RUNTIME=$(cd "${1:?usage: test-runtime.sh RUNTIME DRIVERS NOTE}" && pwd)
-DRIVERS=$(cd "${2:?usage: test-runtime.sh RUNTIME DRIVERS NOTE}" && pwd)
-NOTE=${3:?usage: test-runtime.sh RUNTIME DRIVERS NOTE}
+RUNTIME=$(cd "${1:?usage: test-runtime.sh RUNTIME MANIFEST}" && pwd)
+MANIFEST=${2:?usage: test-runtime.sh RUNTIME MANIFEST}
 DEST=$(dirname "$RUNTIME")/$NAME
-MANIFEST=files/share/ferestre/capabilities.json
 
 die() { echo "!! $*" >&2; exit 1; }
 
 BASE=${RUNTIME##*/}
-[[ $BASE == ferestre-runtime-* ]] || die "$RUNTIME is not an unpacked release of the runtime"
+[[ $BASE == ferestre-runtime-0.0.*+* ]] || die "$RUNTIME is not an unpacked, unsigned runtime of a run on GitHub"
 [ ! -e "$DEST" ] || die "$DEST is there already"
-[ -f "$RUNTIME/$MANIFEST" ] || die "$BASE does not say what it can do"
-mv "$RUNTIME" "$DEST"
-cp "$DEST/$MANIFEST" "$DEST/$MANIFEST.base"
 
-for file in {x86_64,i386}-unix/{winebus,winex11}.so {x86_64,i386}-windows/winebus.sys; do
-    old=$DEST/files/lib/wine/$file
-    [ -f "$old" ] || die "$BASE has no $file"
-    ! cmp -s "$old" "$DRIVERS/$file" || die "$file is the one $BASE has already"
-    rm -f "$old"
-    install -m 555 "$DRIVERS/$file" "$old"
-done
+# The pinned Proton, which pins the rest; and the manifest is this runtime's.
+pinned=$(python3 "$REPO/scripts/source-pins.py" get proton commit)
+commits=$(python3 -I - "$MANIFEST" "$pinned" "${BASE##*+}" <<'PY'
+import json
+import sys
+
+path, pinned, short = sys.argv[1:]
+manifest = json.load(open(path))
+built = manifest["built_proton"]
+if not built.startswith(short):
+    sys.exit(f"!! {path} is not this runtime's: it is about Proton {built}")
+if built != pinned:
+    sys.exit(f"!! this runtime is not built from the pins: Proton {built}, not {pinned}")
+print(f"Run {manifest['run_id']} of {manifest['repository']}")
+for name, component in sorted(manifest["inputs"]["components"].items()):
+    print(f"{name} commit {component['commit']}")
+PY
+)
+
+# Measured on this tree, and not taken from what it says about itself.
+"$REPO/scripts/write-capabilities.sh" "$RUNTIME" >&2
+grep -q '"input.bar-suppress"' "$RUNTIME/files/share/ferestre/capabilities.json" ||
+    die "$BASE does not keep controllers and the mouse from the game: it lacks input.bar-suppress"
+mv "$RUNTIME" "$DEST"
 
 # What Steam and the launcher call it.
 stamp=$(cut -d' ' -f1 "$DEST/version")
@@ -48,30 +61,12 @@ sed -i -e 's|^\( *\)"ferestre-proton"|\1"ferestre-'$NAME'"|' \
     "$DEST/compatibilitytool.vdf"
 [ "$(grep -c "$NAME" "$DEST/compatibilitytool.vdf")" = 2 ] || die "compatibilitytool.vdf is not as expected"
 cat >"$DEST/$NAME.txt" <<TEXT
-This is a TEST runtime for Ferestre's in-game bar, and not a release. It is
-$BASE with other drivers for controllers and for X11:
-$NOTE
+This is a TEST runtime for Ferestre's in-game bar, and not a release. It is all
+of $BASE, which GitHub built and nobody signed:
 
-files/lib/wine/{x86_64,i386}-unix/winebus.so
-files/lib/wine/{x86_64,i386}-windows/winebus.sys
-files/lib/wine/{x86_64,i386}-unix/winex11.so
+$commits
 
-Everything else is as released. Remove it by removing this folder, after
-setting each game that uses it back to the default runtime.
+Remove it by removing this folder, after setting each game that uses it back to
+the default runtime.
 TEXT
-
-# Measured on this tree, and nothing the release could do may be gone.
-"$REPO/scripts/write-capabilities.sh" "$DEST" >&2
-python3 -I - "$DEST/$MANIFEST.base" "$DEST/$MANIFEST" <<'PY' >&2
-import json
-import sys
-
-before, after = (set(json.load(open(path))["capabilities"]) for path in sys.argv[1:])
-if "input.bar-suppress" not in after:
-    sys.exit("!! the new driver does not hold the controller back")
-if before - after:
-    sys.exit(f"!! this runtime lacks what the release has: {sorted(before - after)}")
-print(f":: new in the test runtime: {', '.join(sorted(after - before))}")
-PY
-rm -f "$DEST/$MANIFEST.base"
 echo "$DEST"

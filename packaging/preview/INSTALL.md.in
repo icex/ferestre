@@ -1,16 +1,16 @@
 # Ferestre @VERSION@: a preview
 
-For trying out on your own PC. It is not a release: nothing here is signed, and
-its client and two of Wine's drivers come from commits that are not published yet,
-so please do not pass it on.
+For trying out on your own PC. It is not a release: nothing here is signed, so
+please do not pass it on.
 
 | File | What it is |
 |---|---|
 | `ferestre-@VERSION@-x86_64.AppImage` | Ferestre with the in-game bar, its chat and the client |
-| `ferestre-TEST-bar-input-runtime.tar.xz` | runtime @RUNTIME@ with drivers that keep the controller, and in an X11 session the mouse, from the game while the bar is open |
+| `ferestre-TEST-bar-input-runtime.tar.xz` | the coming runtime, which keeps the controller, and in an X11 session the mouse, from the game while the bar is open |
 | `SHA256SUMS` | checksums of the other files |
 
-Built from Ferestre @FERESTRE@, client @CLIENT@ and Wine @WINE@.
+Built from Ferestre @FERESTRE@ and client @CLIENT@. GitHub built the runtime in
+run @RUN@, from Proton @PROTON@ and Wine @WINE@.
 
 The commands are for a terminal, one block after the other. If you have set
 `XDG_STATE_HOME`, use that folder in them instead of `~/.local/state`.
@@ -64,7 +64,7 @@ if [ -e ~/.local/state/ferestre/runtimes/TEST-bar-input ]; then echo "There is o
 ```
 
 If there is one already, from an earlier preview, remove it first with the last
-line under Undo.
+line under Undo. Games that use it then use the new one.
 
 **The bar is on.** Its switch and its keyboard shortcut are in Ferestre's
 Settings, In-game bar (experimental).
@@ -78,8 +78,8 @@ Nothing uses it until you say so, for each game:
 2. Under **Runtime** choose the entry with **TEST-bar-input**, then **Save**.
 3. Start the game from Ferestre.
 
-The bar works with any other runtime too, GE-Proton as well, and with the
-controller: there the bar itself takes it from the game while it is open. Only
+The bar works with the runtimes released so far too, and with GE-Proton, also
+with the controller: there the bar itself takes it from the game while it is open. Only
 a controller that the game reads as raw HID, as with some that are connected
 over Bluetooth, then opens the bar but cannot be used in it. In an X11 session a
 game that turns the view with the mouse also goes on seeing the mouse.

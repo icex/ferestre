@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The TEST runtime of a preview (packaging/preview/test-runtime.sh).
 
-It is a published runtime with two drivers exchanged, for trying the in-game bar
-before a release has them. It must never be mistaken for a release, by a
-person or by Ferestre, and never touch the runtime it was made from by accident.
+It is a runtime that GitHub built from the pins and nobody signed, for trying the
+in-game bar before a release has it. It must never be mistaken for a release, by
+a person or by Ferestre, and never be made from an installed one by accident.
 Small stand-in trees: nothing is built, downloaded or installed.
 """
 import json
@@ -15,6 +15,8 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / 'packaging/preview/test-runtime.sh'
+PINS = {name: pin['commit'] for name, pin in
+        json.loads((REPO / 'sources.lock.json').read_text())['components'].items()}
 DRIVERS = ('x86_64-unix/winebus.so', 'i386-unix/winebus.so',
            'x86_64-windows/winebus.sys', 'i386-windows/winebus.sys',
            'x86_64-unix/winex11.so', 'i386-unix/winex11.so')
@@ -37,48 +39,59 @@ class TestRuntimeTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix='ferestre-preview-', dir='/var/tmp')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.runtime = self.root / 'ferestre-runtime-11.0.20261223.1'
+        self.runtime = self.root / f"ferestre-runtime-0.0.20261226+{PINS['proton'][:7]}"
         self.wine = self.runtime / 'files/lib/wine'
-        self.built = self.root / 'built'
         for name in DRIVERS:
-            for tree, text in ((self.wine, 'released'), (self.built, 'FERESTRE_BAR_DIR')):
-                (tree / name).parent.mkdir(parents=True, exist_ok=True)
-                (tree / name).write_text(f'{text} {name}\n')
-                (tree / name).chmod(0o555)
+            (self.wine / name).parent.mkdir(parents=True, exist_ok=True)
+            marker = 'failed to create the in-game bar thread.' if name.endswith('.sys') else 'FERESTRE_BAR_DIR'
+            (self.wine / name).write_text(f'{marker} {name}\n')
         (self.runtime / 'proton').write_text('#!/usr/bin/python3\n')
-        (self.runtime / 'version').write_text('1798017703\n')
+        (self.runtime / 'version').write_text('1798326588\n')
         (self.runtime / 'compatibilitytool.vdf').write_text(VDF)
-        self.manifest = 'files/share/ferestre/capabilities.json'
-        self.provides([])
+        self.capabilities = 'files/share/ferestre/capabilities.json'
+        path = self.runtime / self.capabilities
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'schema': 1, 'capabilities': ['input.bar-suppress']}))
+        self.manifest = self.root / 'manifest.json'
+        self.built(PINS['proton'])
 
-    def provides(self, names):
-        path = self.runtime / self.manifest
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'schema': 1, 'capabilities': names}))
+    def built(self, proton):
+        """The manifest of the run, as scripts/runtime-inputs.py writes it."""
+        components = {name: {'commit': PINS[name]} for name in ('wine', 'xgameruntime', 'vkd3d-proton')}
+        self.manifest.write_text(json.dumps({
+            'built_proton': proton, 'run_id': 4242, 'repository': 'icex/ferestre',
+            'inputs': {'components': {**components, 'proton': {'commit': proton}}}}))
 
     def make(self, runtime=None):
-        return subprocess.run([str(SCRIPT), str(runtime or self.runtime), str(self.built),
-                               'Wine commit 0123'], capture_output=True, text=True, timeout=60)
+        return subprocess.run([str(SCRIPT), str(runtime or self.runtime), str(self.manifest)],
+                              capture_output=True, text=True, timeout=60)
 
-    def test_only_the_drivers_are_exchanged_and_it_says_what_it_is(self):
+    def refused(self, why, runtime=None):
+        result = self.make(runtime)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(why, result.stderr)
+        self.assertTrue(self.runtime.is_dir(), 'the runtime is left as it was')
+
+    def test_it_is_the_whole_runtime_and_says_what_it_is(self):
+        files = lambda folder: {str(p.relative_to(folder)): p.read_bytes()
+                                for p in folder.rglob('*') if p.is_file()}
+        before = files(self.runtime)
         result = self.make()
         self.assertEqual(result.returncode, 0, result.stderr)
         made = Path(result.stdout.strip())
         self.assertEqual(made, self.root / 'TEST-bar-input')
-        for name in DRIVERS:
-            driver = made / 'files/lib/wine' / name
-            self.assertEqual(driver.read_text(), f'FERESTRE_BAR_DIR {name}\n')
-            self.assertEqual(driver.stat().st_mode & 0o777, 0o555)
-        provided = json.loads((made / self.manifest).read_text())['capabilities']
-        self.assertEqual(provided, ['input.bar-suppress'])
-        self.assertEqual({str(p.relative_to(made)) for p in made.rglob('*') if p.is_file()},
-                         {'proton', 'version', 'compatibilitytool.vdf', 'TEST-bar-input.txt',
-                          self.manifest, *(f'files/lib/wine/{name}' for name in DRIVERS)})
-        note = (made / 'TEST-bar-input.txt').read_text()
-        for text in ('not a release', 'ferestre-runtime-11.0.20261223.1', 'Wine commit 0123'):
+        after = files(made)
+        self.assertEqual(set(after), {*before, 'TEST-bar-input.txt'})
+        self.assertEqual({name for name in before if after[name] != before[name]},
+                         {'version', 'compatibilitytool.vdf', self.capabilities})
+        self.assertEqual(json.loads(after[self.capabilities])['capabilities'], ['input.bar-suppress'])
+        note = after['TEST-bar-input.txt'].decode()
+        for text in ('not a release', self.runtime.name, 'Run 4242 of icex/ferestre',
+                     *(f'{name} commit {PINS[name]}\n'
+                       for name in ('proton', 'wine', 'xgameruntime', 'vkd3d-proton'))):
             self.assertIn(text, note)
         # Steam's list too, should somebody put it there.
-        tool = (made / 'compatibilitytool.vdf').read_text()
+        tool = after['compatibilitytool.vdf'].decode()
         self.assertIn('"ferestre-TEST-bar-input" //', tool)
         self.assertIn('"display_name" "Ferestre TEST-bar-input, not a release"', tool)
 
@@ -87,45 +100,35 @@ class TestRuntimeTests(unittest.TestCase):
         # by the digits in the folder's name and in the name after the stamp.
         made = Path(self.make().stdout.strip())
         self.assertNotRegex(made.name, r'\d')
-        self.assertEqual((made / 'version').read_text(), '1798017703 TEST-bar-input\n')
+        self.assertEqual((made / 'version').read_text(), '1798326588 TEST-bar-input\n')
         # Nor is its archive called what `ferestre install-runtime` looks for.
         preview = (REPO / 'packaging/preview/build-preview.sh').read_text()
         archives = set(re.findall(r'out/(\S+\.tar\.xz)', preview))
         self.assertEqual(archives, {'ferestre-TEST-bar-input-runtime.tar.xz'})
 
-    def test_anything_unexpected_is_refused(self):
-        # Something that is not an unpacked release, such as an installed one.
-        installed = self.root / '11.0.20261223.1'
-        installed.mkdir()
-        self.assertIn('is not an unpacked release', self.make(installed).stderr)
+    def test_anything_but_an_unsigned_runtime_is_refused(self):
+        # A release, unpacked or installed.
+        for name in ('ferestre-runtime-11.0.20261223.1', '11.0.20261223.1'):
+            (self.root / name).mkdir()
+            self.refused('is not an unpacked, unsigned runtime', self.root / name)
 
         (self.root / 'TEST-bar-input').mkdir()
-        self.assertIn('is there already', self.make().stderr)
-        (self.root / 'TEST-bar-input').rmdir()
-        self.assertTrue(self.runtime.is_dir())
+        self.refused('is there already')
 
-    def test_a_driver_that_does_not_do_it_is_refused(self):
+    def test_a_runtime_of_other_sources_is_refused(self):
+        self.built('0' * 40)
+        self.refused("is not this runtime's")
+        other = self.root / 'ferestre-runtime-0.0.20261226+0000000'
+        other.mkdir()
+        self.refused('is not built from the pins', other)
+
+    def test_a_runtime_that_does_not_do_it_is_refused(self):
+        # Whatever it says about itself, for 64 and for 32 bits.
         for name in DRIVERS:
-            (self.built / name).chmod(0o755)
-            (self.built / name).write_text('another driver')
-        result = self.make()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('does not hold the controller back', result.stderr)
-
-    def test_a_released_driver_is_refused(self):
-        released = DRIVERS[-1]
-        (self.built / released).chmod(0o755)
-        (self.built / released).write_bytes((self.wine / released).read_bytes())
-        result = self.make()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f'{released} is the one', result.stderr)
-
-    def test_nothing_the_release_could_do_may_be_gone(self):
-        # Released with it, and not in the stand-in tree any more.
-        self.provides(['graphics.native-wayland'])
-        result = self.make()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("lacks what the release has: ['graphics.native-wayland']", result.stderr)
+            text = (self.wine / name).read_text()
+            (self.wine / name).write_text('another driver')
+            self.refused('it lacks input.bar-suppress')
+            (self.wine / name).write_text(text)
 
 
 if __name__ == '__main__':
