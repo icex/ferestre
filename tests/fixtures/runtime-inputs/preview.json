@@ -1,0 +1,56 @@
+{
+ "artifacts": [
+  {
+   "digest": "sha256:12c6f975321af6b28b8b624362c0bf1de7db8d0bff19046ef25bcd4b6328d36c",
+   "expired": false,
+   "id": 17941745317,
+   "name": "ferestre-runtime-0.0.20261226+4b989b2",
+   "size_in_bytes": 320658443,
+   "workflow_run": {
+    "head_branch": "feat/runtime-bar-input",
+    "head_repository_id": 1359090188,
+    "head_sha": "0ad7daa748a0449c596d5b918680b1f9cfbd8537",
+    "id": 52020253355,
+    "repository_id": 1359090188
+   }
+  },
+  {
+   "digest": "sha256:e56617bad98a7d248efa6b4b3775d9be734a24b94e0a111039aaa5dea4555cc5",
+   "expired": false,
+   "id": 17941536117,
+   "name": "runtime-dist-run-52020253355",
+   "size_in_bytes": 424666419,
+   "workflow_run": {
+    "head_branch": "feat/runtime-bar-input",
+    "head_repository_id": 1359090188,
+    "head_sha": "0ad7daa748a0449c596d5b918680b1f9cfbd8537",
+    "id": 52020253355,
+    "repository_id": 1359090188
+   }
+  }
+ ],
+ "run": {
+  "conclusion": "success",
+  "created_at": "2026-12-26T22:46:43Z",
+  "event": "workflow_dispatch",
+  "head_branch": "feat/runtime-bar-input",
+  "head_repository": {
+   "fork": false,
+   "full_name": "icex/ferestre"
+  },
+  "head_sha": "0ad7daa748a0449c596d5b918680b1f9cfbd8537",
+  "html_url": "https://github.com/icex/ferestre/actions/runs/52020253355",
+  "id": 52020253355,
+  "name": "Runtime",
+  "path": ".github/workflows/runtime.yml",
+  "pull_requests": [],
+  "repository": {
+   "fork": false,
+   "full_name": "icex/ferestre"
+  },
+  "run_attempt": 1,
+  "run_number": 47,
+  "status": "completed"
+ },
+ "source": "gh api repos/icex/ferestre/actions/runs/52020253355 and its /artifacts, 27 Dec 2026, only the fields that matter"
+}

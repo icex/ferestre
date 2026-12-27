@@ -262,6 +262,17 @@ impl Person {
         (self.in_party, self.party) = (None, None);
     }
 
+    /// A name that is newer than this one. Without another name nothing changes.
+    fn take_name(&mut self, newer: &Person) {
+        if newer.gamertag.is_some() && newer.gamertag != self.gamertag {
+            self.gamertag.clone_from(&newer.gamertag);
+            self.plain_gamertag.clone_from(&newer.plain_gamertag);
+        }
+        if newer.picture.is_some() {
+            self.picture.clone_from(&newer.picture);
+        }
+    }
+
     /// Takes in what was not known about them.
     fn fill_in(&mut self, found: &Person) {
         for (known, new) in [

@@ -2035,6 +2035,13 @@ fn prepare_launch(
         &recipe.launch.executable,
         request.dry_run,
     );
+    let overrides = value_at_launch(&plan, "WINEDLLOVERRIDES");
+    launch::add_dll_overrides(
+        &mut plan,
+        &recipe.launch.executable,
+        &dirs.proton_dir,
+        overrides.as_deref(),
+    );
     // A dry run shows what a launch would add, reading only; a real launch
     // decides in `launch_prepared`, after its check.
     if request.dry_run {
@@ -5204,23 +5211,24 @@ fn scoped_service_directory(supported: bool, id: &str, root: &Path) -> Result<Op
     Ok(Some(root.join("ferestre-services").join(&id[..32])))
 }
 
-/// Add neural rendering's launch env for an installed entry. A key's current
-/// value is the plan's, else the inherited one unless the plan strips it, so
-/// Steam's inherited `VK_INSTANCE_LAYERS` never comes back; every key set
-/// here leaves `env_unset`, or `to_command` would remove it again.
+/// The value a variable has in a launch: the plan's, else the inherited one
+/// unless the plan strips it.
+fn value_at_launch(plan: &launch::Plan, key: &str) -> Option<String> {
+    plan.env_set.get(key).cloned().or_else(|| {
+        if plan.is_unset(key) {
+            None
+        } else {
+            std::env::var(key).ok()
+        }
+    })
+}
+
+/// Add neural rendering's launch env for an installed entry. It builds on
+/// [`value_at_launch`], so Steam's inherited `VK_INSTANCE_LAYERS` never comes
+/// back; every key set here leaves `env_unset`, or `to_command` would remove
+/// it again.
 fn add_neural_rendering(plan: &mut launch::Plan, entry: &neural::state::Entry, exe_dir: &Path) {
-    let env = {
-        let current = |key: &str| {
-            plan.env_set.get(key).cloned().or_else(|| {
-                if plan.is_unset(key) {
-                    None
-                } else {
-                    std::env::var(key).ok()
-                }
-            })
-        };
-        neural::apply::launch_env(entry, exe_dir, &current)
-    };
+    let env = neural::apply::launch_env(entry, exe_dir, &|key| value_at_launch(plan, key));
     for (key, value) in env.set {
         plan.env_unset.retain(|k| k != &key);
         plan.env_set.insert(key, value);
@@ -9459,6 +9467,28 @@ summary = "Added by hand"
             "xodus-cli must never run for a local game"
         );
         assert!(home.games().join("local-test-proton").is_dir());
+    }
+
+    #[test]
+    fn miles_morales_is_prepared_with_its_dll_override() {
+        let home = Home::new("run-miles-morales");
+        let game = home.root().join("drive/Game");
+        let prepare = |env: &str| {
+            local_game_recipe(&home, &game, "", env);
+            let recipe = home.root().join("config/ferestre/titles/LOCAL-TEST.toml");
+            let text = std::fs::read_to_string(&recipe).unwrap();
+            std::fs::write(&recipe, text.replace("Game.exe", "MilesMorales.exe")).unwrap();
+            let request = LaunchRequest {
+                dry_run: true,
+                ..LaunchRequest::default()
+            };
+            let prepared = prepare_launch(&cli(), &home.paths(), "LOCAL-TEST", request).unwrap();
+            prepared.plan.get("WINEDLLOVERRIDES").map(str::to_string)
+        };
+        home.runtime("ferestre-11.0.2", Some(&["loader.memfd-main-image"]));
+        assert!(prepare("").unwrap().ends_with("atiadlxx=b"));
+        let own = r#"env = { WINEDLLOVERRIDES = "atiadlxx=d" }"#;
+        assert_eq!(prepare(own).as_deref(), Some("atiadlxx=d"));
     }
 
     #[test]

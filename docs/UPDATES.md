@@ -30,7 +30,7 @@ ferestre rollback-app-update     # restore the previous AppImage
 
 For an AppImage, use its filename in place of `ferestre`, for example `./ferestre.AppImage self-update`.
 
-The recovery receipt is `last-application-update.json` in Ferestre's state directory. Backups stay beside the AppImage. Rollback checks both file digests and ownership before restoring anything. If the new application starts successfully and later crashes, the rollback command or the saved previous AppImage is the recovery path; the updater does not supervise later application sessions. Power-loss recovery has not been simulated.
+The recovery receipt is `last-application-update.json` in Ferestre's state directory. The backup it names stays beside the AppImage; Ferestre removes older ones a day later. Rollback checks both file digests and ownership before restoring anything. If the new application starts successfully and later crashes, the rollback command or the saved previous AppImage is the recovery path; the updater does not supervise later application sessions. Power-loss recovery has not been simulated.
 
 Update requests are anonymous reads of the fixed Ferestre GitHub release API and release assets. They do not send Microsoft credentials, account data, installed-game listings or source files. The production CLI provides no release-URL or signing-key override. Test signers and loopback fixtures are confined to tests.
 

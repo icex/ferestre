@@ -2097,8 +2097,9 @@ pub fn needs_layer_env(entry: &Entry, exe_dir: &Path) -> bool {
         && exe_dir.join(INT4_MODEL).is_file()
 }
 
+/// Wine's `*name` is the same DLL, wherever a program loads it from.
 fn dll_name(name: &str) -> String {
-    let name = name.trim().to_ascii_lowercase();
+    let name = name.trim().trim_start_matches('*').to_ascii_lowercase();
     name.strip_suffix(".dll").unwrap_or(&name).to_string()
 }
 

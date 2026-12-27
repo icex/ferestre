@@ -386,6 +386,47 @@ pub fn plan(recipe: &Recipe, dirs: &Dirs, options: &Options) -> Plan {
     }
 }
 
+/// DLL overrides that a program needs and that Proton does not have yet:
+/// the program, the DLL and the mode.
+///
+/// Proton turns `atiadlxx` off in its prefixes, except for the programs it
+/// knows need it (`Spider-Man.exe` and `RiftApart.exe` among them). Miles
+/// Morales reads the Radeon driver's version only once that DLL has loaded,
+/// and without it warns that the driver is too old.
+const DLL_OVERRIDES: &[(&str, &str, &str)] = &[("MilesMorales.exe", "atiadlxx", "b")];
+
+/// Give `executable` the [`DLL_OVERRIDES`] that `current`, the launch's
+/// `WINEDLLOVERRIDES` so far, does not set itself.
+pub fn add_dll_overrides(
+    plan: &mut Plan,
+    executable: &str,
+    proton_dir: &Path,
+    current: Option<&str>,
+) {
+    let program = executable.rsplit(['/', '\\']).next().unwrap_or(executable);
+    let ours: Vec<(&str, &str)> = DLL_OVERRIDES
+        .iter()
+        .filter(|(name, ..)| name.eq_ignore_ascii_case(program))
+        .map(|(_, dll, mode)| (*dll, *mode))
+        .collect();
+    // Proton uses its user_settings.py only for a variable that is not set,
+    // so setting this one would drop the player's own overrides there.
+    let in_user_settings = || {
+        std::fs::read_to_string(proton_dir.join("user_settings.py")).is_ok_and(|text| {
+            text.lines().any(|line| {
+                let code = line.split('#').next().unwrap_or("");
+                code.contains("WINEDLLOVERRIDES")
+            })
+        })
+    };
+    if ours.is_empty() || (current.is_none() && in_user_settings()) {
+        return;
+    }
+    let (merged, _) = crate::neural::apply::merge_dll_overrides(current, &ours);
+    plan.env_unset.retain(|key| key != "WINEDLLOVERRIDES");
+    plan.env_set.insert("WINEDLLOVERRIDES".into(), merged);
+}
+
 /// A path as Wine sees it on its `Z:` drive, which maps `/`:
 /// `/games/Cyberpunk 2077/bin/x64/C.exe` is `Z:\games\Cyberpunk 2077\bin\x64\C.exe`.
 pub fn windows_path(path: &Path) -> String {
@@ -545,6 +586,57 @@ summary = "Runs."
             plan.get("DISABLE_VK_LAYER_VALVE_steam_fossilize_1"),
             Some("1")
         );
+    }
+
+    #[test]
+    fn miles_morales_gets_the_dll_it_reads_the_driver_version_with() {
+        let proton = std::env::temp_dir().join(format!("ferestre-adl-{}", std::process::id()));
+        std::fs::create_dir_all(&proton).unwrap();
+        let overrides = |executable: &str, current: Option<&str>| {
+            let mut plan = plan(&recipe(""), &dirs(), &Options::default());
+            add_dll_overrides(&mut plan, executable, &proton, current);
+            assert!(!plan.is_unset("WINEDLLOVERRIDES"));
+            plan.get("WINEDLLOVERRIDES").map(str::to_string)
+        };
+        let added = Some("atiadlxx=b".to_string());
+        assert_eq!(overrides("MilesMorales.exe", None), added);
+        assert_eq!(overrides(r"C:\Games\Miles\milesmorales.EXE", None), added);
+        assert_eq!(overrides("/games/miles/MilesMorales.exe", None), added);
+        assert_eq!(overrides("NotMilesMorales.exe", None), None);
+        assert_eq!(overrides("MilesMorales.exe/Game.exe", None), None);
+
+        // Beside the player's own overrides, and never over one for this DLL.
+        assert_eq!(
+            overrides("MilesMorales.exe", Some("dxgi=n,b")).as_deref(),
+            Some("dxgi=n,b;atiadlxx=b")
+        );
+        for own in [
+            "atiadlxx=d",
+            "*atiadlxx=d",
+            "dxgi,ATIADLXX.dll=n",
+            "atiadlxx=",
+        ] {
+            assert_eq!(
+                overrides("MilesMorales.exe", Some(own)).as_deref(),
+                Some(own)
+            );
+        }
+
+        let settings = proton.join("user_settings.py");
+        std::fs::write(
+            &settings,
+            "user_settings = {\n  # \"WINEDLLOVERRIDES\": \"\",\n}\n",
+        )
+        .unwrap();
+        assert_eq!(overrides("MilesMorales.exe", None), added);
+        std::fs::write(
+            &settings,
+            "user_settings = {\"WINEDLLOVERRIDES\": \"dxgi=n\"}\n",
+        )
+        .unwrap();
+        assert_eq!(overrides("MilesMorales.exe", None), None);
+        assert_eq!(overrides("MilesMorales.exe", Some("")), added);
+        std::fs::remove_dir_all(&proton).unwrap();
     }
 
     #[test]
