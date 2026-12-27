@@ -38,22 +38,22 @@ const FILLERS: usize = 100;
 /// How often [`follow_focus`] looks whether it is over.
 const LOOKS: Duration = Duration::from_millis(200);
 
-/// Which window has the focus now.
+/// What became of the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Focus {
-    pub pid: u32,
+    /// Whose window has it now. None: the window that had it has closed.
+    pub pid: Option<u32>,
     /// The window that had it has just closed, and KWin chose this one.
     pub given: bool,
 }
 
-/// Run a script in KWin that does its work at once. `name` must be new. Fails
-/// on another desktop.
-pub fn run_in_kwin(name: &str, source: &str) -> Result<()> {
+/// Run a script in KWin that ends with a `tell`, and return what it tells.
+/// `name` must be new. Fails on another desktop.
+pub fn ask_kwin(name: &str, source: &str) -> Result<String> {
     let dir = scripts_dir()?;
     let mut kwin = Kwin::connect(&dir, name)?;
     kwin.pid().context("this desktop is not KWin")?;
-    kwin.ask("once", &format!("{source}\ntell('done');\n"))
-        .map(drop)
+    kwin.ask("once", source)
 }
 
 /// Tell `heard` which window of the desktop has the focus, now and whenever
@@ -134,13 +134,12 @@ impl<'a> Kwin<'a> {
     }
 
     /// Minimise the windows of `pids`, which stand still. Nothing is changed if
-    /// one of them does not go.
-    pub(super) fn hide(&mut self, pids: &[u32]) -> Result<()> {
-        ensure!(
-            self.ask("hide", &hide(pids))? == "hidden",
-            "its window cannot be minimised"
-        );
-        Ok(())
+    /// one of them does not go. Returns the window that was given the focus
+    /// then, by KWin's id, or an empty string.
+    pub(super) fn hide(&mut self, pids: &[u32]) -> Result<String> {
+        let said = self.ask("hide", &hide(pids))?;
+        let next = said.strip_prefix("hidden ");
+        Ok(next.context("its window cannot be minimised")?.to_string())
     }
 
     /// Whether every window of `pids` is minimised.
@@ -316,7 +315,10 @@ tell(JSON.stringify(active ? active.pid : null));
 const FOLLOW: &str = "\
 let last = null;
 let closedAt = 0;
-const closed = () => { closedAt = Date.now(); };
+const closed = () => {
+    closedAt = Date.now();
+    tell(JSON.stringify({pid: null, given: true}));
+};
 const follow = w => {
     if (!w) return;
     // The next one is activated at once. A later one the player chose.
@@ -373,12 +375,13 @@ if (!windows.every(w => w.minimized)) {
     tell('stays');
 } else {
     // What the player sees now has the focus, as after any minimising.
+    let next = null;
     if (!workspace.activeWindow) {
-        const next = Array.from(workspace.stackingOrder).filter(w => w.normalWindow && !w.minimized
+        next = Array.from(workspace.stackingOrder).filter(w => w.normalWindow && !w.minimized
             && (!w.desktops.length || w.desktops.includes(workspace.currentDesktop))).pop();
         if (next) workspace.activeWindow = next;
     }
-    tell('hidden');
+    tell('hidden ' + (next ? next.internalId : ''));
 }
 "
     )

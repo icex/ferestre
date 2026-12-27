@@ -4,18 +4,21 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
 
 NAME, PRODUCT = 'Stand-in Game', 'LOCAL-STANDIN'
 OTHER, OTHER_NAME = 'LOCAL-OTHER', 'Other Game'
-NOTES = 'Notes'
+NOTES, BROWSER = 'Notes', 'Browser'
+# Of the keyboard, by Linux's numbers.
+ESCAPE, BACKSPACE, TAB, ENTER, CTRL, S, F, LEFT = 1, 14, 15, 28, 29, 31, 33, 105
 # Another program's window. It must not be taken for a part of the game.
-PROGRAM = f'''
-import gi
+PROGRAM = '''
+import gi, sys
 gi.require_version('Gtk', '4.0')
 from gi.repository import GLib, Gtk
-window = Gtk.Window(title={NOTES!r}, default_width=500, default_height=300)
+window = Gtk.Window(title=sys.argv[1], default_width=500, default_height=300)
 window.set_child(Gtk.Entry())
 window.present()
 GLib.MainLoop().run()
@@ -71,16 +74,17 @@ def run(check, session, binaries, Launch):
                 continue
         raise AssertionError(f'{name} does nothing')
 
-    def play(name=NAME, folder='standin'):
-        """Start a game, with the other program between it and Ferestre."""
-        for file in ('beat', 'pid'):
+    def play(name=NAME, folder='standin', behind=NOTES):
+        """Start a game, with this window behind it."""
+        for file in ('beat', 'pid', 'over', 'left'):
             out(folder, file).unlink(missing_ok=True)
         wait(lambda: button(f'{name} · Play'), 'Play')
         press(f'{name} · Play', lambda: out(folder, 'beat').exists())
         wait(lambda: button(f'{name} · Return to game'), 'its card')
         wait(lambda: session.active() == name, 'the game in front')
-        in_front(NOTES)
-        on_window('Ferestre', 'w.minimized = true;')
+        in_front(behind)
+        if behind != 'Ferestre':
+            on_window('Ferestre', 'w.minimized = true;')
         in_front(name)
         # For the window to hear of it.
         time.sleep(.5)
@@ -100,15 +104,20 @@ def run(check, session, binaries, Launch):
         for process in (pid, *map(int, server)):
             os.kill(process, signal.SIGKILL)
 
+    def focus():
+        return [w.get_name() or w.get_role_name() for w in s.find_all(frame)
+                if w.get_state_set().contains(s.Atspi.StateType.FOCUSED)]
+
+    def on(focused, what):
+        try:
+            wait(lambda: focused in focus(), f'the focus on {focused} {what}', limit=5)
+        except s.Failure as error:
+            suspend_window.screenshot(session, session.root / 'back.png')
+            raise AssertionError(f'{error}; it is on {focus()}') from None
+
     def comes_back(what, focused):
         wait(lambda: session.active() == 'Ferestre', 'Ferestre in front ' + what, limit=8)
-        has_focus = lambda: (b := button(focused)) and b.get_state_set().contains(s.Atspi.StateType.FOCUSED)
-        try:
-            wait(has_focus, f'the focus on {focused} {what}', limit=5)
-        except s.Failure as error:
-            found = [f'{w.get_role_name()} {w.get_name()}' for w in s.find_all(frame)
-                     if w.get_state_set().contains(s.Atspi.StateType.FOCUSED)]
-            raise AssertionError(f'{error}; it is on {found}') from None
+        on(focused, what)
         check(f'the window is in front {what}, with the focus on {focused}', True)
 
     def stays_away(what, front=NOTES):
@@ -116,9 +125,22 @@ def run(check, session, binaries, Launch):
         found = session.active()
         check(f'it leaves the focus alone {what}', found == front, found)
 
-    session.start('notes', [sys.executable, '-c', PROGRAM])
+    def press_key(*codes):
+        """As on a keyboard. A controller's buttons take the same way in the window."""
+        for code in codes:
+            keyboard.key(code, True)
+            time.sleep(.05)
+            keyboard.key(code, False)
+            time.sleep(.2)
+
+    for name in (BROWSER, NOTES):
+        session.start(name, [sys.executable, '-c', PROGRAM, name])
+        wait(lambda: session.kwin(f"tell(workspace.windowList().some(w => w.caption === '{name}'))"), name)
     opened()
-    wait(lambda: session.kwin(f"tell(workspace.windowList().some(w => w.caption === '{NOTES}'))"), NOTES)
+    sys.path.insert(0, str(Path(__file__).parent / 'overlay'))
+    from wayland_input import KWinInput
+    keyboard = KWinInput(str(session.run_dir / 'suspend-test'))
+    habit, leaves = (session.root / 'games/standin' / name for name in ('habit', 'leaves'))
 
     for backend in ('x11', 'wayland'):
         print(f'-- games on {backend}', flush=True)
@@ -165,6 +187,110 @@ def run(check, session, binaries, Launch):
         launch.ferestre('end', '--without-saving', 'local-standin')
         ended()
         stays_away('when a suspended game is ended')
+
+        print(f'-- the window and the launch end apart, on {backend}', flush=True)
+        leaves.touch()
+        play()
+        out('standin', 'left').touch()
+        ended()
+        leaves.unlink()
+        stays_away('when a launcher ends and its game goes on', NAME)
+        on_window(NAME, 'w.closeWindow();')
+        comes_back('once that game was closed', f'{NAME} · Play')
+
+        for pause in (700, 4000):
+            habit.write_text(f'launcher {pause}')
+            play()
+            session.active()
+            seen = len(session.activated)
+            on_window(NAME, 'w.closeWindow();')
+            wait(lambda: session.active() == NAME and len(session.activated) > seen + 1, "the game's own window")
+            check(f"the game's own window is in front, {pause} ms after its launcher's", True)
+            if pause < 1500:
+                check('without Ferestre between them', 'Ferestre' not in session.activated[seen:],
+                      session.activated[seen:])
+            stays_away('after that', NAME)
+            on_window(NAME, 'w.closeWindow();')
+            comes_back('once that one was closed too', f'{NAME} · Play')
+
+        habit.write_text('lingers')
+        play()
+        on_window(NAME, 'w.closeWindow();')
+        comes_back('before the launch has ended', f'{NAME} · Return to game')
+        in_front(NOTES)
+        out('standin', 'over').touch()
+        ended()
+        stays_away('when the launch ends with another program in use')
+        play()
+        on_window(NAME, 'w.closeWindow();')
+        wait(lambda: session.active() == NOTES, 'the other program')
+        in_front(BROWSER)
+        stays_away('when another program was chosen just after a game', BROWSER)
+        out('standin', 'over').touch()
+        ended()
+        stays_away('and when its launch ends', BROWSER)
+
+        # Ferestre's window is directly behind the game.
+        def steered(what, focused):
+            """The player has moved the focus in Ferestre, and the launch ends."""
+            on(focused, what)
+            time.sleep(2.5)
+            on(focused, what)
+            out('standin', 'over').touch()
+            ended()
+            time.sleep(2.5)
+            check(f'the focus stays {what}', focused in focus() and session.active() == 'Ferestre', focus())
+
+        def play_and_close():
+            play(behind='Ferestre')
+            on_window(NAME, 'w.closeWindow();')
+            comes_back('when it was behind the game', f'{NAME} · Return to game')
+        play_and_close()
+        press_key(LEFT)
+        steered('on another card', f'{OTHER_NAME} · Play')
+        play_and_close()
+        press_key(LEFT, ENTER)
+        on('Suspend it and play', 'of the question')
+        press_key(TAB)
+        moved = focus()
+        assert moved != ['Suspend it and play'], moved
+        steered('in a dialog', moved[-1])
+        press_key(ESCAPE)
+        play_and_close()
+        keyboard.key(CTRL, True)
+        press_key(F)
+        keyboard.key(CTRL, False)
+        press_key(S)
+        steered('in the search field', focus()[-1])
+        press_key(BACKSPACE, ESCAPE)
+        habit.unlink()
+
+        play(behind='Ferestre')
+        launch.ferestre('suspend', 'local-standin')
+        comes_back('when it was behind a game that was suspended', f'{NAME} · Resume')
+        launch.ferestre('resume', 'local-standin')
+        wait(lambda: session.active() == NAME, 'the game again')
+        time.sleep(.5)
+        launch.ferestre('suspend', 'local-standin')
+        wait(lambda: session.active() == 'Ferestre', 'Ferestre in front')
+        press_key(LEFT)
+        wait(lambda: button(f'{NAME} · Resume'), 'it is suspended')
+        time.sleep(2.5)
+        check('but not once the player has steered', f'{OTHER_NAME} · Play' in focus(), focus())
+        launch.ferestre('end', '--without-saving', 'local-standin')
+        ended()
+
+        # Another program, as soon as the game has lost the focus.
+        play()
+        suspend = subprocess.Popen([launch.cli, 'suspend', 'local-standin'], env=session.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait(lambda: session.active() == NOTES, 'the other program')
+        in_front(BROWSER)
+        suspend.wait(20)
+        wait(lambda: button(f'{NAME} · Resume'), 'it is suspended')
+        stays_away('when another program was chosen just after a suspend', BROWSER)
+        launch.ferestre('end', '--without-saving', 'local-standin')
+        ended()
 
     # Two games run, and the one in front ends.
     play()

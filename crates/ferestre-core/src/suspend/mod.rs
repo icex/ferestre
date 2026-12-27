@@ -22,7 +22,7 @@ mod kwin;
 mod room;
 
 pub(crate) use cgroup::is_process_frozen;
-pub use kwin::{follow_focus, run_in_kwin, Focus};
+pub use kwin::{ask_kwin, follow_focus, Focus};
 pub use room::{swap, Swap, FREE_TO_PLAY, KEEP_FREE};
 
 use crate::paths::Paths;
@@ -115,9 +115,10 @@ pub struct Record {
     /// In Unix seconds.
     #[serde(default)]
     pub suspended_at: Option<u64>,
-    /// Whether the player was in it then, and not in another program.
+    /// If the player was in it then, the window that got the focus instead, by
+    /// KWin's id. Empty if none did.
     #[serde(default)]
-    pub was_in_front: bool,
+    pub left_for: Option<String>,
     /// Seconds it was suspended before that.
     #[serde(default)]
     pub away: u64,
@@ -196,6 +197,7 @@ impl Record {
         if let Some(since) = self.suspended_at.take() {
             self.away += unix_seconds().saturating_sub(since);
         }
+        self.left_for = None;
     }
 }
 
@@ -420,7 +422,7 @@ impl Games {
             .with_context(|| format!("{} was not suspended", record.name))?;
         let mut suspend = || -> Result<()> {
             let front = kwin.leave(&pids)?;
-            record.was_in_front =
+            let was_in_front =
                 front.is_none_or(|pid| pids.contains(&pid) || bar::is_bar(Path::new("/proc"), pid));
             std::thread::sleep(SETTLES);
             record.game = Process::of(game);
@@ -434,13 +436,18 @@ impl Games {
                 .freeze(FREEZES_WITHIN)
                 .context("a part of it did not stop in time")?;
             let pids = cgroup.processes();
-            kwin.hide(&pids)?;
+            let next = kwin.hide(&pids)?;
             // The player may have brought a window back just now, or one the
             // game had asked for has come up.
             ensure!(
                 kwin.are_hidden(&pids)? && cgroup.is_frozen(),
                 "its window came back"
             );
+            if was_in_front {
+                record.left_for = Some(next);
+                // Without it, only Ferestre's window does not come back.
+                let _ = self.write(&record);
+            }
             Ok(())
         };
         if let Err(error) = suspend() {
@@ -783,7 +790,7 @@ impl Launch {
             game: None,
             desktop: None,
             suspended_at: None,
-            was_in_front: false,
+            left_for: None,
             away: 0,
             resumed_at: None,
             closing: false,

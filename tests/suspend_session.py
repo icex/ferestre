@@ -78,6 +78,13 @@ def game(folder, name):
         return True
 
     def close(*_):
+        nonlocal habit
+        if habit.startswith('launcher'):
+            # Its window goes, and the game's own comes up so many milliseconds later.
+            pause, habit = int(habit.split()[1]), ''
+            window.destroy()
+            GLib.timeout_add(pause, open_window)
+            return True
         if habit == 'slow':
             GLib.timeout_add(SAVES_IN * 1000, save)
             return True
@@ -97,16 +104,28 @@ def game(folder, name):
         if surface.get_state() & Gdk.ToplevelState.MINIMIZED:
             (out / 'saw-minimised').touch()
 
-    window = Gtk.Window(title=name, default_width=640, default_height=360)
-    window.set_child(Gtk.Label(label='A stand-in for a game'))
-    window.connect('close-request', close)
-    window.connect('notify::is-active', active)
+    def open_window():
+        nonlocal window
+        window = Gtk.Window(title=name, default_width=640, default_height=360)
+        window.set_child(Gtk.Label(label='A stand-in for a game'))
+        window.connect('close-request', close)
+        window.connect('notify::is-active', active)
+        window.present()
+        window.get_surface().connect('notify::state', state)
+
+    window = None
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, close)
     GLib.timeout_add(20, beat)
-    window.present()
-    window.get_surface().connect('notify::state', state)
+    open_window()
     (out / 'pid').write_text(str(os.getpid()))
     loop.run()
+    if habit == 'lingers':
+        # As Wine does. The test says when it is over.
+        window.destroy()
+        Gdk.Display.get_default().sync()
+        until = time.monotonic() + 60
+        while not (out / 'over').exists() and time.monotonic() < until:
+            time.sleep(.05)
     server.kill()
 
 
@@ -358,6 +377,13 @@ folder = os.path.dirname(os.path.abspath(next(a for a in sys.argv if a.endswith(
 name = open(folder + '/name').read()
 os.environ.update(WINEPREFIX=prefix, GDK_BACKEND='{backend}')
 command = ['C:\\\\Game\\\\StandIn.exe', {str(Path(__file__).resolve())!r}, '--game', folder, name]
+if os.path.exists(folder + '/leaves'):
+    # A launcher: it starts the game and ends, once the test says so.
+    import subprocess, time
+    subprocess.Popen(command, executable={sys.executable!r}, start_new_session=True)
+    while not os.path.exists(folder + '/out/left'):
+        time.sleep(.05)
+    sys.exit(0)
 if os.path.exists(folder + '/wrapped'):
     import subprocess
     sys.exit(subprocess.run(command, executable={sys.executable!r}).returncode)

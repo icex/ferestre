@@ -535,9 +535,14 @@ Stop bring that window to the front.
 on X11 and on Wayland. Ferestre's window must be in front, with the focus on the
 game, after it was closed, stopped, suspended or crashed in front. It must stay away
 when the game was minimised or behind another program, when another game is in front
-then, and when the bar changes the game. A new window does the same for a game of an
-earlier one, and once the window has closed nothing of it is left in KWin. Your
-controllers cannot be read in any of these tests. It takes about two minutes.
+then, when another program is chosen just after the game closed or was suspended, and
+when the bar changes the game. The game's window and its launch also end apart: a
+launcher ends or closes its window and the game goes on, and a launch ends seconds
+after the window, with another program in use, or while real key presses move the
+focus in Ferestre: to another card, in a dialog, in the search. A new window does the
+same for a game of an earlier one, and once the window has closed nothing of it is
+left in KWin. Your controllers cannot be read in any of these tests. It takes about
+five minutes.
 
 Everything runs in one unit of your login's systemd, `ferestre-suspend-test-<pid>`,
 with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,

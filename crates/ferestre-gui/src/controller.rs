@@ -208,15 +208,11 @@ pub(super) fn focus_section_tab(ui: &Ui, section: Section) {
                 ui.pending_tab_focus.set(None);
             }
         };
-        let text_focus = GtkWindowExt::focus(&ui.window)
-            .is_some_and(|w| w.is::<gtk::Editable>() || w.is::<gtk::TextView>());
         if !owns_tab_focus(
             section,
             ui.model.borrow().section,
             ui.pending_tab_focus.get(),
-        ) || ui.window.visible_dialog().is_some()
-            || focused_popup(&ui).is_some()
-            || text_focus
+        ) || is_elsewhere(&ui)
         {
             clear();
             return glib::ControlFlow::Break;
@@ -242,6 +238,13 @@ pub(super) fn focus_section_tab(ui: &Ui, section: Section) {
             glib::ControlFlow::Continue
         }
     });
+}
+/// Whether the player is in a dialog, a menu or a text field.
+pub(super) fn is_elsewhere(ui: &Ui) -> bool {
+    ui.window.visible_dialog().is_some()
+        || focused_popup(ui).is_some()
+        || GtkWindowExt::focus(&ui.window)
+            .is_some_and(|w| w.is::<gtk::Editable>() || w.is::<gtk::TextView>())
 }
 pub(super) fn focus_content(ui: &Ui) {
     ui.pending_tab_focus.set(None);
@@ -1332,6 +1335,7 @@ pub(super) fn install(ui: &Ui) {
     let keys = gtk::EventControllerKey::new();
     let key_ui = ui.clone();
     keys.connect_key_pressed(move |_, key, _, modifiers| {
+        focus_return::used(&key_ui);
         key_ui.pending_tab_focus.set(None);
         controller_put_down(&key_ui);
         effects::set_steered(true);
@@ -1421,6 +1425,7 @@ pub(super) fn install(ui: &Ui) {
     let pointer_pending = ui.pending_tab_focus.clone();
     pointer.connect_pressed(move |_, _, _, _| {
         pointer_pending.set(None);
+        focus_return::used(&pointer_ui);
         pointer_window.remove_css_class("controller-navigation");
         controller_put_down(&pointer_ui);
         effects::set_steered(false);
@@ -1514,6 +1519,7 @@ pub(super) fn install(ui: &Ui) {
         for (family, action) in controllers.actions(&samples, Instant::now()) {
             ui.controller_family.set(family);
             ui.controller_in_use.set(true);
+            focus_return::used(&ui);
             effects::set_steered(true);
             dispatch(&ui, action);
         }

@@ -25,7 +25,7 @@ fn record(id: &str) -> Record {
         game: None,
         desktop: None,
         suspended_at: None,
-        was_in_front: false,
+        left_for: None,
         away: 0,
         resumed_at: None,
         closing: false,

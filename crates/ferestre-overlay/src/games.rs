@@ -597,6 +597,9 @@ pub fn change(
     let asked = paths.and_then(|paths| Ok(next::play(&paths, product)?));
     if let Err(error) = asked {
         eprintln!("ferestre-overlay: playing {product}: {error:#}");
+        if let Ok(paths) = Paths::from_env() {
+            next::end_change(&paths);
+        }
         // The bar has gone with its game.
         let text = "Ferestre could not be opened. Play it from its window.";
         notify::desktop("The next game did not start", text);

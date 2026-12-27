@@ -68,17 +68,27 @@ allocations and memory pressure.
 
 ## After a game
 
-When a game ends or is suspended while you are in it, Ferestre's window comes to
-the front, with the focus on the game's card if that is in view. So you can go on
-with the controller. It does not matter how the game ended: closed, stopped from
-the bar, or crashed.
+When a game's window closes or the game is suspended while you are in it, Ferestre's
+window comes to the front, with the focus on the game's card if that is in view. So
+you can go on with the controller. It does not matter how the game ended: closed,
+stopped from the bar, or crashed. After a closed window Ferestre first waits a
+second and a half, in case the game opens another one, as a launcher does. What the
+game's launch does later changes nothing any more.
 
 The window stays where it is
 
 - if you were in another program, and the game was behind it or minimised;
 - if another game takes its place, or is in front then;
-- if you went on to another program after the game's window had closed, or if the
-  game took longer than 15 seconds to end after that.
+- if the game has another window, or opens one in that time;
+- if you went on to another program meanwhile.
+
+If Ferestre's window was right behind the game, you are in it at once, and only the
+focus goes to the game's card. It stays where it is if you have pressed something
+already, and in a dialog or a text field.
+
+A game that takes longer to open its next window has Ferestre in front until then. If
+its launcher ends first and you leave the game for another program, Ferestre no
+longer knows it when you come back to it.
 
 A window that is not open is not opened. The end of a game that you started from a
 terminal, Steam or another launcher does not bring it to the front. Suspending one

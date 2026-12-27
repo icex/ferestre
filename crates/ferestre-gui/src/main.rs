@@ -1125,15 +1125,7 @@ fn build_ui(app: &adw::Application) {
         ui,
         move |_| request_close(&ui)
     ));
-    app.connect_window_removed(glib::clone!(
-        #[strong]
-        ui,
-        move |_, window| {
-            if window == ui.window.upcast_ref::<gtk::Window>() {
-                focus_return::end(&ui);
-            }
-        }
-    ));
+    focus_return::install(&ui, app);
     keep_open.connect_clicked(glib::clone!(
         #[strong]
         ui,
@@ -5022,14 +5014,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
         .recipe_for(product_id)
         .map(|r| r.launch.executable.clone());
     if let Some(executable) = executable {
-        launch_state::watch(
-            ui,
-            &key,
-            pgid,
-            launch_tag.clone(),
-            executable,
-            finished.clone(),
-        );
+        launch_state::watch(ui, &key, pgid, launch_tag, executable, finished.clone());
     }
     // A local game runs no presence runner: there is nothing to follow.
     if let Some(path) = output.clone().filter(|_| uses_accounts) {
@@ -5106,8 +5091,6 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
         if suspend_ui::still_there(&ui, &key, &name) {
             return;
         }
-        focus_return::ended(&ui, &key, &launch_tag);
-        focus_return::follow(&ui);
         match status {
             Ok((Ok(status), ..)) if status.success() => {}
             // No crash of the game's.

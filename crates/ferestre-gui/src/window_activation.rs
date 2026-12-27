@@ -13,13 +13,15 @@ fn script(pid: u32, app_id: &str) -> String {
             if (w.desktops.length) workspace.currentDesktop = w.desktops[0];\n\
             workspace.activeWindow = w; break;\n\
           }}\n\
-        }}\n"
+        }}\n\
+        tell('done');\n"
     )
 }
 
-async fn kwin(source: String) -> anyhow::Result<()> {
+/// What a script in KWin passes to `tell`.
+async fn kwin(source: String) -> anyhow::Result<String> {
     let name = format!("ferestre-home-{}", launch_state::tag());
-    gio::spawn_blocking(move || ferestre_core::suspend::run_in_kwin(&name, &source))
+    gio::spawn_blocking(move || ferestre_core::suspend::ask_kwin(&name, &source))
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong")))
 }
@@ -100,7 +102,26 @@ fn is_owned(root: &Path, pid: u32, uid: u32, pgid: u32, tag: &str) -> bool {
 }
 fn game_script(pids: &[u32]) -> String {
     let pids = serde_json::to_string(pids).unwrap();
-    format!("const pids = {pids};\nfor (const w of Array.from(workspace.stackingOrder).reverse()) {{\n  if (pids.includes(w.pid) && (w.normalWindow || w.dialog)) {{\n    w.minimized = false;\n    if (w.desktops.length) workspace.currentDesktop = w.desktops[0];\n    workspace.activeWindow = w; break;\n  }}\n}}\n")
+    format!("const pids = {pids};\nfor (const w of Array.from(workspace.stackingOrder).reverse()) {{\n  if (pids.includes(w.pid) && (w.normalWindow || w.dialog)) {{\n    w.minimized = false;\n    if (w.desktops.length) workspace.currentDesktop = w.desktops[0];\n    workspace.activeWindow = w; break;\n  }}\n}}\ntell('done');\n")
+}
+async fn pids_of(launch: &stop::Launch) -> Vec<u32> {
+    let (tag, pgid) = (launch.tag.clone(), launch.pgid);
+    gio::spawn_blocking(move || {
+        owned_pids(Path::new("/proc"), unsafe { libc::getuid() }, pgid, &tag)
+    })
+    .await
+    .unwrap_or_default()
+}
+/// Whether this launch has a window, a minimised one perhaps.
+pub async fn has_window(launch: &stop::Launch) -> anyhow::Result<bool> {
+    let pids = serde_json::to_string(&pids_of(launch).await)?;
+    let source = format!("const pids = {pids};\ntell(String(workspace.windowList().some(w => pids.includes(w.pid) && (w.normalWindow || w.dialog))));\n");
+    Ok(kwin(source).await? == "true")
+}
+/// Whether the window with this id has the focus, or none for an empty one.
+pub async fn has_focus(id: &str) -> bool {
+    let source = "const w = workspace.activeWindow; tell(w ? String(w.internalId) : '');\n";
+    kwin(source.into()).await.is_ok_and(|active| active == id)
 }
 pub fn resume(ui: &Ui, id: &str, name: &str) {
     let key = id.to_ascii_uppercase();
@@ -110,12 +131,7 @@ pub fn resume(ui: &Ui, id: &str, name: &str) {
     let ui = ui.clone();
     let name = name.to_string();
     glib::spawn_future_local(async move {
-        let (tag, pgid) = (launch.tag.clone(), launch.pgid);
-        let pids = gio::spawn_blocking(move || {
-            owned_pids(Path::new("/proc"), unsafe { libc::getuid() }, pgid, &tag)
-        })
-        .await
-        .unwrap_or_default();
+        let pids = pids_of(&launch).await;
         if ui.running.borrow().get(&key) != Some(&launch) {
             return;
         }
