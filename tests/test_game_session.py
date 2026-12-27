@@ -298,6 +298,69 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(nested, scaled)
                 self.assertNotEqual(chosen.get('DXVK_HDR'), '1')
 
+    def test_a_resolution_of_another_shape_than_the_screen_uses_gamescope(self):
+        for chosen, width, height, nested in (
+                ('2560x1440', 3440, 1440, True), ('3840x2160', 7680, 2160, True),
+                ('1920x1080', 1920, 1200, True), ('1440x1080', 1920, 1080, True),
+                ('2560x1440', 3840, 1600, True), ('1920x1080', 2560, 1080, True),
+                # The screen's own resolution, one of its shape that is hardly
+                # smaller, one within 2 % of it, and one too large for it.
+                ('3440x1440', 3440, 1440, False), ('2560x1440', 3840, 2160, False),
+                ('2560x1080', 3440, 1440, False), ('3840x2160', 3440, 1440, False),
+                ('2560x1440', 2560, 1080, False), ('3840x2160', 5120, 1440, False),
+                # What the recipe for Fallout sets.
+                ('1280x720', 1680, 1050, False), ('1280x720', 1280, 800, False)):
+            with self.subTest(chosen=chosen, width=width, height=height):
+                env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE_RESOLUTION=chosen)
+                screen = dict(HDR, width=width, height=height)
+                self.assertEqual(session.selection(env, self.runtime, screen, True)[1], nested)
+
+    def test_a_chosen_size_with_use_gamescope_wins_over_native_wayland(self):
+        self.driver()
+        native = dict(WAYLAND, DISPLAY=':0', FERESTRE_NATIVE_WAYLAND='1', FERESTRE_GAMESCOPE_RESOLUTION='3840x2160')
+        wide, asked = dict(HDR, width=7680, height=2160), dict(native, FERESTRE_GAMESCOPE='1')
+        for name, env, screen, available, expected in (
+                ('size alone', native, wide, True, (False, True)),
+                ('size and Use Gamescope', asked, wide, True, (True, False)),
+                ('Use Gamescope alone', {k: v for k, v in asked.items() if k != 'FERESTRE_GAMESCOPE_RESOLUTION'},
+                 wide, True, (False, True)),
+                ('a size that does not apply', asked, dict(HDR, width=3440, height=1440), True, (False, True)),
+                ('no Gamescope', asked, wide, False, (False, True)),
+                ('1280x720 on a small screen', dict(asked, FERESTRE_GAMESCOPE_RESOLUTION='1280x720'),
+                 dict(HDR, width=1680, height=1050), True, (True, False))):
+            with self.subTest(name):
+                chosen, *paths = session.selection(env, self.runtime, screen, available)
+                self.assertEqual(tuple(paths), expected)
+                self.assertEqual(chosen['DXVK_HDR'], '1')
+                self.assertEqual(session.unused_resolution(env, screen, available, paths[1]) is None, paths[0])
+
+    def test_no_recipe_asks_for_gamescope(self):
+        """FERESTRE_GAMESCOPE=1 is taken for the player's choice."""
+        for recipe in (Path(__file__).parents[1] / 'titles').glob('*.toml'):
+            self.assertNotRegex(recipe.read_text(), r'FERESTRE_GAMESCOPE\s*=\s*[\'"]1', recipe.name)
+
+    def test_scaled_gamescope_has_hdr_where_gamescope_is_asked_for(self):
+        env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE='1', FERESTRE_GAMESCOPE_RESOLUTION='3840x2160')
+        screen = dict(HDR, width=7680, height=2160)
+        chosen, nested, _ = session.selection(env, self.runtime, screen, True)
+        self.assertTrue(nested)
+        self.assertEqual(chosen['DXVK_HDR'], '1')
+        for settings, screen in ((dict(env, PROTON_ENABLE_HDR='0'), screen), (env, dict(screen, hdr=False))):
+            chosen, nested, _ = session.selection(settings, self.runtime, screen, True)
+            self.assertTrue(nested)
+            self.assertNotEqual(chosen.get('DXVK_HDR'), '1')
+
+    def test_the_log_says_why_a_chosen_size_is_not_used(self):
+        env = dict(WAYLAND, FERESTRE_GAMESCOPE_RESOLUTION='2560x1440')
+        wide = dict(HDR, width=3440, height=1440)
+        for settings, screen, available, native, reason in (
+                ({}, dict(HDR, width=3840), True, False, r'fit the screen \(\d+x\d+\)'), ({}, None, True, False, 'not known'),
+                (dict(FERESTRE_GAMESCOPE='0'), wide, True, False, 'Never use'),
+                (dict(GAMESCOPE_WAYLAND_DISPLAY='nested'), wide, True, False, 'already'),
+                ({}, wide, False, False, 'not installed'), ({}, wide, True, True, 'Native Wayland is on')):
+            with self.subTest(reason):
+                self.assertRegex(session.unused_resolution(dict(env, **settings), screen, available, native), reason)
+
     def test_scaled_gamescope_can_be_disabled_or_unavailable(self):
         env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE_RESOLUTION='1280x720')
         for settings, present in ((env, False), (dict(env, FERESTRE_GAMESCOPE='0'), True),
@@ -621,7 +684,7 @@ raise SystemExit(session.run(sys.argv[3:], dict(os.environ, FERESTRE_GAME_SCOPE=
             fake = root / 'gamescope'
             write(fake, f'#!{sys.executable}\nimport os,sys\n'
                   "assert sys.argv[1:12] == ['--backend','wayland','-f','-w','1280','-h','720','-S','fit','-F','linear']\n"
-                  "assert '--force-windows-fullscreen' in sys.argv and '--hdr-enabled' not in sys.argv\n"
+                  "assert '--force-windows-fullscreen' not in sys.argv and '--hdr-enabled' not in sys.argv\n"
                   "assert 'WINE_DLL_FILE_MAP' not in os.environ\n"
                   "assert 'FERESTRE_BAR_FRAMES' not in os.environ\n"
                   "assert os.environ['FERESTRE_BAR_DIR'] == '/run/bar'\n"
@@ -642,6 +705,33 @@ raise SystemExit(session.run(sys.argv[3:], dict(os.environ, FERESTRE_GAME_SCOPE=
                 self.assertEqual(nested['FERESTRE_BAR_DIR'], '/run/bar')
             finally:
                 hold.close()
+
+    def test_compositor_keeps_or_stretches_the_shape_of_a_chosen_resolution(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-shape-compositor-') as directory:
+            root = Path(directory)
+            write(root / 'gamescope', f'#!{sys.executable}\nimport json,os,sys\n'
+                  f"json.dump(sys.argv[1:sys.argv.index('--')],open({str(root / 'args')!r},'w'))\n"
+                  "os.environ['DISPLAY']=':fixture';os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"
+                  "args=sys.argv[sys.argv.index('--')+1:];os.execv(args[0],args)\n")
+            base = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'], WAYLAND_DISPLAY='fixture-parent',
+                        FERESTRE_GAMESCOPE_RESOLUTION='3840x2160')
+            screen = dict(HDR, width=7680, height=2160)
+            hdr = dict(FERESTRE_GAMESCOPE='1', DXVK_HDR='1')
+            for name, settings, scaler, output in (
+                    ('kept', {}, 'fit', None), ('stretched', dict(FERESTRE_STRETCH='1'), 'stretch', None),
+                    ('not stretched', dict(FERESTRE_STRETCH='0'), 'fit', None), ('HDR', hdr, 'fit', '7680')):
+                with self.subTest(name):
+                    hold = session.GamescopeHold()
+                    try:
+                        self.assertIsNotNone(hold.start(dict(base, **settings), screen))
+                    finally:
+                        hold.close()
+                    args = json.loads((root / 'args').read_text())
+                    value = lambda flag: args[args.index(flag) + 1] if flag in args else None
+                    self.assertEqual((value('-w'), value('-h'), value('-S'), value('-W')),
+                                     ('3840', '2160', scaler, output))
+                    self.assertEqual('--hdr-enabled' in args, output is not None)
+                    self.assertNotIn('--force-windows-fullscreen', args)
 
     def test_compositor_handoff_keeps_game_images_outside_its_child(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-compositor-test-') as directory:
