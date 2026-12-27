@@ -154,7 +154,7 @@
     },
     "wine": {
       "repository": "https://github.com/icex/wine.git",
-      "commit": "8f5bc5e39b06e2784c1980fd067172455e717114",
+      "commit": "87d96428b1b576ed7e6127d9f3df9fc5f47f50b1",
       "upstream": "https://github.com/xodus-gaming/wine.git",
       "upstream_commit": "b1dd32734a34472a28eb5be9922df06e07ac0834",
       "modified_paths": [
@@ -184,6 +184,7 @@
         "dlls/windows.system.profile.systemid/private.h",
         "dlls/winebus.sys/Makefile.in",
         "dlls/winebus.sys/bar_state.c",
+        "dlls/winebus.sys/bus_sdl.c",
         "dlls/winebus.sys/main.c",
         "dlls/winebus.sys/pad_filter.c",
         "dlls/winebus.sys/pad_filter.h",
@@ -286,7 +287,7 @@
     },
     "proton": {
       "repository": "https://github.com/icex/Proton-UWP.git",
-      "commit": "4b989b26766744568088e8fcea851aa6d5f557c0",
+      "commit": "5b00ab5cf9af8fef63b8735be22132a59715189c",
       "upstream": "https://github.com/xodus-gaming/Proton.git",
       "upstream_commit": "7c0b435495814349735c913fde78da906aecea52",
       "modified_paths": [
