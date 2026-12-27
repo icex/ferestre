@@ -80,6 +80,13 @@ def game(folder, name):
         return True
 
     def close(*_):
+        nonlocal habit
+        if habit.startswith('launcher'):
+            # Its window goes, and the game's own comes up so many milliseconds later.
+            pause, habit = int(habit.split()[1]), ''
+            window.destroy()
+            GLib.timeout_add(pause, open_window)
+            return True
         if habit == 'slow':
             GLib.timeout_add(SAVES_IN * 1000, save)
             return True
@@ -99,16 +106,28 @@ def game(folder, name):
         if surface.get_state() & Gdk.ToplevelState.MINIMIZED:
             (out / 'saw-minimised').touch()
 
-    window = Gtk.Window(title=name, default_width=640, default_height=360)
-    window.set_child(Gtk.Label(label='A stand-in for a game'))
-    window.connect('close-request', close)
-    window.connect('notify::is-active', active)
+    def open_window():
+        nonlocal window
+        window = Gtk.Window(title=name, default_width=640, default_height=360)
+        window.set_child(Gtk.Label(label='A stand-in for a game'))
+        window.connect('close-request', close)
+        window.connect('notify::is-active', active)
+        window.present()
+        window.get_surface().connect('notify::state', state)
+
+    window = None
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, close)
     GLib.timeout_add(20, beat)
-    window.present()
-    window.get_surface().connect('notify::state', state)
+    open_window()
     (out / 'pid').write_text(str(os.getpid()))
     loop.run()
+    if habit == 'lingers':
+        # As Wine does. The test says when it is over.
+        window.destroy()
+        Gdk.Display.get_default().sync()
+        until = time.monotonic() + 60
+        while not (out / 'over').exists() and time.monotonic() < until:
+            time.sleep(.05)
     server.kill()
 
 
@@ -153,6 +172,8 @@ def outside(options):
                    '--binaries', str(Path(options.binaries).resolve())]
         if window:
             command += ['--window', str(window)]
+        if options.back:
+            command += ['--back']
         if options.only:
             command += ['--only', options.only]
         try:
@@ -278,8 +299,8 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
         return subprocess.run([str(c) for c in command], env={**self.env, **(env or {})}, capture_output=True,
                               text=True, timeout=60)
 
-    def kwin(self, code, fail=True):
-        """What a KWin script passes to `tell`."""
+    def kwin(self, code, fail=True, stays=False):
+        """What a KWin script passes to `tell`. It is taken away unless it `stays`."""
         name = f'test{time.monotonic_ns()}'
         file = self.root / f'{name}.js'
         file.write_text(f'const tell = o => console.info("{name} " + JSON.stringify(o));\n'
@@ -312,8 +333,21 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
                 raise
             return None
         finally:
-            call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name)
+            if not stays:
+                call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name)
             file.unlink()
+
+    def active(self):
+        """The title of the window with the focus. KWin is asked only once:
+        more scripts would be in the way of Ferestre's."""
+        def told():
+            lines = (self.root / 'kwin.log').read_text(errors='replace').splitlines()
+            return [line.split('activated: ', 1)[1] for line in lines if 'activated: ' in line]
+        if not told():
+            self.kwin("const say = w => console.info('activated: ' + (w ? w.caption : ''));"
+                      "workspace.windowActivated.connect(say); say(workspace.activeWindow); tell(true)", stays=True)
+        self.activated = told()
+        return self.activated[-1]
 
     def close(self):
         for child in reversed(self.children):
@@ -345,6 +379,13 @@ folder = os.path.dirname(os.path.abspath(next(a for a in sys.argv if a.endswith(
 name = open(folder + '/name').read()
 os.environ.update(WINEPREFIX=prefix, GDK_BACKEND='{backend}')
 command = ['C:\\\\Game\\\\StandIn.exe', {str(Path(__file__).resolve())!r}, '--game', folder, name]
+if os.path.exists(folder + '/leaves'):
+    # A launcher: it starts the game and ends, once the test says so.
+    import subprocess, time
+    subprocess.Popen(command, executable={sys.executable!r}, start_new_session=True)
+    while not os.path.exists(folder + '/out/left'):
+        time.sleep(.05)
+    sys.exit(0)
 if os.path.exists(folder + '/wrapped'):
     import subprocess
     sys.exit(subprocess.run(command, executable={sys.executable!r}).returncode)
@@ -1150,6 +1191,12 @@ def inside(options):
             suspend_window.run(check, session, binaries, Path(options.window), Launch)
             print(f'all {check.count} checks passed', flush=True)
             return 0
+        if options.back:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_back
+            suspend_back.run(check, session, binaries, Launch)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
         x11 = json.loads(wait(lambda: (root / 'x11').exists() and (root / 'x11').read_text(), 'Xwayland'))
         if options.only:
             session.env.update(x11)
@@ -1221,6 +1268,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--binaries', default='target/debug', help='where ferestre and ferestre-gui are')
     parser.add_argument('--window', metavar='DIR', help='test the window instead, with screenshots in DIR')
+    parser.add_argument('--back', action='store_true', help='test instead when the window comes to the front after a '
+                        'game')
     parser.add_argument('--only', metavar='NAME,...', help='only these tests, by the names of their functions: those '
                         'that take no launch')
     parser.add_argument('--keep', metavar='DIR', help='copy the logs there')

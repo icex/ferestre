@@ -499,6 +499,7 @@ checksum and saves when it is asked to close.
 cargo build --workspace
 python3 tests/suspend_session.py                              # the game and the commands
 python3 tests/suspend_session.py --window /var/tmp/shots      # the window's buttons, with screenshots
+python3 tests/suspend_session.py --back                       # when the window comes to the front after a game
 python3 tests/suspend_session.py --keep /var/tmp/logs         # keep the logs
 python3 tests/suspend_session.py --only two_come_back_in_any_order   # some of its tests, by name
 ```
@@ -536,8 +537,22 @@ other one starts. With five games suspended, one is resumed in place of a sixth 
 runs. The window is also closed in the middle of a change, a game is suspended while
 the close question is there, and the desktop signs out. That is a stand-in for
 Plasma's sign-out: KWin closes the windows, and the test takes the name that Plasma's
-own program has then. The bar also finds that it cannot open the window. Your
-controllers cannot be read in any of these tests. It takes about five minutes.
+own program has then. The bar also finds that it cannot open the window, changes
+from one game to the other without Ferestre's window between, and has Suspend and
+Stop bring that window to the front. It takes about five minutes.
+
+`--back` (`tests/suspend_back.py`) looks at which window has the focus after a game,
+on X11 and on Wayland. Ferestre's window must be in front, with the focus on the
+game, after it was closed, stopped, suspended or crashed in front. It must stay away
+when the game was minimised or behind another program, when another game is in front
+then, when another program is chosen just after the game closed or was suspended, and
+when the bar changes the game. The game's window and its launch also end apart: a
+launcher ends or closes its window and the game goes on, and a launch ends seconds
+after the window, with another program in use, or while real key presses move the
+focus in Ferestre: to another card, in a dialog, in the search. A new window does the
+same for a game of an earlier one, and once the window has closed nothing of it is
+left in KWin. Your controllers cannot be read in any of these tests. It takes about
+five minutes.
 
 Everything runs in one unit of your login's systemd, `ferestre-suspend-test-<pid>`,
 with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,

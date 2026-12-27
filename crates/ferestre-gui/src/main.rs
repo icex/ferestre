@@ -22,6 +22,7 @@ mod details_ui;
 mod editor;
 mod effects;
 mod endless;
+mod focus_return;
 mod folder_picker;
 mod friends_ui;
 mod handheld;
@@ -491,6 +492,7 @@ struct Ui {
     /// The height of the text under a tile's cover.
     tile_text: Rc<Cell<i32>>,
     launch_show: launch_show::Show,
+    front: Rc<focus_return::Front>,
     launch_animation: Rc<RefCell<Option<adw::TimedAnimation>>>,
     tile: Rc<Cell<page_fit::Fit>>,
     account_button: gtk::Button,
@@ -968,6 +970,7 @@ fn build_ui(app: &adw::Application) {
         controller_family: Rc::new(Cell::new(controller::Family::default())),
         controller_connected: Rc::new(Cell::new(false)),
         controller_in_use: Rc::new(Cell::new(false)),
+        front: Rc::default(),
         refocus: Rc::default(),
         refocus_pending: Rc::default(),
         last_game_focus: Rc::new(RefCell::new(None)),
@@ -1128,6 +1131,7 @@ fn build_ui(app: &adw::Application) {
         ui,
         move |_| request_close(&ui)
     ));
+    focus_return::install(&ui, app);
     keep_open.connect_clicked(glib::clone!(
         #[strong]
         ui,
@@ -5002,6 +5006,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
             ui.running_channels.borrow_mut().remove(&key);
         }
     }
+    focus_return::follow(ui);
     if uses_accounts {
         presence_ui::launch_started(ui, &key, pgid);
     }

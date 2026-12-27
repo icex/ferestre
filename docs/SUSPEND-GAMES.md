@@ -26,6 +26,9 @@ after that. While it is on, choosing another game suspends the one that runs.
 The game stands still, and its window is minimised: none of its programs get
 processor time. Its memory is then moved out of the way.
 
+If you were in the game, Ferestre's window comes to the front, if it is open: see
+[After a game](DESKTOP-INTEGRATION.md#after-a-game).
+
 To go on, choose **Resume** on its card, bring its window back from the taskbar,
 or run `ferestre resume GAME`. `ferestre suspended` lists the suspended games.
 Closing its window from the taskbar works too: after a few seconds the game wakes

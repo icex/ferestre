@@ -2,7 +2,6 @@
 //! KWin's session API supplies activation for joystick input on Wayland,
 //! where GTK cannot obtain a keyboard/pointer activation serial for it.
 use super::*;
-use std::os::unix::fs::DirBuilderExt;
 
 fn script(pid: u32, app_id: &str) -> String {
     let app = serde_json::to_string(app_id).unwrap();
@@ -14,72 +13,28 @@ fn script(pid: u32, app_id: &str) -> String {
             if (w.desktops.length) workspace.currentDesktop = w.desktops[0];\n\
             workspace.activeWindow = w; break;\n\
           }}\n\
-        }}\n"
+        }}\n\
+        tell('done');\n"
     )
 }
 
-struct ScriptFile(PathBuf);
-impl Drop for ScriptFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-async fn kwin(source: String) -> Result<(), glib::Error> {
-    let bus = gio::bus_get_future(gio::BusType::Session).await?;
-    let call = |path: &str, interface: &str, method: &str, args: Option<glib::Variant>| {
-        bus.call_future(
-            Some("org.kde.KWin"),
-            path,
-            interface,
-            method,
-            args.as_ref(),
-            None,
-            gio::DBusCallFlags::NO_AUTO_START,
-            1000,
-        )
-    };
+/// What a script in KWin passes to `tell`.
+async fn kwin(source: String) -> anyhow::Result<String> {
     let name = format!("ferestre-home-{}", launch_state::tag());
-    let dir = std::env::temp_dir().join(&name);
-    if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
-        return Ok(());
-    }
-    let file = ScriptFile(dir);
-    let path = file.0.join("activate.js");
-    if std::fs::write(&path, source).is_err() {
-        return Ok(());
-    }
-    let reply = call(
-        "/Scripting",
-        "org.kde.kwin.Scripting",
-        "loadScript",
-        Some((path.to_string_lossy().as_ref(), name.as_str()).to_variant()),
-    )
-    .await?;
-    let Some((id,)) = reply.get::<(i32,)>().filter(|(id,)| *id >= 0) else {
-        return Ok(());
-    };
-    let result = call(
-        &format!("/Scripting/Script{id}"),
-        "org.kde.kwin.Script",
-        "run",
-        None,
-    )
-    .await;
-    // Even on a failed run, unload this one-shot script; no desktop setting is changed.
-    let _ = call(
-        "/Scripting",
-        "org.kde.kwin.Scripting",
-        "unloadScript",
-        Some((name,).to_variant()),
-    )
-    .await;
-    result.map(|_| ())
+    gio::spawn_blocking(move || ferestre_core::suspend::ask_kwin(&name, &source))
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong")))
 }
 
 pub fn present(ui: &Ui) {
+    raise(ui);
+    controller::focus_content(ui);
+}
+
+/// Bring the window to the front, and leave the focus in it.
+pub fn raise(ui: &Ui) {
     ui.window.unminimize();
     ui.window.present();
-    controller::focus_content(ui);
     if gdk::Display::default().is_some_and(|d| d.type_().name().contains("Wayland")) {
         let app = ui
             .window
@@ -97,47 +52,76 @@ pub fn present(ui: &Ui) {
 /// Return only processes carrying this launch's marker, including detached Wine
 /// children. Ordinary unrelated applications' environments are not inspected.
 fn owned_pids(root: &Path, uid: u32, pgid: u32, tag: &str) -> Vec<u32> {
-    if tag.is_empty() {
-        return Vec::new();
-    }
-    let expected = format!("{}={tag}", launch_state::TAG);
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     entries
         .flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let dir = entry.path();
-            let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
-            let fields: Vec<_> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
-            let group = fields.get(2)?.parse::<u32>().ok()?;
-            let cmd = std::fs::read(dir.join("cmdline")).ok()?;
-            let image = String::from_utf8_lossy(cmd.split(|b| *b == 0).next()?);
-            if group != pgid && !image.to_ascii_lowercase().ends_with(".exe") {
-                return None;
-            }
-            let status = std::fs::read_to_string(dir.join("status")).ok()?;
-            let owner = status.lines().find_map(|s| {
-                s.strip_prefix("Uid:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<u32>()
-                    .ok()
-            });
-            if owner != Some(uid) {
-                return None;
-            }
-            let env = std::fs::read(dir.join("environ")).ok()?;
-            env.split(|b| *b == 0)
-                .any(|v| v == expected.as_bytes())
-                .then_some(pid)
-        })
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| is_owned(root, *pid, uid, pgid, tag))
         .collect()
+}
+
+/// Whether a window of process `pid` is this launch's game.
+pub fn owns(launch: &stop::Launch, pid: u32) -> bool {
+    // Safety: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    is_owned(Path::new("/proc"), pid, uid, launch.pgid, &launch.tag)
+}
+
+fn is_owned(root: &Path, pid: u32, uid: u32, pgid: u32, tag: &str) -> bool {
+    let owned = || {
+        let dir = root.join(pid.to_string());
+        let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+        let fields: Vec<_> = stat.rsplit_once(") ")?.1.split_whitespace().collect();
+        let group = fields.get(2)?.parse::<u32>().ok()?;
+        let cmd = std::fs::read(dir.join("cmdline")).ok()?;
+        let image = String::from_utf8_lossy(cmd.split(|b| *b == 0).next()?);
+        if group != pgid && !image.to_ascii_lowercase().ends_with(".exe") {
+            return None;
+        }
+        let status = std::fs::read_to_string(dir.join("status")).ok()?;
+        let owner = status.lines().find_map(|s| {
+            s.strip_prefix("Uid:")?
+                .split_whitespace()
+                .next()?
+                .parse::<u32>()
+                .ok()
+        });
+        if owner != Some(uid) {
+            return None;
+        }
+        // A Gamescope with capabilities does not show its environment.
+        let Ok(env) = std::fs::read(dir.join("environ")) else {
+            return Some(group == pgid);
+        };
+        let expected = format!("{}={tag}", launch_state::TAG);
+        Some(env.split(|b| *b == 0).any(|v| v == expected.as_bytes()))
+    };
+    !tag.is_empty() && owned() == Some(true)
 }
 fn game_script(pids: &[u32]) -> String {
     let pids = serde_json::to_string(pids).unwrap();
-    format!("const pids = {pids};\nfor (const w of Array.from(workspace.stackingOrder).reverse()) {{\n  if (pids.includes(w.pid) && (w.normalWindow || w.dialog)) {{\n    w.minimized = false;\n    if (w.desktops.length) workspace.currentDesktop = w.desktops[0];\n    workspace.activeWindow = w; break;\n  }}\n}}\n")
+    format!("const pids = {pids};\nfor (const w of Array.from(workspace.stackingOrder).reverse()) {{\n  if (pids.includes(w.pid) && (w.normalWindow || w.dialog)) {{\n    w.minimized = false;\n    if (w.desktops.length) workspace.currentDesktop = w.desktops[0];\n    workspace.activeWindow = w; break;\n  }}\n}}\ntell('done');\n")
+}
+async fn pids_of(launch: &stop::Launch) -> Vec<u32> {
+    let (tag, pgid) = (launch.tag.clone(), launch.pgid);
+    gio::spawn_blocking(move || {
+        owned_pids(Path::new("/proc"), unsafe { libc::getuid() }, pgid, &tag)
+    })
+    .await
+    .unwrap_or_default()
+}
+/// Whether this launch has a window, a minimised one perhaps.
+pub async fn has_window(launch: &stop::Launch) -> anyhow::Result<bool> {
+    let pids = serde_json::to_string(&pids_of(launch).await)?;
+    let source = format!("const pids = {pids};\ntell(String(workspace.windowList().some(w => pids.includes(w.pid) && (w.normalWindow || w.dialog))));\n");
+    Ok(kwin(source).await? == "true")
+}
+/// Whether the window with this id has the focus, or none for an empty one.
+pub async fn has_focus(id: &str) -> bool {
+    let source = "const w = workspace.activeWindow; tell(w ? String(w.internalId) : '');\n";
+    kwin(source.into()).await.is_ok_and(|active| active == id)
 }
 pub fn resume(ui: &Ui, id: &str, name: &str) {
     let key = id.to_ascii_uppercase();
@@ -147,12 +131,7 @@ pub fn resume(ui: &Ui, id: &str, name: &str) {
     let ui = ui.clone();
     let name = name.to_string();
     glib::spawn_future_local(async move {
-        let (tag, pgid) = (launch.tag.clone(), launch.pgid);
-        let pids = gio::spawn_blocking(move || {
-            owned_pids(Path::new("/proc"), unsafe { libc::getuid() }, pgid, &tag)
-        })
-        .await
-        .unwrap_or_default();
+        let pids = pids_of(&launch).await;
         if ui.running.borrow().get(&key) != Some(&launch) {
             return;
         }

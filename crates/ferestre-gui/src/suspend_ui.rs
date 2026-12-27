@@ -136,10 +136,20 @@ pub(crate) fn refresh(ui: &Ui) {
         return;
     };
     let known = adopt(&mut ui.running.borrow_mut(), &now);
+    let aside = focus_return::put_aside(&ui.model.borrow().launches, &now).and_then(|game| {
+        Some((
+            game.record.product_id.clone(),
+            game.record.left_for.clone()?,
+        ))
+    });
     if known || ui.model.borrow().launches != now {
         ui.model.borrow_mut().launches = now;
         render(ui);
     }
+    if let Some((product_id, left_for)) = aside {
+        focus_return::suspended(ui, &product_id, left_for);
+    }
+    focus_return::follow(ui);
 }
 
 /// Have the launches of an earlier window among this one's, so that their games
@@ -394,19 +404,21 @@ fn others(ui: &Ui, product_id: &str) -> Vec<Game> {
 /// from the press until the title runs. There is one at a time, and none once
 /// the window closes.
 fn begin_change(ui: &Ui, product_id: &str) -> Option<Change> {
+    let refuse = |why: &str| {
+        ui.toasts.add_toast(toast(why));
+        // The bar may have asked, and its game is suspended by now.
+        if !ui.window.is_active() {
+            window_activation::raise(ui);
+        }
+        None
+    };
     if is_leaving(ui) {
-        ui.toasts
-            .add_toast(toast("Ferestre is about to close. No game is started."));
-        return None;
+        return refuse("Ferestre is about to close. No game is started.");
     }
     let mut change = ui.change.borrow_mut();
     match &*change {
         Some(for_it) if for_it.eq_ignore_ascii_case(product_id) => None,
-        Some(_) => {
-            ui.toasts
-                .add_toast(toast("Another game is about to start."));
-            None
-        }
+        Some(_) => refuse("Another game is about to start."),
         None => {
             *change = Some(product_id.to_string());
             Some(Change(ui.change.clone()))
