@@ -258,7 +258,7 @@ The bar is experimental and may not work over every game. To do without it, turn
 
 ### Put a game aside and go on later
 
-Turn on **Settings → Suspend games (experimental)** and start the game. **Suspend**, in its card's **More actions** or in the in-game bar, then puts it aside where it is, and **Resume** goes on there. Choosing another game suspends the one that runs, without a question. It is like Quick Resume on an Xbox, but a suspended game is lost at a restart, shutdown or sign-out, so save first. For now it needs KDE Plasma on Wayland, and games with anti-cheat cannot be suspended. See [Suspend games](docs/SUSPEND-GAMES.md).
+Turn on **Settings → Suspend games (experimental)** and start the game. **Suspend**, in its card's **More actions** or in the in-game bar, then puts it aside where it is, and **Resume** goes on there. Choosing another game suspends the one that runs, without a question. It is like Quick Resume on an Xbox, but a suspended game is lost at a restart, shutdown or sign-out, and when you close Ferestre, so save first. For now it needs KDE Plasma on Wayland, and games with anti-cheat cannot be suspended. See [Suspend games](docs/SUSPEND-GAMES.md).
 
 ### Update Ferestre and its runtime
 

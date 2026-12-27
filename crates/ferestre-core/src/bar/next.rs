@@ -16,8 +16,11 @@ use std::ffi::{OsStr, OsString};
 
 /// How long a game gets to save and close before nothing is started.
 pub const MAKE_ROOM: Duration = Duration::from_secs(30);
-/// How long the running game may take to be suspended, after its bar has closed.
+/// How long the running game may take to stand still, after its bar has closed.
 pub const SET_ASIDE: Duration = Duration::from_secs(20);
+/// How long its memory may take to be moved out then: gigabytes, to a slow disk
+/// perhaps.
+const MOVES_WITHIN: Duration = Duration::from_secs(120);
 /// How long the service manager may take to start the window.
 const MANAGER_ANSWER: Duration = Duration::from_secs(5);
 
@@ -70,16 +73,31 @@ impl Overlay {
     }
 }
 
-/// Until the game is suspended, or has ended.
+/// Until the game is suspended for good, or has ended. One that takes too long
+/// goes on.
 fn wait_until_aside(games: &Games, product_id: &str, limit: Duration) -> Result<(), NoRoom> {
-    let by = Instant::now() + limit;
+    let mut by = Instant::now() + limit;
+    let mut stands_still = false;
     loop {
-        let game = games.find(product_id);
-        if game.is_none_or(|game| game.state == State::Suspended) {
+        let Some(game) = games.find(product_id) else {
             return Ok(());
+        };
+        match game.state {
+            State::Suspended if !game.record.moving => return Ok(()),
+            State::Suspended if !stands_still => {
+                stands_still = true;
+                by = Instant::now() + MOVES_WITHIN;
+            }
+            State::Suspended => {}
+            // Its window came back, or too little memory was free.
+            _ if stands_still => return Err(NoRoom::NotSuspended),
+            _ => {}
         }
         if Instant::now() >= by {
-            return Err(NoRoom::NotSuspended);
+            return match games.give_up(&game.record.id) {
+                Ok(true) => Ok(()),
+                _ => Err(NoRoom::NotSuspended),
+            };
         }
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -120,6 +120,10 @@ pub struct Record {
     /// When it was last resumed.
     #[serde(default)]
     resumed_at: Option<u64>,
+    /// It stands still, but its memory is still being moved out, and it goes on
+    /// if that does not leave enough free.
+    #[serde(default)]
+    pub moving: bool,
     /// It was asked to close, and is ended by force if it does not in time. It
     /// must not be suspended any more: it would be killed as it saves.
     #[serde(default)]
@@ -189,6 +193,7 @@ impl Record {
 
     /// It runs again: add the time it stood still.
     fn settle(&mut self) {
+        self.moving = false;
         if let Some(since) = self.suspended_at.take() {
             self.away += unix_seconds().saturating_sub(since);
         }
@@ -390,7 +395,7 @@ impl Games {
             return Ok(Suspended::GoesOn);
         }
         if let Some(problem) = self.lack_of_room() {
-            let resumed = self.resume(id);
+            let resumed = self.go_on_behind(id);
             bail!(
                 "{problem}. {}",
                 match resumed {
@@ -399,7 +404,37 @@ impl Games {
                 }
             );
         }
+        match self.has_moved(id) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Suspended::GoesOn),
+            Err(error) => eprintln!("-- {error:#}"),
+        }
         Ok(Suspended::Yes { moved, freed })
+    }
+
+    /// Record that a suspend is finished. False if the game goes on by now.
+    fn has_moved(&self, id: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        let mut record = self.read(id).context("There is no such game")?;
+        if !record.cgroup().is_some_and(|group| group.is_frozen()) {
+            return Ok(false);
+        }
+        record.moving = false;
+        self.write(&record)?;
+        Ok(true)
+    }
+
+    /// Have a game that is not suspended by now go on, so that it is not later
+    /// either. Returns whether it is suspended after all.
+    pub fn give_up(&self, id: &str) -> Result<bool> {
+        // A freeze that has begun is over then.
+        drop(self.lock()?);
+        match self.get(id) {
+            Some(game) if game.state == State::Suspended && game.record.moving => {
+                self.go_on_behind(id).map(|()| false)
+            }
+            game => Ok(game.is_some_and(|game| game.state == State::Suspended)),
+        }
     }
 
     fn freeze(&self, id: &str) -> Result<Cgroup> {
@@ -426,6 +461,7 @@ impl Games {
             record.game = Process::of(game);
             record.desktop = kwin.pid().and_then(Process::of);
             record.suspended_at = Some(unix_seconds());
+            record.moving = true;
             self.write(&record)?;
             // First, so that a frozen game never stands there with nothing to
             // wake it, whatever becomes of us.
@@ -445,7 +481,7 @@ impl Games {
         };
         if let Err(error) = suspend() {
             kwin.forget();
-            let _ = kwin.show(&pids);
+            let _ = kwin.show(&pids, &self.beside(id));
             let _ = cgroup.thaw(FREEZES_WITHIN);
             let error = error.context(format!("{} was not suspended", record.name));
             self.settle(record);
@@ -457,7 +493,23 @@ impl Games {
     /// Let the game of launch `id` go on, and bring its window to the front.
     pub fn resume(&self, id: &str) -> Result<()> {
         let _lock = self.lock()?;
-        self.go_on(self.read(id).context("There is no such game")?)
+        self.go_on(self.read(id).context("There is no such game")?, &[])
+    }
+
+    /// The same for one that could not stay suspended: the player may be in
+    /// another game by now, which stays in front.
+    fn go_on_behind(&self, id: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let record = self.read(id).context("There is no such game")?;
+        self.go_on(record, &self.beside(id))
+    }
+
+    /// The processes of the other games that run.
+    fn beside(&self, id: &str) -> Vec<u32> {
+        let mut others = self.all();
+        others.retain(|game| game.record.id != id && game.state == State::Running);
+        let groups = others.iter().filter_map(|game| game.record.cgroup());
+        groups.flat_map(|group| group.processes()).collect()
     }
 
     /// A game is about to be asked to close, and ended if it does not: let it
@@ -467,14 +519,15 @@ impl Games {
         let mut record = self.read(id).context("There is no such game")?;
         record.closing = true;
         if record.cgroup().is_some_and(|group| group.is_frozen()) {
-            self.go_on(record)
+            self.go_on(record, &[])
         } else {
             self.write(&record)
         }
     }
 
-    /// With the lock held.
-    fn go_on(&self, mut record: Record) -> Result<()> {
+    /// With the lock held. Its window comes to the front, unless one of the
+    /// processes in `beside` has the focus.
+    fn go_on(&self, mut record: Record, beside: &[u32]) -> Result<()> {
         let cgroup = record.cgroup().context("The game has ended")?;
         if record.is_lost() {
             self.bury(&record);
@@ -488,7 +541,7 @@ impl Games {
         let unit = record.unit();
         if let Ok(mut kwin) = Kwin::connect(&self.scripts, &unit) {
             kwin.forget();
-            let _ = kwin.show(&cgroup.processes());
+            let _ = kwin.show(&cgroup.processes(), beside);
         }
         cgroup
             .thaw(FREEZES_WITHIN)
@@ -785,6 +838,7 @@ impl Launch {
             suspended_at: None,
             away: 0,
             resumed_at: None,
+            moving: false,
             closing: false,
             ended: false,
         };

@@ -219,7 +219,7 @@ impl Main {
                 Main::Blocked(id, name, reason, runtime) => {
                     explain_blocked(&ui, id, name, reason, *runtime)
                 }
-                Main::Return(id, name) => window_activation::resume(&ui, id, name),
+                Main::Return(id, name) => suspend_ui::return_to(&ui, id, name),
                 Main::Stop(id, name) => confirm_stop_title(&ui, id, name),
                 Main::Suspend(id, name, _) => suspend_ui::suspend_title(&ui, id, name),
                 Main::Wake(id, _) => suspend_ui::resume_title(&ui, id),

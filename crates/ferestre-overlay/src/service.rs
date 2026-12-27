@@ -278,6 +278,11 @@ impl Workers {
         self.ending.borrow_mut().push(change);
     }
 
+    /// Whether one game is to make room for another right now.
+    pub fn is_changing(&self) -> bool {
+        self.changing.load(Ordering::SeqCst)
+    }
+
     /// Whom Friends is about while the bar is about this game.
     fn player_of(&self, game: &Game) -> Result<String, Nobody> {
         if let Some(player) = &game.launch.player {
@@ -888,7 +893,7 @@ pub fn end(bar: &Rc<Bar>, workers: Option<&Rc<Workers>>) {
 pub fn restart(bar: &Rc<Bar>, workers: &Rc<Workers>, backend: Option<&str>) {
     use std::os::unix::process::CommandExt;
     // That would forget which game comes next.
-    if workers.changing.load(Ordering::SeqCst) {
+    if workers.is_changing() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {

@@ -100,10 +100,10 @@ impl<'a> Kwin<'a> {
         Ok(self.ask("look", &are_hidden(pids))? == "hidden")
     }
 
-    /// Bring the windows of `pids` back, the last used one in front. They are
-    /// when this returns.
-    pub(super) fn show(&mut self, pids: &[u32]) -> Result<()> {
-        self.ask("show", &show(pids)).map(drop)
+    /// Bring the windows of `pids` back, the last used one in front unless one
+    /// of `beside` has the focus. They are when this returns.
+    pub(super) fn show(&mut self, pids: &[u32], beside: &[u32]) -> Result<()> {
+        self.ask("show", &show(pids, beside)).map(drop)
     }
 
     /// Take the script away that wakes the game.
@@ -309,14 +309,16 @@ fn are_hidden(pids: &[u32]) -> String {
     )
 }
 
-fn show(pids: &[u32]) -> String {
+fn show(pids: &[u32], beside: &[u32]) -> String {
     format!(
-        "{}{}",
+        "{}const beside = {};\n{}",
         windows(pids),
+        serde_json::to_string(beside).unwrap(),
         "\
+const active = workspace.activeWindow;
 for (const w of windows) w.minimized = false;
 const front = windows.filter(w => w.normalWindow).pop();
-if (front) {
+if (front && !(active && beside.includes(active.pid))) {
     if (front.desktops.length) workspace.currentDesktop = front.desktops[0];
     workspace.activeWindow = front;
 }
@@ -335,7 +337,7 @@ mod tests {
         assert!(source.starts_with("const pids = [12,34];\n"));
         assert!(source.contains("const unit = \"ferestre-game-1.scope\";"));
         assert!(tell(":1.7").contains("callDBus(\":1.7\", '/'"));
-        assert!(show(&[]).starts_with("const pids = [];"));
+        assert!(show(&[], &[]).starts_with("const pids = [];"));
     }
 
     #[test]

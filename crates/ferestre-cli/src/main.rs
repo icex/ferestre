@@ -261,7 +261,8 @@ enum Cmd {
     /// Suspend a running game: it stands still, its memory is moved out of the
     /// way, and `resume` lets it go on where it was. Needs "Suspend games" in
     /// the settings, turned on before the game was started. Like Quick Resume,
-    /// but a suspended game is lost at a restart, shutdown or sign-out.
+    /// but a suspended game is lost at a restart, shutdown or sign-out, and when
+    /// Ferestre's window is closed.
     Suspend {
         /// Product id, or a recipe's slug.
         #[arg(value_name = "TITLE")]

@@ -36,12 +36,20 @@ lost. Ferestre names them and asks first. If Ferestre crashes or is killed, they
 suspended, and are there again when it is next opened. Up to five games can be
 suspended at a time.
 
-If the running game is not suspended, because its window came back for example, it
-goes on, the other one is not started, and Ferestre says why. For a game that
+Of two games that both run, the one that you leave is suspended too, when you choose
+the other one in the bar or press **Return to game**. If it cannot be, both go on.
+
+If the running game is not suspended, because its window came back or too little
+memory is free for example, it goes on, the other one is not started, and Ferestre
+says why. It also goes on if you press **Cancel** when Ferestre's window asks about
+memory, or if nothing starts for another reason that the window knows. For a game that
 [cannot be suspended](#which-games-cannot), or with five suspended already, the bar
 asks as it does without this setting: keep playing, or close the game. Ferestre's
 window starts the other one beside a game that cannot. With five suspended already
 it starts none, and one that you resume there runs beside the first.
+
+If the memory of the game has not been moved out after two minutes, a change of games
+from the bar is given up, and the game goes on.
 
 A game started from a terminal or a shortcut suspends no other; you are told if
 suspended games leave it little memory. If you turn the setting off while a game
@@ -108,10 +116,11 @@ The button is grey then, and says why.
   It is free again once you resume or end the game. Ferestre does not count it.
 - A program without a window that the game started stands still with it, and you
   are not told.
-- Signing out or shutting down ends a suspended game. The desktop asks it to
-  close first and wakes it for that, so this takes a few seconds longer, and a
-  game that asks whether to save waits for your answer. One that has only an X11
-  window may be ended without being asked.
+- Closing Ferestre ends a suspended game, after a warning.
+- Signing out or shutting down ends it too. The desktop asks it to close first and
+  wakes it for that, so this takes a few seconds longer, and a game that asks
+  whether to save waits for your answer. One that has only an X11 window may be
+  ended without being asked.
 - The bar leaves a suspended game, as it does one that has ended, with what is
   pinned over it. A Discord call goes on in its small window. Once the game goes
   on, the bar is there again.

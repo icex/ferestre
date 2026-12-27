@@ -1,11 +1,11 @@
 //! Games: the ones played last, as in the sidebar of Ferestre's window, to go to
 //! one that runs or to play another one in place of this.
 //!
-//! One that runs comes to the front ([`Act::GoTo`]). For any other the game in
-//! front has to make room: it is suspended at once if Settings says so and it can
-//! be ([`Aside`]), and otherwise the bar asks first. The worker's part is at the
-//! end: it reads the list while somebody looks at it, and [`change`] has the one
-//! game make room and Ferestre start the other.
+//! The game in front is suspended at once if Settings says so and it can be
+//! ([`Aside`]). Otherwise one that runs comes to the front beside it
+//! ([`Act::GoTo`]), and for any other the bar asks first. The worker's part is at
+//! the end: it reads the list while somebody looks at it, and [`change`] has the
+//! one game make room and Ferestre start the other.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -298,10 +298,11 @@ impl Games {
         if self.leaving.get() {
             return;
         }
-        if runs(game.state) {
-            return (self.acts)(Act::GoTo(game.product_id.clone()));
-        }
         let (can_stop, can_suspend, aside) = self.ways();
+        if runs(game.state) {
+            let suspend = can_suspend && aside == Aside::AtOnce && game.state == Now::Running;
+            return (self.acts)(Act::GoTo(game.product_id.clone(), suspend));
+        }
         if can_suspend && aside == Aside::AtOnce {
             self.leave_for(game, true);
         } else if can_stop || can_suspend {

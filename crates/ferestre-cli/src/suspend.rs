@@ -240,8 +240,8 @@ pub fn cmd_suspend(cli: &crate::Cli, title: &str) -> Result<ExitCode> {
         Suspended::Yes { freed, .. } => format!(": about {} MB more is free", freed >> 20),
     };
     eprintln!(
-        ":: done{memory}. The game is lost at a restart, shutdown or sign-out. To go on: \
-         ferestre resume {}",
+        ":: done{memory}. The game is lost at a restart, shutdown or sign-out, and when \
+         Ferestre's window is closed. To go on: ferestre resume {}",
         game.record.product_id
     );
     Ok(ExitCode::SUCCESS)

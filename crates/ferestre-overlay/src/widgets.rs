@@ -35,8 +35,9 @@ pub enum Act {
     Menu,
     /// Asks whether to stop the game.
     AskStop,
-    /// To another game that runs, by its product.
-    GoTo(String),
+    /// To another game that runs, by its product, and whether this one is
+    /// suspended then.
+    GoTo(String, bool),
     FocusChat,
     LeaveChat,
     Chat(ToChat),

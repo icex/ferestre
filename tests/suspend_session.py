@@ -65,7 +65,9 @@ def game(folder, name):
             server.kill()
             os._exit(44)
         count, last = count + 1, now
-        (out / 'beat').write_text(str(count))
+        # In one piece: it is read at any moment.
+        (out / 'beat.new').write_text(str(count))
+        (out / 'beat.new').replace(out / 'beat')
         if (out / 'verify').exists():
             (out / 'verify').unlink()
             good = hashlib.sha256(memory).hexdigest() == digest

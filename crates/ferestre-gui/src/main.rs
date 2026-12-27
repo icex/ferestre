@@ -2265,7 +2265,9 @@ fn draw_list(
                 .map(str::to_string)
                 .collect();
             parts.push(suspend_ui::since(game));
-            parts.push("lost at a restart, shutdown or sign-out".into());
+            parts.push(
+                "lost at a restart, shutdown or sign-out, and when you close Ferestre".into(),
+            );
             row.subtitle = parts.join("  ·  ");
         }
     }
@@ -4157,7 +4159,7 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
                 resume.add_css_class("suggested-action");
                 resume.set_tooltip_text(Some("Return to the running game's window"));
                 let (resume_ui, id, name) = (ui.clone(), running_id.clone(), row.name.clone());
-                resume.connect_clicked(move |_| window_activation::resume(&resume_ui, &id, &name));
+                resume.connect_clicked(move |_| suspend_ui::return_to(&resume_ui, &id, &name));
                 actions.append(&resume);
                 ui.game_actions
                     .borrow_mut()
@@ -4855,12 +4857,48 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
     suspend_ui::before_start(ui, product_id, name);
 }
 
-/// Start a title that nothing is in the way of.
-fn start_title(ui: &Ui, product_id: &str, name: &str) {
+/// Why the accounts do not let a title start now.
+fn account_refusal(model: &Model, product_id: &str) -> Option<String> {
+    let recipe = model.recipe_for(product_id);
+    let roles = model.roles.as_ref()?;
+    if !model::launch_uses_accounts(recipe) {
+        return None;
+    }
+    let Some(profiles) = &model.profiles else {
+        return Some(
+            "Account identities are still loading. Open Accounts to check them.".to_string(),
+        );
+    };
+    if let Err(error) = roles.selected(profiles) {
+        return Some(error.to_string());
+    }
+    if !roles.split() {
+        return None;
+    }
+    let shares = recipe
+        .and_then(|recipe| model.launch_runtime(recipe).ok())
+        .is_some_and(|runtime| runtime.provides(accounts::CAPABILITY));
+    model::account_sharing_refusal(recipe.is_some(), shares).map(|refusal| refusal.to_string())
+}
+
+/// Whether the accounts let a title start now, and say why not.
+fn accounts_allow(ui: &Ui, product_id: &str) -> bool {
+    let refusal = account_refusal(&ui.model.borrow(), product_id);
+    if let Some(refusal) = &refusal {
+        suspend_ui::tell(ui, refusal);
+    }
+    refusal.is_none()
+}
+
+/// Start a title that nothing is in the way of. Returns whether it runs.
+fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
     let key = product_id.to_ascii_uppercase();
     if ui.running.borrow().contains_key(&key) {
         // Meanwhile, while the player was asked.
-        return;
+        return true;
+    }
+    if !accounts_allow(ui, product_id) {
+        return false;
     }
     // A local game has no licence, no Xbox saves and no presence: none of
     // the account machinery applies to it.
@@ -4868,45 +4906,6 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
     let (roles, server, state_dir) = {
         let model = ui.model.borrow();
         let roles = model.roles.as_ref().filter(|_| uses_accounts);
-        if let Some(roles) = roles {
-            let result = model
-                .profiles
-                .as_ref()
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "Account identities are still loading. Open Accounts to check them."
-                    )
-                })
-                .and_then(|profiles| roles.selected(profiles));
-            if let Err(error) = result {
-                ui.toasts.add_toast(
-                    adw::Toast::builder()
-                        .title(error.to_string())
-                        .use_markup(false)
-                        .priority(adw::ToastPriority::High)
-                        .timeout(15)
-                        .build(),
-                );
-                return;
-            }
-            if roles.split() {
-                let recipe = model.recipe_for(product_id);
-                let shares = recipe
-                    .and_then(|recipe| model.launch_runtime(recipe).ok())
-                    .is_some_and(|runtime| runtime.provides(accounts::CAPABILITY));
-                if let Some(refusal) = model::account_sharing_refusal(recipe.is_some(), shares) {
-                    ui.toasts.add_toast(
-                        adw::Toast::builder()
-                            .title(refusal)
-                            .use_markup(false)
-                            .priority(adw::ToastPriority::High)
-                            .timeout(15)
-                            .build(),
-                    );
-                    return;
-                }
-            }
-        }
         (
             roles.cloned(),
             model
@@ -4970,7 +4969,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
         Err(e) => {
             ui.toasts
                 .add_toast(toast(format!("{}: {e}", program.display())));
-            return;
+            return false;
         }
     };
 
@@ -5147,6 +5146,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
                 .add_toast(toast(format!("{name}: could not be waited on"))),
         }
     });
+    true
 }
 
 /// Confirm the exact launch, so an old dialog cannot stop a replacement game.

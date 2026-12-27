@@ -27,6 +27,7 @@ fn record(id: &str) -> Record {
         suspended_at: None,
         away: 0,
         resumed_at: None,
+        moving: false,
         closing: false,
         ended: false,
     }
