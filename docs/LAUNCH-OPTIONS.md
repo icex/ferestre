@@ -121,6 +121,13 @@ inconclusive probe leaves Proton's default unchanged. WineD3D does not make
 Direct3D 12 or Vulkan-only games work without Vulkan. For Steam-managed games,
 change the renderer in Steam's launch options.
 
+Ferestre adds `atiadlxx=b` to `WINEDLLOVERRIDES` for Marvel's Spider-Man: Miles
+Morales (`MilesMorales.exe`). Without that DLL the game cannot read the Radeon
+driver's version and warns that the driver is too old. Your own setting for
+`atiadlxx` wins, and so does a `WINEDLLOVERRIDES` in Proton's
+`user_settings.py`. For a game that Steam starts, set
+`WINEDLLOVERRIDES="atiadlxx=b" %command%` in Steam's launch options.
+
 ## Variables
 
 Use **Other variables** to add, edit or remove arbitrary environment
