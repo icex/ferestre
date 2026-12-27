@@ -141,6 +141,12 @@ def scaled_resolution(env, screen):
         return None
     if 2 * screen['width'] > 3 * width or 2 * screen['height'] > 3 * height:
         return width, height
+    # As high or as wide as the screen, and of another shape: 2560x1440 on a
+    # 3440x1440 screen. There is little to scale, but Gamescope keeps the shape
+    # of the picture, with black bars, for any runtime.
+    if ((width == screen['width'] and height < screen['height'])
+            or (height == screen['height'] and width < screen['width'])):
+        return width, height
     return None
 
 
@@ -280,7 +286,7 @@ def selection(env, runtime, screen, gamescope_available):
                         if name not in specified]
             result['WINEDLLOVERRIDES'] = ';'.join(filter(None, [overrides, *defaults]))
             result.pop('DISPLAY', None)
-    if hdr and ((use_gamescope and scaled is None) or (native and native_hdr(driver))):
+    if hdr and ((use_gamescope and env.get('FERESTRE_GAMESCOPE') == '1') or (native and native_hdr(driver))):
         for key in ('PROTON_ENABLE_HDR', 'DXVK_HDR'):
             if key not in policy:
                 result[key] = '1'
@@ -372,19 +378,28 @@ class GamescopeHold:
                 listener.listen(1)
                 listener.settimeout(8)
                 resolution = scaled_resolution(env, screen)
-                if resolution is not None:
-                    width, height = resolution
-                    backend = 'wayland' if env.get('WAYLAND_DISPLAY') else 'sdl'
-                    args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
-                            '-S', 'fit', '-F', 'linear', '--force-windows-fullscreen']
-                else:
+                width, height = resolution or (screen['width'], screen['height'])
+                # A game that changes the resolution keeps its shape, with
+                # black bars. Not with --force-windows-fullscreen: that makes
+                # its window as large as the screen of Gamescope, which
+                # stretches an 800x600 picture or leaves it in a corner.
+                # Gamescope enlarges a smaller window without it, too.
+                scaler = ['-S', 'stretch' if enabled(env.get('FERESTRE_STRETCH', '')) else 'fit']
+                hdr = (resolution is None
+                       or (screen['hdr'] and env.get('FERESTRE_GAMESCOPE') == '1'
+                           and env.get('DXVK_HDR') == '1'))
+                if hdr:
                     # Without -f the desktop shows Gamescope's own window, and
                     # the game's fullscreen setting only fills that. On a scaled
                     # desktop the window is larger than the screen, too.
                     args = ['gamescope', '--backend', 'wayland', '-f', '--hdr-enabled',
                             '-W', str(screen['width']), '-H', str(screen['height']),
-                            '-w', str(screen['width']), '-h', str(screen['height']),
+                            '-w', str(width), '-h', str(height), *scaler,
                             '-r', str(round(screen['refresh']))]
+                else:
+                    backend = 'wayland' if env.get('WAYLAND_DISPLAY') else 'sdl'
+                    args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
+                            *scaler, '-F', 'linear']
                 args += ['--', sys.executable, '-I', str(Path(__file__).resolve()), '--report-display', address]
                 # Gamescope presents through Vulkan too, a window larger than
                 # the game's: with the frame counter layer in it, the in-game

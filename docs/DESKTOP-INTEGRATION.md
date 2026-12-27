@@ -35,6 +35,17 @@ HDR-capable displays running in SDR are treated as SDR.
 - Gamescope remains an experimental, explicit choice with `FERESTRE_GAMESCOPE=1`.
   Retail Forza testing found unusable scaling/progression in that path. An
   existing Gamescope session is never nested again.
+- A full-screen game whose resolution has another shape than the screen keeps
+  its shape: a 16:9 resolution on a 32:9 or 21:9 screen, or 4:3 on 16:9, is
+  shown in the middle, as large as fits, with black bars. This holds for
+  XWayland, native Wayland and Gamescope, whether the game changes the
+  resolution or draws a smaller picture into a window that covers the screen,
+  and the pointer follows the picture. `FERESTRE_STRETCH=1` stretches the
+  second kind as before. This needs a Ferestre runtime with the change in Wine,
+  DXVK and vkd3d-proton. With other runtimes, and for games on OpenGL or native
+  Vulkan that stretch the picture themselves, choose a resolution under
+  **Fullscreen scaling**: Gamescope then shows the game a screen of that shape.
+  A resolution within 2 % of the screen's shape fills the screen.
 - Within an explicitly selected native display path, environment settings and
   Proton's `user_settings.py` are respected.
   `PROTON_ENABLE_HDR=0` or `DXVK_HDR=0` disables automatic HDR. A recipe can set
@@ -51,8 +62,8 @@ HDR-capable displays running in SDR are treated as SDR.
   The launch log records the selected display/performance path.
 - Each of these settings is also a switch or menu in the game's **More actions →
   Edit launch settings**, under Display and performance (Native Wayland,
-  Gamescope, Automatic HDR, Desktop
-  integration). **Reset to defaults** there returns the game to the settings
+  Gamescope, Fullscreen scaling, Stretch to the whole screen, Automatic HDR,
+  Desktop integration). **Reset to defaults** there returns the game to the settings
   Ferestre ships for it.
 
 The runtime's `graphics.xrandr-desktop-refresh` capability corrects a specific
