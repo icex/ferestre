@@ -234,6 +234,50 @@ def games(rig):
     rig.pad.press('b')
     rig.close()
 
+    # With Suspend games on in Settings, one press is enough, and counts once.
+    asked = lambda: [r['play-instead'] for r in rig.overlay.requests() if isinstance(r, dict) and 'play-instead' in r]
+    rig.launch(can_suspend=True)
+    rig.state(aside='at-once')
+    rig.overlay.requests(clear=True)
+    rig.open()
+    rig.pad.press('rb', 'rb')
+    rig.check('the game to change to is reached', reach(rig, tree, 'Tin Rockets'), tree.focus())
+    rig.pad.press('a', 'a')
+    closed = rig.overlay.wait('closed')
+    rest(.5)
+    rig.check('with the setting on this game is suspended without a question', closed['reason'] == 'suspend'
+              and [(a['product_id'], a['suspend']) for a in asked()] == [('PRODUCT31', True)], (closed, asked()))
+    rig.open()
+    rig.check('the bar that opens again asks nothing', ASKS not in tree.names()
+              and not any('instead of' in (n or '') for n in tree.names()), tree.names())
+    rig.pad.press('rb', 'rb')
+    reach(rig, tree, 'Tin Rockets')
+    rig.pad.press('a')
+    rig.check('and takes another choice', rig.overlay.wait('closed')['reason'] == 'suspend' and soon(
+        lambda: len(asked()) == 1), asked())
+    # It was asked to close a moment ago.
+    rig.open()
+    rig.state(stop='asked')
+    rig.pad.press('rb', 'rb')
+    reach(rig, tree, 'Tin Rockets')
+    rig.pad.press('a')
+    rig.check('a game that is closing is not suspended', soon(lambda: tree.says('The game is closing.'))
+              and not asked(), tree.names())
+    rig.pad.press('b')
+    rig.close()
+    why = 'This game uses anti-cheat, which may take the pause for cheating.'
+    rig.launch(can_suspend=False, suspend_refusal=why)
+    rig.state(aside={'cannot': why})
+    rig.open()
+    rig.pad.press('rb', 'rb')
+    reach(rig, tree, 'Tin Rockets')
+    rig.pad.press('a')
+    rig.check('one that cannot be suspended is asked about, with the reason', soon(lambda: ASKS in tree.names())
+              and tree.says(why) and 'Suspend and play' not in tree.names() and not asked(), tree.names())
+    rig.shot('games-cannot-suspend')
+    rig.pad.press('b')
+    rig.close()
+
 
 def change(rig):
     """From one game to the next, with nothing made up but the games: Proton,

@@ -556,6 +556,8 @@ struct Ui {
     /// waits for that to finish: a copy started meanwhile would be in the
     /// prefix the close is ending.
     closing_titles: Rc<RefCell<std::collections::BTreeSet<String>>>,
+    /// A title that other games are being suspended for.
+    making_way: Rc<RefCell<Option<String>>>,
     /// Each running launch's stop channel, through which an image view asks
     /// a title in its namespaces to close (see [`stop::Channel`]).
     running_channels: Rc<RefCell<BTreeMap<String, std::sync::Arc<stop::Channel>>>>,
@@ -1020,6 +1022,7 @@ fn build_ui(app: &adw::Application) {
         running: Rc::new(RefCell::new(BTreeMap::new())),
         running_servers: Rc::new(RefCell::new(BTreeMap::new())),
         closing_titles: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
+        making_way: Rc::default(),
         running_channels: Rc::new(RefCell::new(BTreeMap::new())),
         asked_names: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
         artwork: Rc::new(RefCell::new(artwork::Queue::default())),

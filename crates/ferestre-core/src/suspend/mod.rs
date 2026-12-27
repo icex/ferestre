@@ -297,6 +297,12 @@ impl Games {
         all
     }
 
+    /// Why no more games can be suspended beside those that are.
+    pub fn are_full(&self) -> Option<String> {
+        (self.suspended().len() >= MOST)
+            .then(|| format!("{MOST} games are suspended already. End one of them first"))
+    }
+
     /// The launch of this product that is there now.
     pub fn find(&self, product_id: &str) -> Option<Game> {
         self.all().into_iter().find(|game| {
@@ -402,8 +408,8 @@ impl Games {
         if let Some(why) = game.refusal() {
             bail!("{why}");
         }
-        if self.suspended().len() >= MOST {
-            bail!("{MOST} games are suspended already. End one of them first");
+        if let Some(why) = self.are_full() {
+            bail!("{why}");
         }
         let mut record = game.record;
         let cgroup = record.cgroup().context("The game has ended")?;

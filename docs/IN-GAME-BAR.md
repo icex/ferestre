@@ -84,8 +84,10 @@ bar's own settings. The line at the bottom names the keys for what you are doing
   question, such as about an update. If the game stays open, nothing is started,
   and the widget says so, or a notification if you closed the bar meanwhile. A
   game that Ferestre is downloading an update for, or that your account cannot
-  play, cannot be chosen. Where this game can be suspended, the bar also offers
-  that instead of closing it. A suspended game on the list goes on where it was.
+  play, cannot be chosen. With [Suspend games](SUSPEND-GAMES.md) turned on there is
+  no question: the bar closes, this game is suspended at once, and the other one
+  starts. If this game cannot be suspended the bar asks as above, and says why. A
+  suspended game on the list goes on where it was.
 - **Audio**: the volume of the game alone.
 - **Performance**: the frame rate. Pin it for a counter while you play.
 - **Achievements** (Xbox games): the game's list. While you play, a notice says

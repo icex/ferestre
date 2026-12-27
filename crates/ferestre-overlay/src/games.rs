@@ -2,9 +2,10 @@
 //! one that runs or to play another one in place of this.
 //!
 //! One that runs comes to the front ([`Act::GoTo`]). For any other the game in
-//! front has to make room, so the bar asks first. The worker's part is at the end:
-//! it reads the list while somebody looks at it, and [`change`] has the one game
-//! close and Ferestre start the other.
+//! front has to make room: it is suspended at once if Settings says so and it can
+//! be ([`Aside`]), and otherwise the bar asks first. The worker's part is at the
+//! end: it reads the list while somebody looks at it, and [`change`] has the one
+//! game make room and Ferestre start the other.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,13 +17,15 @@ use ferestre_core::bar::Launch;
 use ferestre_core::notify;
 use ferestre_core::paths::Paths;
 use ferestre_core::recent::{self, Recent as Game, State as Now};
+use ferestre_core::settings;
+use ferestre_core::suspend;
 use gtk::glib;
 use gtk::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::draw::icon;
 use crate::pictures::{Pictures, Place};
-use crate::state::{List, Request, State};
+use crate::state::{List, Request, State, Stop};
 use crate::widgets::{action, column, label, message, name, row, wrapped, Act, Acts};
 
 /// The second click of a double one is not an answer to the question that the
@@ -58,6 +61,18 @@ fn can_start(state: Now) -> bool {
 pub enum Played {
     Last(Vec<Game>),
     Unreadable,
+}
+
+/// Whether the game in front is suspended for another one that is chosen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Aside {
+    /// Settings does not say so. The player is asked.
+    #[default]
+    Ask,
+    AtOnce,
+    /// Settings does, but it cannot be now, and why. The player is asked.
+    Cannot(String),
 }
 
 /// Why the player is still in the game that they were in.
@@ -145,6 +160,7 @@ struct Shown {
     page: Page,
     played: Option<Played>,
     front: Option<Launch>,
+    aside: Aside,
 }
 
 pub struct Games {
@@ -155,6 +171,8 @@ pub struct Games {
     /// The buttons and lines of the list, by product.
     rows: RefCell<Vec<(String, gtk::Widget)>>,
     asked: Cell<Option<Instant>>,
+    /// The bar closes for another game. One choice is enough.
+    leaving: Cell<bool>,
     /// How far down the list was.
     scrolled: Cell<f64>,
     /// The game that a step back leads to.
@@ -171,9 +189,11 @@ impl Games {
                 page: Page::List,
                 played: None,
                 front: None,
+                aside: Aside::Ask,
             }),
             rows: RefCell::default(),
             asked: Cell::new(None),
+            leaving: Cell::new(false),
             scrolled: Cell::new(0.0),
             left: RefCell::default(),
         });
@@ -183,21 +203,31 @@ impl Games {
 
     pub fn render(self: &Rc<Self>, state: &State) {
         let page = self.shown.borrow().page.clone();
+        let aside = match state.stop {
+            // Since the list was read.
+            Some(Stop::Asked) if state.aside == Aside::AtOnce => {
+                Aside::Cannot("The game is closing.".into())
+            }
+            _ => state.aside.clone(),
+        };
         self.show(Shown {
             page,
             played: state.games.clone(),
             front: state.launch.clone(),
+            aside,
         });
     }
 
     /// For another game.
     pub fn reset(self: &Rc<Self>) {
+        self.leaving.set(false);
         self.turn(Page::List);
     }
 
     /// For a bar that opens: the top of the list, and no question. What came of
     /// the last choice stays until it was read.
     pub fn open(self: &Rc<Self>) {
+        self.leaving.set(false);
         if matches!(self.shown.borrow().page, Page::Ask(_)) {
             self.reset();
         }
@@ -265,22 +295,37 @@ impl Games {
 
     /// The player's choice from the list.
     fn choose(self: &Rc<Self>, game: &Game) {
+        if self.leaving.get() {
+            return;
+        }
         if runs(game.state) {
             return (self.acts)(Act::GoTo(game.product_id.clone()));
         }
-        let can_leave = {
-            let shown = self.shown.borrow();
-            let mut front = shown.front.iter();
-            front.any(|launch| launch.can_stop || launch.can_suspend)
-        };
-        if can_leave {
+        let (can_stop, can_suspend, aside) = self.ways();
+        if can_suspend && aside == Aside::AtOnce {
+            self.leave_for(game, true);
+        } else if can_stop || can_suspend {
             self.asked.set(Some(Instant::now()));
             self.turn(Page::Ask(game.clone()));
         } else {
             let title = format!("Ferestre can't close {}", self.front_name());
-            let text = format!("Close it from its own menu, then play {}.", game.name);
+            let mut text = format!("Close it from its own menu, then play {}.", game.name);
+            if let Aside::Cannot(why) = aside {
+                text = format!("It can't be suspended either. {why} {text}");
+            }
             self.turn(Page::Told(game.clone(), title, text));
         }
+    }
+
+    /// Whether the game in front can be asked to close, whether it can be
+    /// suspended, and what Settings says to that.
+    fn ways(&self) -> (bool, bool, Aside) {
+        let shown = self.shown.borrow();
+        let aside = shown.aside.clone();
+        let front = shown.front.as_ref();
+        let (can_stop, can_suspend) = front.map_or((false, false), |l| (l.can_stop, l.can_suspend));
+        let can_suspend = can_suspend && !matches!(aside, Aside::Cannot(_));
+        (can_stop, can_suspend, aside)
     }
 
     fn confirm(self: &Rc<Self>, game: &Game, suspend: bool) {
@@ -288,6 +333,11 @@ impl Games {
         if asked.is_some_and(|asked| asked.elapsed() < DOUBLE_CLICK) {
             return;
         }
+        self.leave_for(game, suspend);
+    }
+
+    fn leave_for(self: &Rc<Self>, game: &Game, suspend: bool) {
+        self.leaving.set(suspend);
         // Nobody sees the page of a bar that closes.
         self.turn(match suspend {
             true => Page::List,
@@ -494,21 +544,18 @@ impl Games {
     /// The question, and its harmless answer.
     fn question(self: &Rc<Self>, game: &Game) -> (gtk::Box, gtk::Widget) {
         let front = self.front_name();
-        let (can_stop, can_suspend) = {
-            let shown = self.shown.borrow();
-            let launch = shown.front.as_ref();
-            launch.map_or((true, false), |l| (l.can_stop, l.can_suspend))
-        };
+        let (can_stop, can_suspend, aside) = self.ways();
         let (ask, about) = if can_suspend {
             (
                 format!("Play {} instead of {front}?", game.name),
                 format!("Suspend {front} to go on with it later, or close it. Save first: it may be lost either way."),
             )
         } else {
-            (
-                format!("Close {front} and play {}?", game.name),
-                format!("What {front} has not saved may be lost."),
-            )
+            let mut about = format!("What {front} has not saved may be lost.");
+            if let Aside::Cannot(why) = aside {
+                about = format!("{front} can't be suspended. {why} {about}");
+            }
+            (format!("Close {front} and play {}?", game.name), about)
         };
         let page = column(10);
         page.add_css_class("body");
@@ -569,7 +616,28 @@ pub fn read(running: &[Launch]) -> Played {
     }
 }
 
-/// Plays another game in place of this launch's, as the player confirmed. The
+/// Whether this launch's game is suspended for another one, as things are now.
+pub fn aside(launch: &Launch) -> Aside {
+    Paths::from_env().map_or(Aside::Ask, |paths| aside_in(&paths, launch))
+}
+
+fn aside_in(paths: &Paths, launch: &Launch) -> Aside {
+    if !settings::suspend_games(paths.config_dir()).unwrap_or(false) {
+        return Aside::Ask;
+    }
+    let games = suspend::Games::of(paths);
+    let why = match games.find(&launch.product_id) {
+        Some(game) => game.refusal().map(str::to_string),
+        // From before the setting was on.
+        None => Some("Start it again to be able to suspend it.".into()),
+    };
+    match why.or_else(|| Some(games.are_full()? + ".")) {
+        Some(why) => Aside::Cannot(why),
+        None => Aside::AtOnce,
+    }
+}
+
+/// Plays another game in place of this launch's, as the player chose. The
 /// error is why this one goes on.
 pub fn change(
     overlay: &Overlay,
@@ -642,13 +710,46 @@ mod tests {
     }
 
     #[test]
+    fn only_with_the_setting_on_a_game_is_suspended_unasked() {
+        use ferestre_core::paths::Env;
+        let home = std::env::temp_dir().join(format!("ferestre-aside-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let env = Env::from_map([("HOME", home.to_str().unwrap())]);
+        let paths = Paths::resolve(&env).unwrap();
+        let launch: Launch = serde_json::from_str(
+            r#"{"id": "0123456789abcdef", "pid": 1, "start_time": 1, "name": "Harbour Lights",
+                "product_id": "9HARBOURLIGH", "can_suspend": true}"#,
+        )
+        .unwrap();
+        assert_eq!(aside_in(&paths, &launch), Aside::Ask);
+        settings::set_suspend_games(paths.config_dir(), true).unwrap();
+        // It has no record, as if it had started before.
+        let Aside::Cannot(why) = aside_in(&paths, &launch) else {
+            panic!("it cannot be suspended");
+        };
+        assert_eq!(why, "Start it again to be able to suspend it.");
+        let details = suspend::Details {
+            product_id: launch.product_id.clone(),
+            name: launch.name.clone(),
+            prefix: home.join("pfx"),
+            player: None,
+            refused: Some("This game uses anti-cheat.".into()),
+        };
+        let _started = suspend::Launch::begin(suspend::Games::of(&paths), details).unwrap();
+        let why = Aside::Cannot("This game uses anti-cheat.".into());
+        assert_eq!(aside_in(&paths, &launch), why);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn reads_what_a_test_says() {
         let update: crate::state::Update = serde_json::from_str(
             r#"{"games": {"last": [{"product_id": "9TINROCKETS1", "name": "Tin Rockets",
-                "state": "update"}]}, "stays": "not-asked"}"#,
+                "state": "update"}]}, "stays": "not-asked", "aside": {"cannot": "No."}}"#,
         )
         .unwrap();
         assert_eq!(update.games, Some(Played::Last(vec![game(Now::Update)])));
         assert_eq!(update.stays, Some(Stays::NotAsked));
+        assert_eq!(update.aside, Some(Aside::Cannot("No.".into())));
     }
 }

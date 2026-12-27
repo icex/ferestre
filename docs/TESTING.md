@@ -524,9 +524,11 @@ is slow to save is suspended as it closes, and one is told to end several times
 just after it was resumed. It takes about four minutes.
 
 `--window` (`tests/suspend_window.py`) does it with the window's buttons, and
-closes the window meanwhile. It also suspends a game just as it is being stopped,
-starts another while one is still saving, lets one end itself after a pause, kills
-its launch, tries to sign its account out, and closes Ferestre with a game suspended.
+closes the window meanwhile. Another game is played in place of the first, from the
+window and from the real bar, with the setting on (no question) and off (one). It
+also suspends a game just as it is being stopped, starts another while one is still
+saving, lets one end itself after a pause, kills its launch, tries to sign its
+account out, and closes Ferestre with a game suspended.
 
 Everything runs in one unit of your login's systemd, `ferestre-suspend-test-<pid>`,
 with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,

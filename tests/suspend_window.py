@@ -198,10 +198,13 @@ def run(check, session, binaries, shots, Launch):
     in_front('Ferestre')
     wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'a new window can return to it, and stop it')
     press('Other Game · Play')
-    wait(frame, text('Stand-in Game is running'), 'the question')
-    shot('8-another-game')
-    press('Suspend it and play')
-    wait(frame, lambda _: button(frame, 'Play Other Game anyway'), 'the question about memory')
+    press('Other Game · Play')      # The first game is still being suspended.
+    wait(frame, lambda root: button(root, 'Play Other Game anyway') or text('Stand-in Game is running')(root),
+         'the question about memory')
+    check('the first one is suspended without a question', not s.find_all(frame, name_contains='is running')
+          and not beats('standin'))
+    time.sleep(1)
+    check('and two presses are one', len(s.find_all(frame, role='button', name='Play Other Game anyway')) == 1)
     check('it is asked first when little memory is free', not out('other', 'beat').exists())
     shot('9-little-memory')
     press('Play Other Game anyway')
@@ -266,6 +269,35 @@ def run(check, session, binaries, shots, Launch):
     launch.ferestre('end', '--without-saving', 'local-standin')
     wait(frame, lambda root: button(root, 'Stand-in Game · Play'), 'the first game has ended')
 
+    def turn(on):
+        head, tail = settings.read_text().split('[suspend-games]')
+        before, after = ('false', 'true') if on else ('true', 'false')
+        settings.write_text(f'{head}[suspend-games]' + tail.replace(f'enabled = {before}', f'enabled = {after}', 1))
+
+    # Turned off while a game runs that can be suspended, and on again.
+    play_other('')
+    turn(False)
+    time.sleep(2)       # As above.
+    press('Stand-in Game · Play')
+    wait(frame, text('Other Game is running'), 'the question')
+    check('with the setting off nothing is suspended unasked', beats('other') and button(frame, 'Play both'))
+    shot('8-another-game')
+    press('Suspend it and play')
+    wait(frame, lambda _: button(frame, 'Play Stand-in Game anyway'), 'the question about memory')
+    out('standin', 'beat').unlink(missing_ok=True)
+    turn(True)
+    press('Play Stand-in Game anyway')
+    wait(frame, lambda _: out('standin', 'beat').exists(), 'the first game')
+    in_front('Ferestre')
+    wait(frame, lambda root: button(root, 'Other Game · Resume'), 'the card of the suspended one')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'the card of the running one')
+    press('Other Game · Resume')
+    wait(frame, lambda _: beats('other'), 'it goes on')
+    check('one that is resumed takes the place of the one that runs', not beats('standin'))
+    for slug in ('local-standin', 'local-other'):
+        launch.ferestre('end', '--without-saving', slug)
+    wait(frame, lambda root: button(root, 'Stand-in Game · Play') and button(root, 'Other Game · Play'), 'both have ended')
+
     def from_the_bar():
         """Another game from the bar's Games, with this one suspended for it."""
         # The bar starts the command line beside it, and gets only what a
@@ -296,7 +328,7 @@ def run(check, session, binaries, shots, Launch):
             assert found, 'it does not run'
             return s.find_app(int(found[0].name), time.monotonic() + 20)
 
-        def choose(game, other):
+        def choose(game, other, asks=False):
             in_front(game)
             for _ in range(5):          # At first it may not know the game yet.
                 launch.ferestre('bar', 'toggle')
@@ -314,6 +346,8 @@ def run(check, session, binaries, shots, Launch):
                 s.click_named(tree, 'Games')
             row = wait(tree, lambda root: next(iter(s.find_all(root, role='button', name_contains=other)), None), other)
             s.click(row)
+            if not asks:
+                return
             wait(tree, lambda root: s.find_all(root, name=f'Play {other} instead of {game}?'), 'the question')
             time.sleep(.7)              # The second half of a double click is no answer.
             shot(f'13-{other.split()[0].lower()}-from-the-bar')
@@ -335,6 +369,11 @@ def run(check, session, binaries, shots, Launch):
         choose(OTHER_NAME, NAME)
         wait(frame, lambda _: beats('standin'), 'the first one goes on')
         check('and goes back to it the same way', not beats('other') and launch.window()['active'])
+        turn(False)
+        choose(NAME, OTHER_NAME, asks=True)
+        wait(frame, lambda _: beats('other'), 'the other one goes on')
+        check('with the setting off the bar asks first', not beats('standin'))
+        turn(True)
         for slug in ('local-standin', 'local-other'):
             launch.ferestre('end', '--without-saving', slug)
 

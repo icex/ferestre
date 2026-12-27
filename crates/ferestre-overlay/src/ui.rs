@@ -989,10 +989,14 @@ impl Ui {
         let is_shown = update.stop_of.is_none() || update.stop_of.as_ref() == shown;
         if update.stop.is_some() && is_shown {
             state.stop = update.stop;
-            touched.push(Kind::Session);
+            touched.extend([Kind::Session, Kind::Games]);
         }
         if update.games.is_some() && update.games != state.games {
             state.games = update.games;
+            touched.push(Kind::Games);
+        }
+        if let Some(aside) = update.aside {
+            state.aside = aside;
             touched.push(Kind::Games);
         }
         if update.played_s.is_some() {

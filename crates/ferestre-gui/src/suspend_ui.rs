@@ -272,15 +272,16 @@ async fn run<T: Send + 'static>(
     done.unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong")))
 }
 
-/// Suspend a running title, and say if it could not be. Returns whether it is
-/// suspended now.
-async fn suspend_now(ui: &Ui, product_id: &str) -> bool {
+/// Suspend a running title, for `other` if that is to be played, and say if it
+/// could not be. Returns whether it is suspended now.
+async fn suspend_now(ui: &Ui, product_id: &str, other: Option<&str>) -> bool {
     let Some(id) = launch(&ui.model.borrow(), product_id).map(|game| game.record.id.clone()) else {
         return false;
     };
     let done = run(ui, move |games| games.suspend(&id, || {})).await;
     if let Err(error) = &done {
-        tell(ui, &format!("{error:#}."));
+        let rest = other.map_or(String::new(), |other| format!(" {other} was not started."));
+        tell(ui, &format!("{error:#}.{rest}"));
     }
     matches!(done, Ok(Suspended::Yes { .. }))
 }
@@ -288,21 +289,100 @@ async fn suspend_now(ui: &Ui, product_id: &str) -> bool {
 pub(crate) fn suspend_title(ui: &Ui, product_id: &str, name: &str) {
     let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
     glib::spawn_future_local(async move {
-        if suspend_now(&ui, &product_id).await {
-            ui.toasts.add_toast(toast(format!(
-                "{name} is suspended. It is lost at a restart, shutdown or sign-out."
-            )));
+        if suspend_now(&ui, &product_id, None).await {
+            tell_suspended(&ui, &name);
         }
     });
 }
 
+fn tell_suspended(ui: &Ui, name: &str) {
+    ui.toasts.add_toast(toast(format!(
+        "{name} is suspended. It is lost at a restart, shutdown or sign-out."
+    )));
+}
+
+/// Whether Settings has a running game suspended for the one that is chosen.
+fn is_on(ui: &Ui) -> bool {
+    let model = ui.model.borrow();
+    let paths = model.paths.as_ref();
+    paths.is_some_and(|paths| settings::suspend_games(paths.config_dir()).unwrap_or(false))
+}
+
+/// The games that run beside this title and can be suspended.
+fn others(ui: &Ui, product_id: &str) -> Vec<Game> {
+    let mut all = ui.model.borrow().launches.clone();
+    all.retain(|game| {
+        !game.record.product_id.eq_ignore_ascii_case(product_id)
+            && can_suspend(ui, &game.record.product_id)
+    });
+    all
+}
+
+/// Whether nothing else is being suspended for a title. It is then said to be
+/// for this one, until [`Way`] is dropped: that takes a second or two, in which
+/// Play can be pressed again.
+fn begin_way(ui: &Ui, product_id: &str) -> Option<Way> {
+    let mut making = ui.making_way.borrow_mut();
+    match &*making {
+        Some(for_it) if for_it.eq_ignore_ascii_case(product_id) => None,
+        Some(_) => {
+            ui.toasts
+                .add_toast(toast("Another game is about to start."));
+            None
+        }
+        None => {
+            *making = Some(product_id.to_string());
+            Some(Way(ui.making_way.clone()))
+        }
+    }
+}
+
+struct Way(Rc<RefCell<Option<String>>>);
+
+impl Drop for Way {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
+/// Suspend these games for another one, without a question. Returns whether that
+/// one can be played.
+async fn make_way(ui: &Ui, running: Vec<Game>, name: &str) -> bool {
+    for game in running {
+        let other = &game.record.product_id;
+        // It may have closed meanwhile, or be about to.
+        if !can_suspend(ui, other) {
+            continue;
+        }
+        if !suspend_now(ui, other, Some(name)).await {
+            return false;
+        }
+        tell_suspended(ui, &game.record.name);
+    }
+    true
+}
+
+/// Let a suspended title go on, in place of the one that runs if Settings says
+/// so. While no more can be suspended, both run.
 pub(crate) fn resume_title(ui: &Ui, product_id: &str) {
-    let Some(id) = suspended(&ui.model.borrow(), product_id).map(|game| game.record.id.clone())
-    else {
+    let Some(game) = suspended(&ui.model.borrow(), product_id).cloned() else {
+        return;
+    };
+    let is_full = games(ui).is_some_and(|games| games.are_full().is_some());
+    let running = match is_on(ui) && !is_full {
+        true => others(ui, product_id),
+        false => Vec::new(),
+    };
+    let Some(way) = begin_way(ui, product_id) else {
         return;
     };
     let ui = ui.clone();
     glib::spawn_future_local(async move {
+        let _way = way;
+        let (id, name) = (game.record.id, game.record.name);
+        if !make_way(&ui, running, &name).await {
+            return window_activation::present(&ui);
+        }
         if let Err(error) = run(&ui, move |games| games.resume(&id)).await {
             window_activation::present(&ui);
             tell(&ui, &format!("{error:#}."));
@@ -384,25 +464,24 @@ async fn close_another(ui: &Ui, game: Game, name: &str) {
 }
 
 /// Start a title, after what a game that is there already asks for: another one
-/// is suspended first if the player wants that, and one that takes the memory
-/// can be ended.
+/// is suspended first if Settings says so, or else if the player wants that, and
+/// one that takes the memory can be ended.
 pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
-    let live = |state: State| {
-        let model = ui.model.borrow();
-        let games = model.launches.iter().filter(|game| {
-            game.state == state
-                && game.record.refused.is_none()
-                && !game.record.product_id.eq_ignore_ascii_case(product_id)
-        });
-        games.cloned().collect::<Vec<_>>()
+    let Some(way) = begin_way(ui, product_id) else {
+        return;
     };
-    let (mut running, held) = (live(State::Running), live(State::Suspended));
-    running.retain(|game| can_suspend(ui, &game.record.product_id));
-    if running.is_empty() && held.is_empty() {
+    let mut running = others(ui, product_id);
+    let held = (ui.model.borrow().launches.iter()).any(|game| game.state == State::Suspended);
+    if running.is_empty() && !held {
         return start_title(ui, product_id, name);
     }
     let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
     glib::spawn_future_local(async move {
+        if is_on(&ui) && !make_way(&ui, std::mem::take(&mut running), &name).await {
+            return;
+        }
+        // The questions are in the way of another press themselves.
+        drop(way);
         for game in running {
             let other = &game.record.name;
             let dialog = adw::AlertDialog::new(
@@ -422,7 +501,7 @@ pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
             let other = &game.record.product_id;
             let go = match answer.as_str() {
                 // It may have closed meanwhile, or be about to.
-                "suspend" => !can_suspend(&ui, other) || suspend_now(&ui, other).await,
+                "suspend" => !can_suspend(&ui, other) || suspend_now(&ui, other, Some(&name)).await,
                 "both" => true,
                 _ => false,
             };
@@ -497,13 +576,14 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         .subtitle(suspend::desktop_problem(paths).map_or_else(
             || {
                 format!(
-                    "Put a game aside and go on later where you were. For games started from now \
-                     on, but not those with anti-cheat. {LOST}"
+                    "Put a game aside and go on later where you were. Choosing another game \
+                     suspends the one that runs, without asking. For games started from now on, \
+                     but not those with anti-cheat. {LOST}"
                 )
             },
             str::to_string,
         ))
-        .subtitle_lines(4)
+        .subtitle_lines(5)
         .active(on)
         .build();
     switch.set_widget_name("suspend-games");
@@ -536,8 +616,10 @@ fn explain(ui: &Ui) {
         Some("Suspended games are not saved"),
         Some(
             "This is like Quick Resume on an Xbox, but a suspended game is lost at a restart, \
-             shutdown or sign-out, and when you close Ferestre. It stays in this computer's memory, and may also be lost when \
-             that runs out. Save in the game before you suspend it.\n\nOnline play is disconnected. Games with anti-cheat cannot \
+             shutdown or sign-out, and when you close Ferestre. It stays in this computer's memory, \
+             and may also be lost when that runs out. Save in the game before you suspend it.\n\n\
+             When you choose another game, the one that runs is suspended at once, without a \
+             question. Online play is disconnected. Games with anti-cheat cannot \
              be suspended.\n\nThis is experimental. It has been tried with only a few games, and not \
              while the computer sleeps. A game may not go on as it should, or end itself after a \
              longer pause.",
