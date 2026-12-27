@@ -19,9 +19,12 @@ import gui_smoke as s
 
 def write(path, text, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    # Whole or not at all: somebody may be reading it.
+    part = path.with_name(path.name + ".new")
+    part.write_text(text)
     if executable:
-        path.chmod(0o755)
+        part.chmod(0o755)
+    part.replace(path)
 
 
 def deadline():
@@ -59,7 +62,7 @@ if cmd=='self-update':
         target.write_bytes(new);target.chmod(0o755)
         applied={'target':str(target),'backup':str(backup),'installed_sha256':hashlib.sha256(new).hexdigest(),'previous_sha256':hashlib.sha256(original).hexdigest()}
     status['launcher']=None;status['runtime']=None
-    (h/'update-state.json').write_text(json.dumps(status))
+    (h/'update-state.new').write_text(json.dumps(status));(h/'update-state.new').replace(h/'update-state.json')
     print(json.dumps({'schema':1,'updated':['Ferestre 0.1.16','Runtime 11.0.20261103.1'],'appimage':applied}))
     sys.exit(0)
 print('{}')

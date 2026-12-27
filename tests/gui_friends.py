@@ -56,7 +56,7 @@ elif command=='logout':
   while not (root/'logout-ends').exists():time.sleep(.1)
   if (root/'logout-ends').read_text()=='fails':sys.exit(1)
  one['signed_in']=False
- (root/'profiles.json').write_text(json.dumps(profiles))
+ (root/'profiles.new').write_text(json.dumps(profiles));(root/'profiles.new').replace(root/'profiles.json')
 elif command=='social':
  if one is None or not one['signed_in']:
   print(json.dumps({'schema':1,'command':'social '+args[1],'status':'error','code':'signed-out'}));sys.exit(1)
@@ -70,9 +70,12 @@ BROWSER = '#!/bin/sh\nprintf "%s\\n" "$@" >>"{home}/browser"\nsleep 60\n'
 
 def write(path, text, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    # Whole or not at all: somebody may be reading it.
+    part = path.with_name(path.name + ".new")
+    part.write_text(text)
     if executable:
-        path.chmod(0o755)
+        part.chmod(0o755)
+    part.replace(path)
 
 
 class Fixture:
@@ -104,11 +107,11 @@ class Fixture:
         world = json.loads(path.read_text())
         if change:
             change(world)
-            path.write_text(json.dumps(world))
+            write(path, json.dumps(world))
         return world
 
     def faults(self, **rules):
-        (self.home / "social/social.json").write_text(json.dumps(rules))
+        write(self.home / "social/social.json", json.dumps(rules))
 
     def asked(self, player=None, command=None):
         """What the client was asked, as [when, player, command, input]."""

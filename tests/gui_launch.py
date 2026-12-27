@@ -23,13 +23,13 @@ h=Path(os.environ['HOME'])
 if sys.argv[1:2]!=['run']:
  print('{}');sys.exit(0)
 id=sys.argv[2]
-(h/('launch-'+id)).write_text(str(os.getpid()))
+(h/('new-launch-'+id)).write_text(str(os.getpid()));(h/('new-launch-'+id)).replace(h/('launch-'+id))
 while not (h/('ready-'+id)).exists():
  if (h/('fail-'+id)).exists():
   print('!! Fixture startup failed',file=sys.stderr);sys.exit(1)
  time.sleep(.03)
 child=subprocess.Popen(['Game.exe',str(h/'game.py'),id],executable=sys.executable) if (h/'real-game-window').exists() else subprocess.Popen(['bash','-c','exec -a Game.exe sleep 120'])
-(h/('game-pid-'+id)).write_text(str(child.pid))
+(h/('new-game-pid-'+id)).write_text(str(child.pid));(h/('new-game-pid-'+id)).replace(h/('game-pid-'+id))
 try:
  while not (h/('end-'+id)).exists(): time.sleep(.03)
 finally:
