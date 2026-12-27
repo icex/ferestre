@@ -22,6 +22,7 @@ mod kwin;
 mod room;
 
 pub(crate) use cgroup::is_process_frozen;
+pub use kwin::{follow_focus, run_in_kwin, Focus};
 pub use room::{swap, Swap, FREE_TO_PLAY, KEEP_FREE};
 
 use crate::paths::Paths;
@@ -114,6 +115,9 @@ pub struct Record {
     /// In Unix seconds.
     #[serde(default)]
     pub suspended_at: Option<u64>,
+    /// Whether the player was in it then, and not in another program.
+    #[serde(default)]
+    pub was_in_front: bool,
     /// Seconds it was suspended before that.
     #[serde(default)]
     pub away: u64,
@@ -415,7 +419,9 @@ impl Games {
             .and_then(|owners| own_windows(&owners, &record.prefix))
             .with_context(|| format!("{} was not suspended", record.name))?;
         let mut suspend = || -> Result<()> {
-            kwin.leave(&pids)?;
+            let front = kwin.leave(&pids)?;
+            record.was_in_front =
+                front.is_none_or(|pid| pids.contains(&pid) || bar::is_bar(Path::new("/proc"), pid));
             std::thread::sleep(SETTLES);
             record.game = Process::of(game);
             record.desktop = kwin.pid().and_then(Process::of);
@@ -777,6 +783,7 @@ impl Launch {
             game: None,
             desktop: None,
             suspended_at: None,
+            was_in_front: false,
             away: 0,
             resumed_at: None,
             closing: false,

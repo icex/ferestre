@@ -577,17 +577,24 @@ pub fn change(
     product: &str,
     suspend: bool,
 ) -> Result<(), Stays> {
+    let paths = Paths::from_env();
+    if let Ok(paths) = &paths {
+        next::begin_change(paths);
+    }
     let room = match suspend {
         true => overlay.set_aside(launch, next::SET_ASIDE),
         false => overlay.make_room(&launch.id, next::MAKE_ROOM),
     };
+    if let (Err(_), Ok(paths)) = (room, &paths) {
+        next::end_change(paths);
+    }
     room.map_err(|no_room| match no_room {
         NoRoom::NotSuspended => Stays::NotSuspended,
         NoRoom::NotAsked => Stays::NotAsked,
         NoRoom::Unavailable => Stays::Unclear,
         NoRoom::StillOpen => Stays::Open,
     })?;
-    let asked = Paths::from_env().and_then(|paths| Ok(next::play(&paths, product)?));
+    let asked = paths.and_then(|paths| Ok(next::play(&paths, product)?));
     if let Err(error) = asked {
         eprintln!("ferestre-overlay: playing {product}: {error:#}");
         // The bar has gone with its game.

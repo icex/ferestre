@@ -22,6 +22,7 @@ mod details_ui;
 mod editor;
 mod effects;
 mod endless;
+mod focus_return;
 mod folder_picker;
 mod friends_ui;
 mod handheld;
@@ -491,6 +492,7 @@ struct Ui {
     /// The height of the text under a tile's cover.
     tile_text: Rc<Cell<i32>>,
     launch_show: launch_show::Show,
+    front: Rc<focus_return::Front>,
     launch_animation: Rc<RefCell<Option<adw::TimedAnimation>>>,
     tile: Rc<Cell<page_fit::Fit>>,
     account_button: gtk::Button,
@@ -964,6 +966,7 @@ fn build_ui(app: &adw::Application) {
         controller_family: Rc::new(Cell::new(controller::Family::default())),
         controller_connected: Rc::new(Cell::new(false)),
         controller_in_use: Rc::new(Cell::new(false)),
+        front: Rc::default(),
         refocus: Rc::default(),
         refocus_pending: Rc::default(),
         last_game_focus: Rc::new(RefCell::new(None)),
@@ -1121,6 +1124,15 @@ fn build_ui(app: &adw::Application) {
         #[strong]
         ui,
         move |_| request_close(&ui)
+    ));
+    app.connect_window_removed(glib::clone!(
+        #[strong]
+        ui,
+        move |_, window| {
+            if window == ui.window.upcast_ref::<gtk::Window>() {
+                focus_return::end(&ui);
+            }
+        }
     ));
     keep_open.connect_clicked(glib::clone!(
         #[strong]
@@ -4997,6 +5009,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
             ui.running_channels.borrow_mut().remove(&key);
         }
     }
+    focus_return::follow(ui);
     if uses_accounts {
         presence_ui::launch_started(ui, &key, pgid);
     }
@@ -5009,7 +5022,14 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
         .recipe_for(product_id)
         .map(|r| r.launch.executable.clone());
     if let Some(executable) = executable {
-        launch_state::watch(ui, &key, pgid, launch_tag, executable, finished.clone());
+        launch_state::watch(
+            ui,
+            &key,
+            pgid,
+            launch_tag.clone(),
+            executable,
+            finished.clone(),
+        );
     }
     // A local game runs no presence runner: there is nothing to follow.
     if let Some(path) = output.clone().filter(|_| uses_accounts) {
@@ -5086,6 +5106,8 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) {
         if suspend_ui::still_there(&ui, &key, &name) {
             return;
         }
+        focus_return::ended(&ui, &key, &launch_tag);
+        focus_return::follow(&ui);
         match status {
             Ok((Ok(status), ..)) if status.success() => {}
             // No crash of the game's.

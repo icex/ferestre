@@ -21,6 +21,33 @@ pub const SET_ASIDE: Duration = Duration::from_secs(20);
 /// How long the service manager may take to start the window.
 const MANAGER_ANSWER: Duration = Duration::from_secs(5);
 
+/// How long after the bar has begun to change the game the next one may take to
+/// be asked for: until there is room, and the window is open.
+const CHANGES_WITHIN: Duration = Duration::from_secs(60);
+
+fn change_file(paths: &Paths) -> PathBuf {
+    paths.state_dir().join("next-game")
+}
+
+/// Another game is about to take this one's place, so that Ferestre's window
+/// does not come to the front between the two.
+pub fn begin_change(paths: &Paths) {
+    if let Err(error) = std::fs::write(change_file(paths), "") {
+        eprintln!("ferestre: {}: {error}", change_file(paths).display());
+    }
+}
+
+/// The next game was asked for, or will not be.
+pub fn end_change(paths: &Paths) {
+    let _ = std::fs::remove_file(change_file(paths));
+}
+
+pub fn is_changing(paths: &Paths) -> bool {
+    let began = std::fs::metadata(change_file(paths)).and_then(|file| file.modified());
+    // An error is a time that lies ahead.
+    began.is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < CHANGES_WITHIN))
+}
+
 /// Why there is no room for another game. The running one goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoRoom {
@@ -302,6 +329,30 @@ time.sleep(float(sys.argv[5]))
         let _running = crate::suspend::Launch::begin(games.clone(), details).unwrap();
         let waited = wait_until_aside(&games, id, limit);
         assert_eq!(waited, Err(NoRoom::NotSuspended));
+    }
+
+    #[test]
+    fn a_change_of_games_that_was_left_behind_is_over_after_a_minute() {
+        let state = tempfile::tempdir().unwrap();
+        let env = crate::paths::Env::from_map([
+            ("HOME", "/nonexistent"),
+            ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+        ]);
+        let paths = Paths::resolve(&env).unwrap();
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        assert!(!is_changing(&paths));
+        begin_change(&paths);
+        assert!(is_changing(&paths));
+        let began = std::time::SystemTime::now() - CHANGES_WITHIN;
+        let file = std::fs::File::options()
+            .write(true)
+            .open(change_file(&paths))
+            .unwrap();
+        file.set_modified(began).unwrap();
+        assert!(!is_changing(&paths));
+        begin_change(&paths);
+        end_change(&paths);
+        assert!(!is_changing(&paths));
     }
 
     #[test]

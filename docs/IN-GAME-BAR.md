@@ -75,7 +75,8 @@ bar's own settings. The line at the bottom names the keys for what you are doing
 - **Session**: the game, the Player, the time played, and Stop, which asks the
   game to close and never ends it by force. With [Suspend games](SUSPEND-GAMES.md)
   turned on there is also Suspend. The bar closes, and is back when the game goes
-  on.
+  on. After either, Ferestre's window [comes to the
+  front](DESKTOP-INTEGRATION.md#after-a-game) if it is open.
 - **Games**: what you played last, as in the sidebar of Ferestre's window. A game
   that runs comes to the front. For any other one the bar first asks whether to
   close this game: save first, as what is not saved may be lost. If you say yes,

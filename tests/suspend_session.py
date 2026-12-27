@@ -141,7 +141,9 @@ def outside(options):
         properties = ['Delegate=yes', 'MemoryMax=2G', 'MemorySwapMax=2G', 'CPUWeight=20', 'IOWeight=20',
                       'KillMode=control-group', 'TimeoutStopSec=5',
                       # Another X server in this one removes the desktop's sockets and locks as it ends.
-                      'TemporaryFileSystem=/tmp:mode=1777']
+                      'TemporaryFileSystem=/tmp:mode=1777',
+                      # The player's controllers would steer the windows in here.
+                      'InaccessiblePaths=-/dev/input']
         passed = ['--setenv=' + name for name in ('PATH', 'LANG') if name in os.environ]
         command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
                    f'--unit={unit}', *('--property=' + p for p in properties), *passed, '--',
@@ -149,6 +151,8 @@ def outside(options):
                    '--binaries', str(Path(options.binaries).resolve())]
         if window:
             command += ['--window', str(window)]
+        if options.back:
+            command += ['--back']
         if options.only:
             command += ['--only', options.only]
         try:
@@ -203,7 +207,8 @@ class Session:
             'DBUS_SESSION_BUS_ADDRESS': f"unix:path={self.run_dir / 'bus'}",
             'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_SESSION_TYPE': 'wayland', 'LIBGL_ALWAYS_SOFTWARE': '1',
             'GSK_RENDERER': 'cairo', 'GTK_USE_PORTAL': '0', 'GTK_A11Y': 'none', 'QT_LOGGING_RULES': 'js.debug=true',
-            'QT_FORCE_STDERR_LOGGING': '1',
+            'QT_FORCE_STDERR_LOGGING': '1', 'SDL_JOYSTICK_HIDAPI': '0',
+            'SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT': '0xffff/0xffff',
         }
         (root / 'bus.conf').write_text(
             f'<busconfig><type>session</type><listen>{self.env["DBUS_SESSION_BUS_ADDRESS"]}</listen>'
@@ -273,8 +278,8 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
         return subprocess.run([str(c) for c in command], env={**self.env, **(env or {})}, capture_output=True,
                               text=True, timeout=60)
 
-    def kwin(self, code, fail=True):
-        """What a KWin script passes to `tell`."""
+    def kwin(self, code, fail=True, stays=False):
+        """What a KWin script passes to `tell`. It is taken away unless it `stays`."""
         name = f'test{time.monotonic_ns()}'
         file = self.root / f'{name}.js'
         file.write_text(f'const tell = o => console.info("{name} " + JSON.stringify(o));\n'
@@ -307,8 +312,21 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
                 raise
             return None
         finally:
-            call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name)
+            if not stays:
+                call('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name)
             file.unlink()
+
+    def active(self):
+        """The title of the window with the focus. KWin is asked only once:
+        more scripts would be in the way of Ferestre's."""
+        def told():
+            lines = (self.root / 'kwin.log').read_text(errors='replace').splitlines()
+            return [line.split('activated: ', 1)[1] for line in lines if 'activated: ' in line]
+        if not told():
+            self.kwin("const say = w => console.info('activated: ' + (w ? w.caption : ''));"
+                      "workspace.windowActivated.connect(say); say(workspace.activeWindow); tell(true)", stays=True)
+        self.activated = told()
+        return self.activated[-1]
 
     def close(self):
         for child in reversed(self.children):
@@ -1145,6 +1163,12 @@ def inside(options):
             suspend_window.run(check, session, binaries, Path(options.window), Launch)
             print(f'all {check.count} checks passed', flush=True)
             return 0
+        if options.back:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_back
+            suspend_back.run(check, session, binaries, Launch)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
         x11 = json.loads(wait(lambda: (root / 'x11').exists() and (root / 'x11').read_text(), 'Xwayland'))
         if options.only:
             session.env.update(x11)
@@ -1216,6 +1240,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--binaries', default='target/debug', help='where ferestre and ferestre-gui are')
     parser.add_argument('--window', metavar='DIR', help='test the window instead, with screenshots in DIR')
+    parser.add_argument('--back', action='store_true', help='test instead when the window comes to the front after a '
+                        'game')
     parser.add_argument('--only', metavar='NAME,...', help='only these tests, by the names of their functions: those '
                         'that take no launch')
     parser.add_argument('--keep', metavar='DIR', help='copy the logs there')

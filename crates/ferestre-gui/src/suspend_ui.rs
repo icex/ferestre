@@ -46,11 +46,33 @@ pub(crate) fn refresh(ui: &Ui) {
     let Some(now) = games(ui).map(|games| games.all()) else {
         return;
     };
+    let earlier = earlier(&ui.running.borrow());
     let known = adopt(&mut ui.running.borrow_mut(), &now);
+    let aside = focus_return::put_aside(&ui.model.borrow().launches, &now)
+        .map(|game| game.record.product_id.clone());
     if known || ui.model.borrow().launches != now {
         ui.model.borrow_mut().launches = now;
         render(ui);
     }
+    if let Some(product_id) = aside {
+        focus_return::suspended(ui, &product_id);
+    }
+    for (key, tag) in earlier {
+        // Its launch may have ended without the game.
+        let there = launch(&ui.model.borrow(), &key).is_some();
+        if !there && !ui.running.borrow().contains_key(&key) {
+            focus_return::ended(ui, &key, &tag);
+        }
+    }
+    focus_return::follow(ui);
+}
+
+/// The launches of an earlier window, whose end nobody here waits for.
+fn earlier(running: &BTreeMap<String, stop::Launch>) -> Vec<(String, String)> {
+    let mut earlier: Vec<_> = running.iter().collect();
+    earlier.retain(|(_, launch)| launch.earlier);
+    let own = |(key, launch): (&String, &stop::Launch)| (key.clone(), launch.tag.clone());
+    earlier.into_iter().map(own).collect()
 }
 
 /// Have the launches of an earlier window among this one's, so that their games

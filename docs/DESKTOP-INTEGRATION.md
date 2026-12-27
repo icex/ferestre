@@ -65,3 +65,26 @@ rates. Older runtimes need this runtime update for the correction.
 GPU memory budgets are not overridden. A game's available DXGI budget can be
 smaller than the GPU's physical VRAM because the driver accounts for other
 allocations and memory pressure.
+
+## After a game
+
+When a game ends or is suspended while you are in it, Ferestre's window comes to
+the front, with the focus on the game's card if that is in view. So you can go on
+with the controller. It does not matter how the game ended: closed, stopped from
+the bar, or crashed.
+
+The window stays where it is
+
+- if you were in another program, and the game was behind it or minimised;
+- if another game takes its place, or is in front then;
+- if you went on to another program after the game's window had closed, or if the
+  game took longer than 15 seconds to end after that.
+
+A window that is not open is not opened. The end of a game that you started from a
+terminal, Steam or another launcher does not bring it to the front. Suspending one
+does.
+
+This needs KDE Plasma on Wayland: while a game runs, a small script in KWin tells
+Ferestre which program has the focus, and nothing of that is kept. On GNOME, other
+desktops and in Steam's Gaming Mode the window stays where it is. On Plasma with
+X11 it has not been tried.

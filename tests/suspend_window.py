@@ -55,8 +55,8 @@ def screenshot(session, path):
         image.convert('RGB').save(path)
 
 
-def run(check, session, binaries, shots, Launch):
-    shots.mkdir(parents=True, exist_ok=True)
+def accessible(session):
+    """What presses the buttons of the window that is started next."""
     env = session.env
     env.update(GTK_A11Y='atspi', GDK_BACKEND='wayland', FERESTRE_APPLICATION_ID='io.github.icex.ferestre.SuspendTest')
     address = f"unix:path={session.run_dir / 'a11y'}"
@@ -72,7 +72,13 @@ def run(check, session, binaries, shots, Launch):
     os.environ.update({key: env[key] for key in ('AT_SPI_BUS_ADDRESS', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')})
     import gui_smoke as s
     s.Atspi.init()
+    return s
 
+
+def run(check, session, binaries, shots, Launch):
+    shots.mkdir(parents=True, exist_ok=True)
+    env = session.env
+    s = accessible(session)
     launch = Launch(session, binaries, settings='')
     launch.describe('other', OTHER, OTHER_NAME, 'local-other')
     settings = launch.config / 'settings.toml'
@@ -296,7 +302,8 @@ def run(check, session, binaries, shots, Launch):
             assert found, 'it does not run'
             return s.find_app(int(found[0].name), time.monotonic() + 20)
 
-        def choose(game, other):
+        def over(game):
+            """The bar, opened over a game."""
             in_front(game)
             for _ in range(5):          # At first it may not know the game yet.
                 launch.ferestre('bar', 'toggle')
@@ -304,12 +311,20 @@ def run(check, session, binaries, shots, Launch):
                     tree = bar()
                     wait(tree, lambda root: button(root, 'Games') or button(root, 'Games', 'toggle button'), 'the bar',
                          limit=3)
-                    break
+                    return tree
                 except (AssertionError, s.Failure):
                     time.sleep(1)
-            else:
-                overlay = launch.home / '.local/state/ferestre/overlay.log'
-                raise AssertionError('no bar: ' + launch_log() + (overlay.read_text()[-900:] if overlay.exists() else ''))
+            overlay = launch.home / '.local/state/ferestre/overlay.log'
+            raise AssertionError('no bar: ' + launch_log() + (overlay.read_text()[-900:] if overlay.exists() else ''))
+
+        def in_session(what):
+            tree = over(NAME)
+            if not s.find_all(tree, role='button', name=what):
+                s.click_named(tree, 'Session')
+            s.click_named(tree, what)
+
+        def choose(game, other):
+            tree = over(game)
             if not s.find_all(tree, role='button', name_contains=other):
                 s.click_named(tree, 'Games')
             row = wait(tree, lambda root: next(iter(s.find_all(root, role='button', name_contains=other)), None), other)
@@ -332,9 +347,26 @@ def run(check, session, binaries, shots, Launch):
         s.select_in_list(frame, 'Home')
         wait(frame, text('Suspended'), 'the sidebar says so')
         s.select_in_list(frame, 'My Library')
+        # Or KWin itself would choose it as the next window.
+        session.kwin("workspace.windowList().filter(w => w.caption === 'Ferestre')[0].minimized = true; tell(true)")
+        session.active()
+        before = len(session.activated)
         choose(OTHER_NAME, NAME)
         wait(frame, lambda _: beats('standin'), 'the first one goes on')
-        check('and goes back to it the same way', not beats('other') and launch.window()['active'])
+        time.sleep(1.5)
+        session.active()
+        seen = session.activated[before:]
+        check('and goes back to it the same way', beats('standin') and not beats('other') and launch.window()['active'])
+        check("without Ferestre's window in between", NAME in seen and 'Ferestre' not in seen, seen)
+        in_session('Suspend')
+        wait(frame, lambda _: session.active() == 'Ferestre', 'the window after a suspend')
+        check("the bar's Suspend alone brings the window back", not beats('standin'))
+        launch.ferestre('resume', 'local-standin')
+        (tools / 'wine').write_text(f'#!/bin/sh\nkill $(cat {out("standin", "pid")})\n')
+        in_session('Stop game')
+        s.click_named(bar(), 'Close the game')
+        wait(frame, lambda _: session.active() == 'Ferestre', 'the window after a stop')
+        check('and so does its Stop', launch.gone())
         for slug in ('local-standin', 'local-other'):
             launch.ferestre('end', '--without-saving', slug)
 

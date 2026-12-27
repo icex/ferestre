@@ -113,6 +113,13 @@ pub fn shows_game(proc_root: &Path, folder: &Path, pid: u32) -> bool {
     start_time(proc_root, pid).is_some_and(|started| said == format!("{pid} {started}"))
 }
 
+/// Whether process `pid`, which has a window, is the bar or its chat.
+pub fn is_bar(proc_root: &Path, pid: u32) -> bool {
+    // The kernel cuts the name off after 15 bytes.
+    std::fs::read_to_string(proc_root.join(format!("{pid}/comm")))
+        .is_ok_and(|name| name.starts_with("ferestre-overla") || name.starts_with("ferestre-chat"))
+}
+
 /// The bar's folder in a login's `XDG_RUNTIME_DIR`.
 pub fn root(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("ferestre/bar")

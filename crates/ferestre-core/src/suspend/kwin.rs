@@ -20,10 +20,13 @@
 //! and Plasma has it for every program only since 6.8. Nor need the bar be on.
 
 use crate::dbus::Bus;
+use crate::running;
 use anyhow::{ensure, Context, Result};
-use std::io::Write;
+use serde::Deserialize;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const KWIN: &str = "org.kde.KWin";
@@ -32,6 +35,50 @@ const SCRIPTING: &str = "org.kde.kwin.Scripting";
 const ANSWER: Duration = Duration::from_secs(3);
 /// More scripts than anybody has.
 const FILLERS: usize = 100;
+/// How often [`follow_focus`] looks whether it is over.
+const LOOKS: Duration = Duration::from_millis(200);
+
+/// Which window has the focus now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Focus {
+    pub pid: u32,
+    /// The window that had it has just closed, and KWin chose this one.
+    pub given: bool,
+}
+
+/// Run a script in KWin that does its work at once. `name` must be new. Fails
+/// on another desktop.
+pub fn run_in_kwin(name: &str, source: &str) -> Result<()> {
+    let dir = scripts_dir()?;
+    let mut kwin = Kwin::connect(&dir, name)?;
+    kwin.pid().context("this desktop is not KWin")?;
+    kwin.ask("once", &format!("{source}\ntell('done');\n"))
+        .map(drop)
+}
+
+/// Tell `heard` which window of the desktop has the focus, now and whenever
+/// that changes, until `over`. `name` must be new. Fails on another desktop.
+pub fn follow_focus(name: &str, over: &AtomicBool, mut heard: impl FnMut(Focus)) -> Result<()> {
+    let dir = scripts_dir()?;
+    let mut kwin = Kwin::connect(&dir, name)?;
+    kwin.pid().context("this desktop is not KWin")?;
+    let mut end = kwin.run(name, FOLLOW);
+    while end.is_ok() && !over.load(Ordering::Relaxed) {
+        match kwin.bus.wait_for_call("Answer", LOOKS) {
+            Ok(text) => heard(serde_json::from_str(&text)?),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
+            Err(e) => end = Err(e.into()),
+        }
+    }
+    kwin.forget();
+    end
+}
+
+/// Where KWin reads our scripts from.
+fn scripts_dir() -> Result<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").context("there is no XDG_RUNTIME_DIR")?;
+    Ok(dir.into())
+}
 
 pub(super) struct Kwin<'a> {
     bus: Bus,
@@ -74,8 +121,9 @@ impl<'a> Kwin<'a> {
     }
 
     /// Take the focus from the windows of `pids`, as another window would.
-    pub(super) fn leave(&mut self, pids: &[u32]) -> Result<()> {
-        self.ask("leave", &leave(pids)).map(drop)
+    /// Returns the process whose window had it, if any did.
+    pub(super) fn leave(&mut self, pids: &[u32]) -> Result<Option<u32>> {
+        Ok(serde_json::from_str(&self.ask("leave", &leave(pids))?)?)
     }
 
     /// Leave the script that wakes the game of `pids`. It stays until
@@ -146,6 +194,7 @@ impl<'a> Kwin<'a> {
             .and_then(|mut out| out.write_all(source.as_bytes()))
             .with_context(|| format!("writing {}", file.0.display()))?;
         let path = file.0.to_str().context("the state folder is not UTF-8")?;
+        let _lock = self.lock();
         let mut fillers = Vec::new();
         let id = self.load(path, name, &mut fillers);
         for filler in fillers {
@@ -162,6 +211,19 @@ impl<'a> Kwin<'a> {
             )
             .context("KWin did not run a script")?;
         Ok(())
+    }
+
+    /// Held while a script gets its number, or two of ours may get the same.
+    /// Without it that is only less certain.
+    fn lock(&self) -> Option<std::fs::File> {
+        let file = self.dir.join("ferestre-scripts.lock");
+        for _ in 0..100 {
+            match running::try_lock(&file) {
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                lock => return lock.ok()?,
+            }
+        }
+        None
     }
 
     /// Load a script under a number that is no other's, and return that.
@@ -243,11 +305,31 @@ fn leave(pids: &[u32]) -> String {
         "{}{}",
         windows(pids),
         "\
-if (windows.includes(workspace.activeWindow)) workspace.activeWindow = null;
-tell('left');
+const active = workspace.activeWindow;
+if (windows.includes(active)) workspace.activeWindow = null;
+tell(JSON.stringify(active ? active.pid : null));
 "
     )
 }
+
+/// What [`follow_focus`] leaves in KWin.
+const FOLLOW: &str = "\
+let last = null;
+let closedAt = 0;
+const closed = () => { closedAt = Date.now(); };
+const follow = w => {
+    if (!w) return;
+    // The next one is activated at once. A later one the player chose.
+    const given = Date.now() - closedAt < 300;
+    if (last && !closedAt) last.closed.disconnect(closed);
+    last = w;
+    closedAt = 0;
+    w.closed.connect(closed);
+    tell(JSON.stringify({pid: w.pid, given}));
+};
+workspace.windowActivated.connect(follow);
+follow(workspace.activeWindow);
+";
 
 /// A window that comes up between this and the freeze is seen to as well.
 fn watch(pids: &[u32], unit: &str) -> String {
