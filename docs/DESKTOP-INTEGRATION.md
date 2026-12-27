@@ -40,12 +40,14 @@ HDR-capable displays running in SDR are treated as SDR.
   shown in the middle, as large as fits, with black bars. This holds for
   XWayland, native Wayland and Gamescope, whether the game changes the
   resolution or draws a smaller picture into a window that covers the screen,
-  and the pointer follows the picture. `FERESTRE_STRETCH=1` stretches the
-  second kind as before. This needs a Ferestre runtime with the change in Wine,
-  DXVK and vkd3d-proton. With other runtimes, and for games on OpenGL or native
-  Vulkan that stretch the picture themselves, choose a resolution under
-  **Fullscreen scaling**: Gamescope then shows the game a screen of that shape.
-  A resolution within 2 % of the screen's shape fills the screen.
+  and the pointer follows the picture. `FERESTRE_STRETCH=1` turns this off and
+  stretches the second kind as before. All of this needs a Ferestre runtime
+  with the change in Wine, DXVK and vkd3d-proton. With other runtimes, and for
+  games on OpenGL or native Vulkan that stretch the picture themselves, choose
+  a resolution under **Fullscreen scaling**: Gamescope then shows the game a
+  screen of that shape. It has to fit the screen. With Native Wayland on, also
+  choose **Use Gamescope**; the size is not used otherwise, and the launch log
+  says so. A resolution within 2 % of the screen's shape fills the screen.
 - Within an explicitly selected native display path, environment settings and
   Proton's `user_settings.py` are respected.
   `PROTON_ENABLE_HDR=0` or `DXVK_HDR=0` disables automatic HDR. A recipe can set

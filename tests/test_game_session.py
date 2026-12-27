@@ -300,14 +300,42 @@ class SelectionTests(unittest.TestCase):
         for chosen, width, height, nested in (
                 ('2560x1440', 3440, 1440, True), ('3840x2160', 7680, 2160, True),
                 ('1920x1080', 1920, 1200, True), ('1440x1080', 1920, 1080, True),
-                # The screen's own resolution, one too large for it, and one
-                # that is neither as wide nor as high, as for Fallout.
-                ('3440x1440', 3440, 1440, False), ('3840x2160', 3440, 1440, False),
-                ('1280x720', 1680, 1050, False)):
+                ('2560x1440', 3840, 1600, True), ('1920x1080', 2560, 1080, True),
+                # The screen's own resolution, one of its shape that is hardly
+                # smaller, one within 2 % of it, and one too large for it.
+                ('3440x1440', 3440, 1440, False), ('2560x1440', 3840, 2160, False),
+                ('2560x1080', 3440, 1440, False), ('3840x2160', 3440, 1440, False),
+                ('2560x1440', 2560, 1080, False), ('3840x2160', 5120, 1440, False),
+                # What the recipe for Fallout sets.
+                ('1280x720', 1680, 1050, False), ('1280x720', 1280, 800, False)):
             with self.subTest(chosen=chosen, width=width, height=height):
                 env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE_RESOLUTION=chosen)
                 screen = dict(HDR, width=width, height=height)
                 self.assertEqual(session.selection(env, self.runtime, screen, True)[1], nested)
+
+    def test_a_chosen_size_with_use_gamescope_wins_over_native_wayland(self):
+        self.driver()
+        native = dict(WAYLAND, DISPLAY=':0', FERESTRE_NATIVE_WAYLAND='1', FERESTRE_GAMESCOPE_RESOLUTION='3840x2160')
+        wide, asked = dict(HDR, width=7680, height=2160), dict(native, FERESTRE_GAMESCOPE='1')
+        for name, env, screen, available, expected in (
+                ('size alone', native, wide, True, (False, True)),
+                ('size and Use Gamescope', asked, wide, True, (True, False)),
+                ('Use Gamescope alone', {k: v for k, v in asked.items() if k != 'FERESTRE_GAMESCOPE_RESOLUTION'},
+                 wide, True, (False, True)),
+                ('a size that does not apply', asked, dict(HDR, width=3440, height=1440), True, (False, True)),
+                ('no Gamescope', asked, wide, False, (False, True)),
+                ('1280x720 on a small screen', dict(asked, FERESTRE_GAMESCOPE_RESOLUTION='1280x720'),
+                 dict(HDR, width=1680, height=1050), True, (True, False))):
+            with self.subTest(name):
+                chosen, *paths = session.selection(env, self.runtime, screen, available)
+                self.assertEqual(tuple(paths), expected)
+                self.assertEqual(chosen['DXVK_HDR'], '1')
+                self.assertEqual(session.unused_resolution(env, screen, available, paths[1]) is None, paths[0])
+
+    def test_no_recipe_asks_for_gamescope(self):
+        """FERESTRE_GAMESCOPE=1 is taken for the player's choice."""
+        for recipe in (Path(__file__).parents[1] / 'titles').glob('*.toml'):
+            self.assertNotRegex(recipe.read_text(), r'FERESTRE_GAMESCOPE\s*=\s*[\'"]1', recipe.name)
 
     def test_scaled_gamescope_has_hdr_where_gamescope_is_asked_for(self):
         env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE='1', FERESTRE_GAMESCOPE_RESOLUTION='3840x2160')
@@ -319,6 +347,17 @@ class SelectionTests(unittest.TestCase):
             chosen, nested, _ = session.selection(settings, self.runtime, screen, True)
             self.assertTrue(nested)
             self.assertNotEqual(chosen.get('DXVK_HDR'), '1')
+
+    def test_the_log_says_why_a_chosen_size_is_not_used(self):
+        env = dict(WAYLAND, FERESTRE_GAMESCOPE_RESOLUTION='2560x1440')
+        wide = dict(HDR, width=3440, height=1440)
+        for settings, screen, available, native, reason in (
+                ({}, dict(HDR, width=3840), True, False, r'fit the screen \(\d+x\d+\)'), ({}, None, True, False, 'not known'),
+                (dict(FERESTRE_GAMESCOPE='0'), wide, True, False, 'Never use'),
+                (dict(GAMESCOPE_WAYLAND_DISPLAY='nested'), wide, True, False, 'already'),
+                ({}, wide, False, False, 'not installed'), ({}, wide, True, True, 'Native Wayland is on')):
+            with self.subTest(reason):
+                self.assertRegex(session.unused_resolution(dict(env, **settings), screen, available, native), reason)
 
     def test_scaled_gamescope_can_be_disabled_or_unavailable(self):
         env = dict(WAYLAND, DISPLAY=':0', FERESTRE_GAMESCOPE_RESOLUTION='1280x720')

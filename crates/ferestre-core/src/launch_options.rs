@@ -134,7 +134,7 @@ pub const OPTIONS: &[LaunchOption] = &[
         key: "FERESTRE_GAMESCOPE_RESOLUTION",
         section: Section::Display,
         title: "Fullscreen scaling",
-        help: "Give the game a screen of this size and enlarge it with Gamescope, with black bars where the shape differs.",
+        help: "Give the game a screen of this size and enlarge it with Gamescope, with black bars where the shape differs. The size has to fit your screen and have another shape, or be much smaller. With Native Wayland, choose Use Gamescope as well.",
         kind: Kind::Choice(&[
             (None, "Default render size"),
             (Some("1280x720"), "1280×720"),
@@ -148,7 +148,7 @@ pub const OPTIONS: &[LaunchOption] = &[
         key: "FERESTRE_STRETCH",
         section: Section::Display,
         title: "Stretch to the whole screen",
-        help: "Let a resolution of another shape fill the screen, distorted, instead of adding black bars.",
+        help: "Let a resolution of another shape fill the screen, distorted. Only the Ferestre runtime adds black bars instead; with other runtimes, use Fullscreen scaling for them.",
         kind: SWITCH_ON,
         capability: None,
     },
