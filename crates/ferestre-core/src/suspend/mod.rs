@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 const GIB: u64 = 1 << 30;
 /// Games suspended at one time.
-pub const MOST: usize = 2;
+pub const MOST: usize = 5;
 /// What a launch puts in front of the game's command line, as a JSON list. Read
 /// by `scripts/game-session.py`.
 pub const SCOPE_ENV: &str = "FERESTRE_GAME_SCOPE";

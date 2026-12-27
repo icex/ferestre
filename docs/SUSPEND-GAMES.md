@@ -6,8 +6,8 @@ on in **Settings → Suspend games (experimental)**. It counts for games started
 after that.
 
 > **Save first.** This is like Quick Resume on an Xbox, but a suspended game is
-> lost at a restart, shutdown or sign-out, which an Xbox's is not. It can also be
-> lost when memory runs out.
+> lost at a restart, shutdown or sign-out, and when you close Ferestre, which an
+> Xbox's is not. It can also be lost when memory runs out.
 
 > **Tried with only three games**, on one computer with an AMD graphics card, and
 > not while the computer slept. [What came of it](#tried-with-real-games) is
@@ -30,8 +30,12 @@ or run `ferestre resume GAME`. `ferestre suspended` lists the suspended games.
 Closing its window from the taskbar works too: after a few seconds the game wakes
 and closes, as it does when it runs.
 
-Closing Ferestre's window leaves them as they are. When you start another game
-while one runs, Ferestre offers to suspend the first. Up to two games can be
+Closing Ferestre's window ends the suspended games, and what they have not saved is
+lost. Ferestre names them and asks first. If Ferestre crashes or is killed, they stay
+suspended, and are there again when it is next opened.
+
+When you start another game
+while one runs, Ferestre offers to suspend the first. Up to five games can be
 suspended at a time. A game started from a terminal or a shortcut is not asked
 about; you are told if suspended games leave it little memory.
 

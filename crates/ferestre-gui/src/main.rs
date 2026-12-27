@@ -6893,9 +6893,15 @@ fn report_busy(ui: &Ui) {
 
 /// Closing while a title runs is allowed -- the title is its own process and
 /// keeps running -- but it is said first, because the window then cannot stop
-/// it, and a window opened later does not know it is running.
+/// it, and a window opened later does not know it is running. Suspended
+/// games are ended, because nothing else shows that they are there.
 fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
-    // A suspended game waits for the next window.
+    if ui.close_while_running.get() {
+        return glib::Propagation::Proceed;
+    }
+    suspend_ui::refresh(ui);
+    let (suspended, text) = suspend_ui::ended_by_closing(&ui.model.borrow().launches).unzip();
+    let suspended = suspended.unwrap_or_default();
     let running: Vec<String> = {
         let model = ui.model.borrow();
         let running = ui.running.borrow();
@@ -6904,7 +6910,7 @@ fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
             .filter(|key| suspend_ui::suspended(&model, key).is_none())
             .collect()
     };
-    if running.is_empty() || ui.close_while_running.get() {
+    if running.is_empty() && suspended.is_empty() {
         return glib::Propagation::Proceed;
     }
     if ui.close_dialog_open.replace(true) {
@@ -6924,20 +6930,29 @@ fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
             })
             .collect()
     };
-    let body = match names.as_slice() {
-        [one] => format!(
+    let running = match names.as_slice() {
+        [] => None,
+        [one] => Some(format!(
             "{one} is still running. It keeps running after the window closes, but it can \
              then only be stopped from the game itself."
-        ),
-        many => format!(
+        )),
+        many => Some(format!(
             "{} are still running. They keep running after the window closes, but they can \
              then only be stopped from the games themselves.",
             many.join(", ")
-        ),
+        )),
     };
-    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), Some(&body));
+    let body: Vec<String> = running.into_iter().chain(text).collect();
+    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), Some(&body.join("\n\n")));
     dialog.add_response("cancel", "Keep Open");
-    dialog.add_response("close", "Close");
+    match suspended.len() {
+        0 => dialog.add_response("close", "Close"),
+        1 => dialog.add_response("close", "End Game and Close"),
+        _ => dialog.add_response("close", "End Games and Close"),
+    }
+    if !suspended.is_empty() {
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+    }
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
     let window = ui.window.clone();
@@ -6945,8 +6960,15 @@ fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
     dialog.connect_response(None, move |_, response| {
         *ui.close_dialog_open.borrow_mut() = false;
         if response == "close" {
-            ui.close_while_running.set(true);
-            ui.window.close();
+            let (ui, suspended) = (ui.clone(), suspended.clone());
+            glib::spawn_future_local(async move {
+                if suspend_ui::end_to_close(&ui, suspended).await {
+                    ui.close_while_running.set(true);
+                    ui.window.close();
+                } else if ui.closing.replace(false) {
+                    show_activity(&ui);
+                }
+            });
         } else if *ui.closing.borrow() {
             // A close that waited for a task, and then for this answer.
             *ui.closing.borrow_mut() = false;

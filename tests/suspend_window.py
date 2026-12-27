@@ -379,5 +379,29 @@ def run(check, session, binaries, shots, Launch):
         from_the_bar()
     else:
         print('not tried: the real in-game bar, which is not built', flush=True)
-    window.terminate()
-    window.wait(10)
+    # Closing the window ends what is suspended, once that is confirmed.
+    in_front('Ferestre')
+    s.select_in_list(frame, 'My Library')
+    wait(frame, lambda root: button(root, 'Other Game · Play'), 'its card')
+    play_other('')
+    suspend_other()
+    in_front('Ferestre')
+    wait(frame, lambda root: button(root, 'Other Game · Resume'), 'the card of the suspended one')
+    record = next(record for f in (launch.home / '.local/state/ferestre/game-scopes').glob('*.json')
+                  if (record := json.loads(f.read_text()))['product-id'] == OTHER)
+    group = Path(record['cgroup'])
+
+    def close():
+        session.kwin("workspace.windowList().filter(w => w.caption.includes('Ferestre'))[0].closeWindow(); tell(true)")
+        wait(frame, text('Other Game is suspended. Closing Ferestre ends it'), 'the warning')
+
+    close()
+    shot('14-close')
+    press('Keep Open')
+    time.sleep(1)
+    check('a window kept open leaves the suspended game as it is',
+          window.poll() is None and group.exists() and button(frame, 'Other Game · Resume'))
+    close()
+    press('End Game and Close')
+    window.wait(20)
+    check('closing the window ends the suspended game', not group.exists() or not (group / 'cgroup.procs').read_text())

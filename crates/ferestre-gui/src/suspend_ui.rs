@@ -31,6 +31,48 @@ pub(crate) fn follow(ui: &Ui) {
     });
 }
 
+/// The suspended games by launch, and what closing the window does to them.
+pub(crate) fn ended_by_closing(launches: &[Game]) -> Option<(Vec<String>, String)> {
+    let suspended = launches.iter();
+    let (ids, names): (Vec<String>, Vec<&str>) = suspended
+        .filter(|game| game.state == State::Suspended)
+        .map(|game| (game.record.id.clone(), game.record.name.as_str()))
+        .unzip();
+    let (are, them, they) = match ids.len() {
+        0 => return None,
+        1 => ("is", "it", "it has"),
+        _ => ("are", "them", "they have"),
+    };
+    let text = format!(
+        "{} {are} suspended. Closing Ferestre ends {them}, and what {they} not saved is lost. \
+         To save first, keep Ferestre open and resume {them}.",
+        names.join(", ")
+    );
+    Some((ids, text))
+}
+
+/// End these launches, but none that was resumed since. Returns whether none of
+/// them is suspended any more, and says so if one is.
+pub(crate) async fn end_to_close(ui: &Ui, ids: Vec<String>) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let done = run(ui, move |games| {
+        let mut failed = Ok(());
+        for game in games.suspended() {
+            if ids.contains(&game.record.id) {
+                failed = failed.and(games.end(&game.record.id));
+            }
+        }
+        failed
+    });
+    let done = done.await;
+    if let Err(error) = &done {
+        tell(ui, &format!("{error:#}. Ferestre stays open."));
+    }
+    done.is_ok()
+}
+
 /// Whether the launch of a title has ended and left its game suspended, and say
 /// so: that is no crash of the game's.
 pub(crate) fn still_there(ui: &Ui, product_id: &str, name: &str) -> bool {
@@ -494,7 +536,7 @@ fn explain(ui: &Ui) {
         Some("Suspended games are not saved"),
         Some(
             "This is like Quick Resume on an Xbox, but a suspended game is lost at a restart, \
-             shutdown or sign-out. It stays in this computer's memory, and may also be lost when \
+             shutdown or sign-out, and when you close Ferestre. It stays in this computer's memory, and may also be lost when \
              that runs out. Save in the game before you suspend it.\n\nOnline play is disconnected. Games with anti-cheat cannot \
              be suspended.\n\nThis is experimental. It has been tried with only a few games, and not \
              while the computer sleeps. A game may not go on as it should, or end itself after a \
@@ -534,6 +576,23 @@ mod tests {
         assert!(needs_account(&unknown, Some("one")));
         let local = game("LOCAL-FIXTURE", None, None);
         assert!(!needs_account(&local, Some("one")) && !needs_account(&local, None));
+    }
+
+    #[test]
+    fn closing_names_the_suspended_games_and_no_other() {
+        assert!(ended_by_closing(&[]).is_none());
+        let mut runs = game("LOCAL-RUNS", None, None);
+        runs.state = State::Running;
+        let mut launches = vec![runs];
+        assert!(ended_by_closing(&launches).is_none());
+        launches.push(game("LOCAL-X", None, None));
+        let (ids, text) = ended_by_closing(&launches).unwrap();
+        assert_eq!(ids, ["0123456789abcdef"]);
+        assert!(text.starts_with("Fixture is suspended. Closing Ferestre ends it"));
+        launches.push(game("LOCAL-Y", None, None));
+        let (ids, text) = ended_by_closing(&launches).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(text.starts_with("Fixture, Fixture are suspended. Closing Ferestre ends them"));
     }
 
     #[test]
