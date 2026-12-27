@@ -215,6 +215,10 @@ pub(crate) fn suspended(ui: &Ui, product_id: &str, left_for: String) {
     if is_changing(ui) {
         return;
     }
+    let another = |game: &Played| !game.product_id.eq_ignore_ascii_case(product_id);
+    if ui.front.game.borrow().game.as_ref().is_some_and(another) {
+        return;
+    }
     let (ui, product_id) = (ui.clone(), product_id.to_string());
     glib::spawn_future_local(async move {
         if window_activation::has_focus(&left_for).await {

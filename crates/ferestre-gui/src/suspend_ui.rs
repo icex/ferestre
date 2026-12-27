@@ -531,7 +531,9 @@ pub(crate) fn resume_title(ui: &Ui, product_id: &str) {
             };
             tell(&ui, &format!("{error:#}."));
         }
-        if aside.is_empty() {
+        // Not over a game that goes on: the player may be in it.
+        let runs = |game: &Game| game.state == State::Running;
+        if aside.is_empty() && !ui.model.borrow().launches.iter().any(runs) {
             window_activation::present(&ui);
         }
         go_back(&ui, aside).await;

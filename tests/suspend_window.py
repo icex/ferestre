@@ -266,6 +266,20 @@ def run(check, session, binaries, shots, Launch):
     wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
     check('another game starts with the first one suspended', beats('other') and not beats('standin'))
 
+    # The player goes back to the game that is being suspended for a Resume.
+    def back(group):
+        (group / 'cgroup.freeze').write_text('0')
+        in_front('Other Game')
+
+    in_front('Ferestre')
+    wait(frame, lambda root: button(root, 'Stand-in Game · Resume'), 'the card of the suspended one')
+    done = meanwhile(back, OTHER)
+    press('Stand-in Game · Resume')
+    wait(frame, text('Other Game was resumed, and goes on'), 'that it goes on')
+    time.sleep(1.5)
+    check('and Ferestre does not come up over it', done.is_set() and beats('other') and not beats('standin')
+          and session.active() == 'Other Game', session.active())
+
     in_front('Ferestre')
     press('Stand-in Game · End game')
     wait(frame, text('End Stand-in Game?'), 'the question')
