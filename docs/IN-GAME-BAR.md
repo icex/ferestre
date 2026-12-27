@@ -313,18 +313,19 @@ as the key of a row, never as a text. To try it without an account see
     if that has a Wayland window.
 - On Sway before 1.10, which Ubuntu 24.04 has, there is no Discord. That Sway would
   show it under the bar.
-- Controllers work in the bar with every Proton. A runtime with
-  `input.bar-suppress` keeps them from the game by itself. With another one, such
-  as GE-Proton, the bar takes them from the game while it is open and gives them
-  back once it has closed and their buttons are up. It cannot take a controller
-  that the game reads as raw HID, as some Protons do with PlayStation controllers
-  and with some that are connected over Bluetooth. Such a controller still opens
-  the bar, which then says that you cannot use it in there.
+- Controllers work in the bar with every Proton. Ferestre's runtime newer than
+  11.0.20261223.1 keeps them, and on an X11 session the mouse, from the game by
+  itself. With an older one or another Proton, such as GE-Proton, the bar takes
+  the controllers from the game while it is open and gives them back once it has
+  closed and their buttons are up. It cannot take a controller that the game reads
+  as raw HID, as some Protons do with PlayStation controllers and with some that
+  are connected over Bluetooth. Such a controller still opens the bar, which then
+  says that you cannot use it in there.
 - When Wine from an earlier launch still runs in the game's prefix, Ferestre
-  waits a few seconds for it and never ends it. That launch then counts as one
-  with another runtime.
-- On an X11 session a game with such a runtime also notices the mouse while you
-  use it in the bar: in a game with mouse look the view turns.
+  waits a few seconds for it and never ends it. If it stays, that launch counts
+  as one with an older runtime.
+- With an older runtime or another Proton, a game on an X11 session also notices
+  the mouse while you use it in the bar: in a game with mouse look the view turns.
 - On KDE Plasma the taskbar comes up over a fullscreen game while the bar is
   open.
 - The frame rate comes from a small Vulkan layer. It is not loaded into games
