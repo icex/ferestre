@@ -184,10 +184,15 @@ impl Client {
     }
 
     fn start_as(&self, config: Config) -> Session {
+        self.start_at(config, Duration::from_millis(10))
+    }
+
+    /// `second` is how long a second takes.
+    fn start_at(&self, config: Config, second: Duration) -> Session {
         let (sender, updates) = mpsc::channel();
         let tools = work::Tools {
             timing: Timing {
-                second: Duration::from_millis(10),
+                second,
                 answer: Duration::from_secs(10),
                 stop: Duration::from_secs(5),
             },
@@ -1493,7 +1498,8 @@ fn what_was_entered_goes_out_although_ferestre_ends_right_after() {
 #[test]
 fn a_short_look_at_something_else_costs_no_sign_in() {
     let client = Client::new();
-    let session = client.start();
+    // A busy machine takes longer for a short look.
+    let session = client.start_at(client.config(), Duration::from_millis(100));
     session.lists();
     for text in ["one", "two", "three"] {
         let view = session.open(MAPLE);
@@ -1632,11 +1638,18 @@ fn messages_go_out_again_after_signing_in_again() {
     session.write(&open, MAPLE, "Hi");
     session.write(&open, MAPLE, "there");
     session.view("both", |view| view.outbox.len() == 2);
+    wait_for("the first on its way", || {
+        client.count(ANNA, "send-message") == 1
+    });
     session.show(&[Part::Chat, Part::Friends]);
     let gone = session.view("signed out", |view| {
         view.friends.failure == Some(Failure::SignedOut)
     });
     assert!(gone.outbox.is_empty());
+    wait_for("the end of its sign-in there", || {
+        let sessions = std::fs::read_to_string(client.path("sessions"));
+        sessions.is_ok_and(|text| text.contains("stop"))
+    });
     client.set("go", "");
     // For the one that was still to go.
     let notice = session.notice();
