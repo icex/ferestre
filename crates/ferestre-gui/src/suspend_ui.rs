@@ -4,6 +4,7 @@ use super::*;
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
 use ferestre_core::suspend::{self, Game, Games, State, Suspended, Swap};
+use std::time::Duration;
 
 const LOST: &str = "Like Quick Resume, but lost at a restart, shutdown or sign-out, and when you \
                     close Ferestre. Save first.";
@@ -22,6 +23,15 @@ pub(crate) fn follow(ui: &Ui) {
         return;
     }
     refresh(ui);
+    // Plasma starts this program for a sign-out, and only then.
+    let (begins, ends) = (ui.signing_out.clone(), ui.signing_out.clone());
+    gio::bus_watch_name(
+        gio::BusType::Session,
+        "org.kde.Shutdown",
+        gio::BusNameWatcherFlags::NONE,
+        move |_, _, _| begins.set(true),
+        move |_, _| ends.set(false),
+    );
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         loop {
@@ -53,12 +63,47 @@ pub(crate) fn ended_by_closing(launches: &[Game]) -> Option<(Vec<String>, String
     Some((ids, text))
 }
 
+/// Whether this window closes, or the player is asked about that.
+fn is_leaving(ui: &Ui) -> bool {
+    *ui.closing.borrow() || *ui.close_dialog_open.borrow() || ui.window.application().is_none()
+}
+
+/// Until nothing is being suspended, by anybody, and a change of games is over,
+/// which stops at [`is_leaving`], or has started the other game.
+pub(crate) async fn settled(ui: &Ui) {
+    let is_moving = || ui.model.borrow().launches.iter().any(Game::is_moving);
+    if changes(ui) || is_moving() {
+        ui.toasts
+            .add_toast(toast("A game is being suspended. Please wait."));
+    }
+    loop {
+        let _ = run(ui, |games| {
+            for game in games.all() {
+                let _ = games.finish_suspend(&game.record.id);
+            }
+            Ok(())
+        })
+        .await;
+        if !changes(ui) {
+            return;
+        }
+        glib::timeout_future(Duration::from_millis(100)).await;
+    }
+}
+
+/// Whether games are being suspended or resumed for a title right now.
+fn changes(ui: &Ui) -> bool {
+    let change = ui.change.borrow();
+    let runs = |id: &String| {
+        let there = ui.running.borrow().contains_key(&id.to_ascii_uppercase());
+        there && suspended(&ui.model.borrow(), id).is_none()
+    };
+    change.as_ref().is_some_and(|id| !runs(id))
+}
+
 /// End these launches, but none that was resumed since. Returns whether none of
 /// them is suspended any more, and says so if one is.
 pub(crate) async fn end_to_close(ui: &Ui, ids: Vec<String>) -> bool {
-    if ids.is_empty() {
-        return true;
-    }
     let done = run(ui, move |games| {
         let mut failed = Ok(());
         for game in games.suspended() {
@@ -249,11 +294,8 @@ pub(crate) fn offer(ui: &Ui, product_id: &str) -> Option<Option<String>> {
                 .paths
                 .as_ref()
                 .is_some_and(|paths| settings::suspend_games(paths.config_dir()).unwrap_or(false));
-            let elsewhere = model.recipe_for(product_id).is_some_and(|recipe| {
-                recipe.launch.steam_app_id.is_some() || recipe.launch.epic_app.is_some()
-            });
             on.then(|| {
-                Some(if elsewhere {
+                Some(if is_elsewhere(model, product_id) {
                     "A game that Steam or Epic starts cannot be suspended.".into()
                 } else {
                     "Start the game again to be able to suspend it.".into()
@@ -261,6 +303,13 @@ pub(crate) fn offer(ui: &Ui, product_id: &str) -> Option<Option<String>> {
             })
         }
     }
+}
+
+/// Whether Steam or Epic starts a title.
+fn is_elsewhere(model: &Model, product_id: &str) -> bool {
+    model.recipe_for(product_id).is_some_and(|recipe| {
+        recipe.launch.steam_app_id.is_some() || recipe.launch.epic_app.is_some()
+    })
 }
 
 /// Run `work` on the games off this thread, and draw what came of it.
@@ -275,17 +324,26 @@ async fn run<T: Send + 'static>(
 }
 
 /// Suspend a running title, for `other` if that is to be played, and say if it
-/// could not be. Returns whether it is suspended now.
-async fn suspend_now(ui: &Ui, product_id: &str, other: Option<&str>) -> bool {
+/// could not be. If somebody is doing that already, wait for them. `leaving` is
+/// the launch that is resumed then. Returns whether it is suspended now.
+async fn suspend_now(
+    ui: &Ui,
+    product_id: &str,
+    other: Option<&str>,
+    leaving: Option<String>,
+) -> bool {
     let Some((id, name)) = launch(&ui.model.borrow(), product_id)
         .map(|game| (game.record.id.clone(), game.record.name.clone()))
     else {
         return false;
     };
-    let done = run(ui, move |games| games.suspend(&id, || {})).await;
-    let why = match done {
-        Ok(Suspended::Yes { .. }) => return true,
-        Ok(Suspended::GoesOn) => format!("{name} was resumed, and goes on"),
+    let done = run(ui, move |games| {
+        Ok(games.finish_suspend(&id)?
+            || games.suspend(&id, leaving.as_deref(), || {})? != Suspended::GoesOn)
+    });
+    let why = match done.await {
+        Ok(true) => return true,
+        Ok(false) => format!("{name} was resumed, and goes on"),
         Err(error) => format!("{error:#}"),
     };
     let rest = other.map_or(String::new(), |other| format!(" {other} was not started."));
@@ -296,7 +354,7 @@ async fn suspend_now(ui: &Ui, product_id: &str, other: Option<&str>) -> bool {
 pub(crate) fn suspend_title(ui: &Ui, product_id: &str, name: &str) {
     let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
     glib::spawn_future_local(async move {
-        if suspend_now(&ui, &product_id, None).await {
+        if suspend_now(&ui, &product_id, None, None).await {
             tell_suspended(&ui, &name);
         }
     });
@@ -315,22 +373,34 @@ fn is_on(ui: &Ui) -> bool {
     paths.is_some_and(|paths| settings::suspend_games(paths.config_dir()).unwrap_or(false))
 }
 
-/// The games that run beside this title and can be suspended.
+/// Whether a title is still to be put aside: it runs and can be suspended, or
+/// its memory is being moved, and it goes on if that does not leave enough free.
+fn is_beside(ui: &Ui, product_id: &str) -> bool {
+    let is_moving = || launch(&ui.model.borrow(), product_id).is_some_and(Game::is_moving);
+    can_suspend(ui, product_id) || is_moving()
+}
+
+/// The games that are to be put aside for this title.
 fn others(ui: &Ui, product_id: &str) -> Vec<Game> {
     let mut all = ui.model.borrow().launches.clone();
     all.retain(|game| {
         !game.record.product_id.eq_ignore_ascii_case(product_id)
-            && can_suspend(ui, &game.record.product_id)
+            && is_beside(ui, &game.record.product_id)
     });
     all
 }
 
-/// Whether nothing else is being suspended for a title. It is then said to be
-/// for this one, until [`Way`] is dropped: that takes a second or two, in which
-/// Play can be pressed again.
-fn begin_way(ui: &Ui, product_id: &str) -> Option<Way> {
-    let mut making = ui.making_way.borrow_mut();
-    match &*making {
+/// Begin a change to this title, which is under way until [`Change`] is dropped:
+/// from the press until the title runs. There is one at a time, and none once
+/// the window closes.
+fn begin_change(ui: &Ui, product_id: &str) -> Option<Change> {
+    if is_leaving(ui) {
+        ui.toasts
+            .add_toast(toast("Ferestre is about to close. No game is started."));
+        return None;
+    }
+    let mut change = ui.change.borrow_mut();
+    match &*change {
         Some(for_it) if for_it.eq_ignore_ascii_case(product_id) => None,
         Some(_) => {
             ui.toasts
@@ -338,36 +408,49 @@ fn begin_way(ui: &Ui, product_id: &str) -> Option<Way> {
             None
         }
         None => {
-            *making = Some(product_id.to_string());
-            Some(Way(ui.making_way.clone()))
+            *change = Some(product_id.to_string());
+            Some(Change(ui.change.clone()))
         }
     }
 }
 
-struct Way(Rc<RefCell<Option<String>>>);
+struct Change(Rc<RefCell<Option<String>>>);
 
-impl Drop for Way {
+impl Drop for Change {
     fn drop(&mut self) {
         self.0.take();
     }
 }
 
 /// Suspend these games for another one, without a question, and add them to
-/// `aside`. Returns whether that one can be played.
-async fn make_way(ui: &Ui, running: Vec<Game>, name: &str, aside: &mut Vec<String>) -> bool {
+/// `aside`, but not those that somebody else is suspending. For `leaving` see
+/// [`suspend_now`]. Returns whether that one can be played.
+async fn make_way(
+    ui: &Ui,
+    running: Vec<Game>,
+    name: &str,
+    leaving: Option<&str>,
+    aside: &mut Vec<String>,
+) -> bool {
     for game in running {
         let other = &game.record.product_id;
         // It may have closed meanwhile, or be about to.
-        if !can_suspend(ui, other) {
+        if !is_beside(ui, other) {
             continue;
         }
-        if !suspend_now(ui, other, Some(name)).await {
+        if is_leaving(ui) || !suspend_now(ui, other, Some(name), leaving.map(str::to_string)).await
+        {
             return false;
         }
-        aside.push(game.record.id);
-        tell_suspended(ui, &game.record.name);
+        if !game.is_moving() {
+            aside.push(game.record.id);
+            // Or it goes on right away.
+            if !is_leaving(ui) {
+                tell_suspended(ui, &game.record.name);
+            }
+        }
     }
-    true
+    !is_leaving(ui)
 }
 
 /// Nothing came of the other game: let the ones go on that were suspended for
@@ -388,32 +471,23 @@ async fn go_back(ui: &Ui, aside: Vec<String>) {
     window_activation::present(ui);
 }
 
-/// The games to suspend for a title that is there already. None while no more
-/// can be: both run then.
-fn to_put_aside(ui: &Ui, product_id: &str) -> Vec<Game> {
-    let is_full = games(ui).is_some_and(|games| games.are_full().is_some());
-    match is_on(ui) && !is_full {
-        true => others(ui, product_id),
-        false => Vec::new(),
-    }
-}
-
 /// Bring a running title to the front, and suspend the one that runs beside it
-/// if Settings says so and it can be.
+/// if Settings says so and it can be. Both run while no more can be suspended.
 pub(crate) fn return_to(ui: &Ui, product_id: &str, name: &str) {
-    let running = to_put_aside(ui, product_id);
-    if running.is_empty() {
+    let running = others(ui, product_id);
+    let is_full = games(ui).is_some_and(|games| games.are_full(None).is_some());
+    if running.is_empty() || is_full || !is_on(ui) {
         return window_activation::resume(ui, product_id, name);
     }
-    let Some(way) = begin_way(ui, product_id) else {
+    let Some(change) = begin_change(ui, product_id) else {
         return;
     };
     let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
     glib::spawn_future_local(async move {
-        let _way = way;
+        let _change = change;
         for game in running {
             let other = &game.record.product_id;
-            if can_suspend(&ui, other) && suspend_now(&ui, other, None).await {
+            if is_beside(&ui, other) && suspend_now(&ui, other, None, None).await {
                 tell_suspended(&ui, &game.record.name);
             }
         }
@@ -427,16 +501,19 @@ pub(crate) fn resume_title(ui: &Ui, product_id: &str) {
     let Some(game) = suspended(&ui.model.borrow(), product_id).cloned() else {
         return;
     };
-    let running = to_put_aside(ui, product_id);
-    let Some(way) = begin_way(ui, product_id) else {
+    let mut running = others(ui, product_id);
+    if !is_on(ui) {
+        running.retain(Game::is_moving);
+    }
+    let Some(change) = begin_change(ui, product_id) else {
         return;
     };
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let _way = way;
+        let _change = change;
         let (id, name) = (game.record.id, game.record.name);
         let mut aside = Vec::new();
-        if make_way(&ui, running, &name, &mut aside).await {
+        if make_way(&ui, running, &name, Some(&id), &mut aside).await {
             let Err(error) = run(&ui, move |games| games.resume(&id)).await else {
                 return;
             };
@@ -528,41 +605,57 @@ pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
     if !accounts_allow(ui, product_id) {
         return;
     }
-    let Some(way) = begin_way(ui, product_id) else {
+    let Some(change) = begin_change(ui, product_id) else {
         return;
     };
     let running = others(ui, product_id);
-    let held = (ui.model.borrow().launches.iter()).any(|game| game.state == State::Suspended);
-    if running.is_empty() && !held {
-        start_title(ui, product_id, name);
-        return;
-    }
     let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
     glib::spawn_future_local(async move {
+        let _change = change;
         let mut aside = Vec::new();
-        let go = has_way(&ui, way, running, &name, &mut aside).await;
-        if !go || !start_title(&ui, &product_id, &name) {
+        let go = has_way(&ui, running, &name, &mut aside).await && !is_leaving(&ui);
+        if go && start_title(&ui, &product_id, &name) {
+            until_it_runs(&ui, &product_id).await;
+        } else {
             go_back(&ui, aside).await;
         }
     });
 }
 
+/// Until a title that was just started can be suspended for another, or has
+/// ended.
+async fn until_it_runs(ui: &Ui, product_id: &str) {
+    // Of the others there is no record.
+    if !is_on(ui) || is_elsewhere(&ui.model.borrow(), product_id) {
+        return;
+    }
+    let key = product_id.to_ascii_uppercase();
+    // Its record follows its first process within moments, if there is one.
+    let mut looks = 25;
+    while looks > 0 {
+        glib::timeout_future(Duration::from_millis(200)).await;
+        refresh(ui);
+        let started = launch(&ui.model.borrow(), &key).map(|game| game.state);
+        let Some(ready) = ui.running.borrow().get(&key).map(|launch| launch.ready) else {
+            return;
+        };
+        match started {
+            None | Some(State::Starting) => looks -= i32::from(ready),
+            _ => return,
+        }
+    }
+}
+
 /// Whether a title can start: another one is suspended first if Settings says
 /// so, or else if the player wants that, and one that takes the memory can be
 /// ended. `aside` gets those that were suspended.
-async fn has_way(
-    ui: &Ui,
-    way: Way,
-    mut running: Vec<Game>,
-    name: &str,
-    aside: &mut Vec<String>,
-) -> bool {
-    if is_on(ui) && !make_way(ui, std::mem::take(&mut running), name, aside).await {
+async fn has_way(ui: &Ui, running: Vec<Game>, name: &str, aside: &mut Vec<String>) -> bool {
+    let unasked = |game: &Game| is_on(ui) || game.is_moving();
+    let (unasked, ask): (Vec<Game>, Vec<Game>) = running.into_iter().partition(unasked);
+    if !make_way(ui, unasked, name, None, aside).await {
         return false;
     }
-    // The questions are in the way of another press themselves.
-    drop(way);
-    for game in running {
+    for game in ask {
         let other = &game.record.name;
         let dialog = adw::AlertDialog::new(
             Some(&format!("{other} is running")),
@@ -583,7 +676,9 @@ async fn has_way(
         match answer.as_str() {
             // It may have closed meanwhile, or be about to.
             "suspend" if !can_suspend(ui, other) => {}
-            "suspend" if suspend_now(ui, other, Some(name)).await => aside.push(game.record.id),
+            "suspend" if suspend_now(ui, other, Some(name), None).await => {
+                aside.push(game.record.id)
+            }
             "both" => {}
             _ => return false,
         }

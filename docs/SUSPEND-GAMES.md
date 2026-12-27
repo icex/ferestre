@@ -32,7 +32,10 @@ Closing its window from the taskbar works too: after a few seconds the game wake
 and closes, as it does when it runs.
 
 Closing Ferestre's window ends the suspended games, and what they have not saved is
-lost. Ferestre names them and asks first. If Ferestre crashes or is killed, they stay
+lost. Ferestre names them and asks first. If a game is just being suspended, that is
+finished before it asks. A change to another game is given up: the first one goes on,
+and the other one is not started. The question changes with the games, and goes away
+with the last one. If Ferestre crashes or is killed, they stay
 suspended, and are there again when it is next opened. Up to five games can be
 suspended at a time.
 
@@ -46,10 +49,13 @@ memory, or if nothing starts for another reason that the window knows. For a gam
 [cannot be suspended](#which-games-cannot), or with five suspended already, the bar
 asks as it does without this setting: keep playing, or close the game. Ferestre's
 window starts the other one beside a game that cannot. With five suspended already
-it starts none, and one that you resume there runs beside the first.
+it starts none, but one of the five that you resume there changes places with the
+game that runs. The first game also goes on if the bar cannot open Ferestre's window.
 
-If the memory of the game has not been moved out after two minutes, a change of games
-from the bar is given up, and the game goes on.
+The other game waits until the memory of the first has been moved out. If that takes
+more than two minutes, the change is given up, and the first game goes on. Ferestre's
+window makes one change at a time: until the other game runs, or has ended, it starts
+or resumes no further one and says so.
 
 A game started from a terminal or a shortcut suspends no other; you are told if
 suspended games leave it little memory. If you turn the setting off while a game
@@ -120,7 +126,7 @@ The button is grey then, and says why.
 - Signing out or shutting down ends it too. The desktop asks it to close first and
   wakes it for that, so this takes a few seconds longer, and a game that asks
   whether to save waits for your answer. One that has only an X11 window may be
-  ended without being asked.
+  ended without being asked. Ferestre's window does not ask about its games then.
 - The bar leaves a suspended game, as it does one that has ended, with what is
   pinned over it. A Discord call goes on in its small window. Once the game goes
   on, the bar is there again.

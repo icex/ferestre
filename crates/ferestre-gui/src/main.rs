@@ -511,8 +511,10 @@ struct Ui {
     keep_open: gtk::Button,
     closing: Rc<RefCell<bool>>,
     close_dialog_open: Rc<RefCell<bool>>,
-    /// Closing was confirmed with titles still running.
-    close_while_running: Rc<Cell<bool>>,
+    /// The desktop closes everything, and asks about it itself.
+    signing_out: Rc<Cell<bool>>,
+    /// What a close does to the games was confirmed, for the next one only.
+    close_confirmed: Rc<Cell<bool>>,
     download_control: Rc<RefCell<Option<cancel::DownloadControl>>>,
     /// Product ids whose name has been looked up, so a lookup that came back
     /// with nothing is not repeated on every redraw.
@@ -556,8 +558,8 @@ struct Ui {
     /// waits for that to finish: a copy started meanwhile would be in the
     /// prefix the close is ending.
     closing_titles: Rc<RefCell<std::collections::BTreeSet<String>>>,
-    /// A title that other games are being suspended for.
-    making_way: Rc<RefCell<Option<String>>>,
+    /// The title that the window is changing to: see `suspend_ui::begin_change`.
+    change: Rc<RefCell<Option<String>>>,
     /// Each running launch's stop channel, through which an image view asks
     /// a title in its namespaces to close (see [`stop::Channel`]).
     running_channels: Rc<RefCell<BTreeMap<String, std::sync::Arc<stop::Channel>>>>,
@@ -1017,12 +1019,13 @@ fn build_ui(app: &adw::Application) {
         keep_open: keep_open.clone(),
         closing: Rc::new(RefCell::new(false)),
         close_dialog_open: Rc::new(RefCell::new(false)),
-        close_while_running: Rc::new(Cell::new(false)),
+        signing_out: Rc::default(),
+        close_confirmed: Rc::new(Cell::new(false)),
         download_control: Rc::new(RefCell::new(None)),
         running: Rc::new(RefCell::new(BTreeMap::new())),
         running_servers: Rc::new(RefCell::new(BTreeMap::new())),
         closing_titles: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
-        making_way: Rc::default(),
+        change: Rc::default(),
         running_channels: Rc::new(RefCell::new(BTreeMap::new())),
         asked_names: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
         artwork: Rc::new(RefCell::new(artwork::Queue::default())),
@@ -6894,45 +6897,37 @@ fn report_busy(ui: &Ui) {
     ui.toasts.add_toast(toast(&message));
 }
 
+/// What the player is asked about the games when the window closes.
+#[derive(PartialEq)]
+struct AtClose {
+    text: String,
+    /// The launches that end with the window.
+    ended: Vec<String>,
+}
+
 /// Closing while a title runs is allowed -- the title is its own process and
 /// keeps running -- but it is said first, because the window then cannot stop
 /// it, and a window opened later does not know it is running. Suspended
 /// games are ended, because nothing else shows that they are there.
-fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
-    if ui.close_while_running.get() {
-        return glib::Propagation::Proceed;
+fn at_close(ui: &Ui) -> Option<AtClose> {
+    if ui.signing_out.get() {
+        return None;
     }
-    suspend_ui::refresh(ui);
-    let (suspended, text) = suspend_ui::ended_by_closing(&ui.model.borrow().launches).unzip();
-    let suspended = suspended.unwrap_or_default();
-    let running: Vec<String> = {
-        let model = ui.model.borrow();
-        let running = ui.running.borrow();
-        let running = running.keys().cloned();
-        running
-            .filter(|key| suspend_ui::suspended(&model, key).is_none())
-            .collect()
-    };
-    if running.is_empty() && suspended.is_empty() {
-        return glib::Propagation::Proceed;
-    }
-    if ui.close_dialog_open.replace(true) {
-        return glib::Propagation::Stop;
-    }
-    let names: Vec<String> = {
-        let model = ui.model.borrow();
-        running
-            .iter()
-            .map(|key| {
-                model
-                    .catalog
-                    .get(key)
-                    .map(|p| p.name.clone())
-                    .or_else(|| model.recipe_for(key).map(|r| r.title.name.clone()))
-                    .unwrap_or_else(|| key.clone())
-            })
-            .collect()
-    };
+    let model = ui.model.borrow();
+    let (ended, text) = suspend_ui::ended_by_closing(&model.launches).unzip();
+    let running = ui.running.borrow();
+    let names: Vec<String> = running
+        .keys()
+        .filter(|key| suspend_ui::suspended(&model, key).is_none())
+        .map(|key| {
+            model
+                .catalog
+                .get(key)
+                .map(|p| p.name.clone())
+                .or_else(|| model.recipe_for(key).map(|r| r.title.name.clone()))
+                .unwrap_or_else(|| key.clone())
+        })
+        .collect();
     let running = match names.as_slice() {
         [] => None,
         [one] => Some(format!(
@@ -6945,50 +6940,113 @@ fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
             many.join(", ")
         )),
     };
-    let body: Vec<String> = running.into_iter().chain(text).collect();
-    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), Some(&body.join("\n\n")));
-    dialog.add_response("cancel", "Keep Open");
-    match suspended.len() {
-        0 => dialog.add_response("close", "Close"),
-        1 => dialog.add_response("close", "End Game and Close"),
-        _ => dialog.add_response("close", "End Games and Close"),
+    let text: Vec<String> = running.into_iter().chain(text).collect();
+    (!text.is_empty()).then(|| AtClose {
+        text: text.join("\n\n"),
+        ended: ended.unwrap_or_default(),
+    })
+}
+
+fn confirm_close(ui: &Ui) -> glib::Propagation {
+    suspend_ui::refresh(ui);
+    if at_close(ui).is_none() {
+        return glib::Propagation::Proceed;
     }
-    if !suspended.is_empty() {
-        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+    if ui.close_dialog_open.replace(true) {
+        return glib::Propagation::Stop;
     }
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    let window = ui.window.clone();
     let ui = ui.clone();
-    dialog.connect_response(None, move |_, response| {
+    glib::spawn_future_local(async move {
+        let close = may_close(&ui).await;
         *ui.close_dialog_open.borrow_mut() = false;
-        if response == "close" {
-            let (ui, suspended) = (ui.clone(), suspended.clone());
-            glib::spawn_future_local(async move {
-                if suspend_ui::end_to_close(&ui, suspended).await {
-                    ui.close_while_running.set(true);
-                    ui.window.close();
-                } else if ui.closing.replace(false) {
-                    show_activity(&ui);
-                }
-            });
-        } else if *ui.closing.borrow() {
+        if close {
+            ui.close_confirmed.set(true);
+            ui.window.close();
+        } else if ui.closing.replace(false) {
             // A close that waited for a task, and then for this answer.
-            *ui.closing.borrow_mut() = false;
             show_activity(&ui);
         }
     });
-    dialog.present(Some(&window));
     glib::Propagation::Stop
 }
 
-fn request_close(ui: &Ui) -> glib::Propagation {
-    let Some(what) = ui.busy.borrow().clone() else {
-        return confirm_close_while_running(ui);
-    };
-    if !*ui.wait_on_close.borrow() && ui.download_control.borrow().is_none() {
-        return confirm_close_while_running(ui);
+/// Ask about the games, as they are once nothing is being suspended, and end
+/// the suspended ones. If another one is suspended by then, ask again.
+async fn may_close(ui: &Ui) -> bool {
+    let mut agreed: Option<Vec<String>> = None;
+    loop {
+        suspend_ui::settled(ui).await;
+        let Some(now) = at_close(ui) else {
+            return true;
+        };
+        if agreed.is_some_and(|ids| now.ended.iter().all(|id| ids.contains(id))) {
+            return suspend_ui::end_to_close(ui, now.ended).await;
+        }
+        agreed = ask_to_close(ui, now).await;
+        if agreed.is_none() {
+            return false;
+        }
     }
+}
+
+/// Returns the launches that the player agreed to end. The question follows the
+/// games, and goes away with the last one: at a sign-out the desktop closes
+/// them too.
+async fn ask_to_close(ui: &Ui, now: AtClose) -> Option<Vec<String>> {
+    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), None);
+    dialog.add_responses(&[("cancel", "Keep Open"), ("close", "Close")]);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let show = |dialog: &adw::AlertDialog, now: &AtClose| {
+        dialog.set_body(&now.text);
+        let (label, appearance) = match now.ended.len() {
+            0 => ("Close", adw::ResponseAppearance::Default),
+            1 => ("End Game and Close", adw::ResponseAppearance::Destructive),
+            _ => ("End Games and Close", adw::ResponseAppearance::Destructive),
+        };
+        dialog.set_response_label("close", label);
+        dialog.set_response_appearance("close", appearance);
+    };
+    show(&dialog, &now);
+    let shown = Rc::new(RefCell::new(Some(now)));
+    let follow = glib::spawn_future_local(glib::clone!(
+        #[strong]
+        ui,
+        #[strong]
+        shown,
+        #[strong]
+        dialog,
+        async move {
+            while shown.borrow().is_some() {
+                glib::timeout_future(std::time::Duration::from_millis(300)).await;
+                let now = at_close(&ui);
+                match &now {
+                    Some(now) if shown.borrow().as_ref() != Some(now) => show(&dialog, now),
+                    Some(_) => continue,
+                    None => {}
+                }
+                shown.replace(now);
+            }
+            dialog.force_close();
+        }
+    ));
+    let answer = dialog.choose_future(&ui.window).await;
+    follow.abort();
+    match shown.take() {
+        Some(now) => (answer == "close").then_some(now.ended),
+        None => Some(Vec::new()),
+    }
+}
+
+fn request_close(ui: &Ui) -> glib::Propagation {
+    let confirmed = ui.close_confirmed.replace(false);
+    let holds = *ui.wait_on_close.borrow() || ui.download_control.borrow().is_some();
+    let Some(what) = ui.busy.borrow().clone().filter(|_| holds) else {
+        return match confirmed {
+            true => glib::Propagation::Proceed,
+            false => confirm_close(ui),
+        };
+    };
     if *ui.closing.borrow() || ui.close_dialog_open.replace(true) {
         return glib::Propagation::Stop;
     }

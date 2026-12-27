@@ -130,7 +130,7 @@ impl Holds<'_> {
 
 /// What the bar's Suspend does.
 pub fn from_bar(launch: &Launch) {
-    if let Err(error) = launch.games().suspend(launch.id(), || {}) {
+    if let Err(error) = launch.games().suspend(launch.id(), None, || {}) {
         eprintln!("-- {error:#}");
         let name = launch.record().map_or_else(String::new, |r| r.name);
         notify::desktop(&format!("{name} is not suspended"), &format!("{error:#}."));
@@ -224,7 +224,7 @@ pub fn cmd_suspend(cli: &crate::Cli, title: &str) -> Result<ExitCode> {
     let games = games(&paths);
     let game = launch_of(cli, &paths, &games, title)?;
     let name = &game.record.name;
-    let done = games.suspend(&game.record.id, || {
+    let done = games.suspend(&game.record.id, None, || {
         eprintln!(":: {name} is suspended. Moving its memory out of the way…");
     })?;
     // A second time little is freed: what it did not use stayed out.

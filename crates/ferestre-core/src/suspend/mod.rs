@@ -55,6 +55,9 @@ const ENDS_WITHIN: Duration = Duration::from_secs(5);
 const SETTLES: Duration = Duration::from_millis(300);
 /// A game that ends this soon after it went on may not cope with the pause.
 const COPES_AFTER: u64 = 15;
+/// How long a game's memory may take to be moved out: gigabytes, to a slow disk
+/// perhaps.
+pub const MOVES_WITHIN: Duration = Duration::from_secs(120);
 /// How long one suspend or resume may wait for another.
 const LOCK_WAIT: Duration = Duration::from_secs(15);
 
@@ -123,7 +126,7 @@ pub struct Record {
     /// It stands still, but its memory is still being moved out, and it goes on
     /// if that does not leave enough free.
     #[serde(default)]
-    pub moving: bool,
+    moving: bool,
     /// It was asked to close, and is ended by force if it does not in time. It
     /// must not be suspended any more: it would be killed as it saves.
     #[serde(default)]
@@ -230,6 +233,11 @@ impl Game {
         Game { record, state }
     }
 
+    /// Whether it stands still, but is not put aside yet: it may go on.
+    pub fn is_moving(&self) -> bool {
+        self.state == State::Suspended && self.record.moving
+    }
+
     /// Why it cannot be suspended now, as far as can be told without trying.
     pub fn refusal(&self) -> Option<&str> {
         match self.state {
@@ -302,9 +310,12 @@ impl Games {
         all
     }
 
-    /// Why no more games can be suspended beside those that are.
-    pub fn are_full(&self) -> Option<String> {
-        (self.suspended().len() >= MOST)
+    /// Why no more games can be suspended beside those that are. The launch
+    /// `leaving` is about to be resumed.
+    pub fn are_full(&self, leaving: Option<&str>) -> Option<String> {
+        let mut held = self.suspended();
+        held.retain(|game| Some(game.record.id.as_str()) != leaving);
+        (held.len() >= MOST)
             .then(|| format!("{MOST} games are suspended already. End one of them first"))
     }
 
@@ -383,9 +394,15 @@ impl Games {
 
     /// Suspend the game of launch `id`. `frozen` is called as soon as it stands
     /// still; its memory is moved out after that. If that does not leave enough
-    /// room the game is resumed, and the error says so.
-    pub fn suspend(&self, id: &str, frozen: impl FnOnce()) -> Result<Suspended> {
-        let cgroup = self.freeze(id)?;
+    /// room the game is resumed, and the error says so. For `leaving` see
+    /// [`Games::are_full`].
+    pub fn suspend(
+        &self,
+        id: &str,
+        leaving: Option<&str>,
+        frozen: impl FnOnce(),
+    ) -> Result<Suspended> {
+        let cgroup = self.freeze(id, leaving)?;
         frozen();
         let available = || room::available(Path::new("/proc")).unwrap_or(0);
         let before = available();
@@ -424,26 +441,32 @@ impl Games {
         Ok(true)
     }
 
-    /// Have a game that is not suspended by now go on, so that it is not later
-    /// either. Returns whether it is suspended after all.
-    pub fn give_up(&self, id: &str) -> Result<bool> {
+    /// Wait until a suspend that somebody has begun is over. The game goes on if
+    /// that takes too long. Returns whether it is suspended for good.
+    pub fn finish_suspend(&self, id: &str) -> Result<bool> {
         // A freeze that has begun is over then.
         drop(self.lock()?);
-        match self.get(id) {
-            Some(game) if game.state == State::Suspended && game.record.moving => {
-                self.go_on_behind(id).map(|()| false)
+        let by = Instant::now() + MOVES_WITHIN;
+        loop {
+            match self.get(id) {
+                Some(game) if game.is_moving() && Instant::now() < by => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Some(game) if game.is_moving() => {
+                    return self.go_on_behind(id).map(|()| false);
+                }
+                game => return Ok(game.is_some_and(|game| game.state == State::Suspended)),
             }
-            game => Ok(game.is_some_and(|game| game.state == State::Suspended)),
         }
     }
 
-    fn freeze(&self, id: &str) -> Result<Cgroup> {
+    fn freeze(&self, id: &str, leaving: Option<&str>) -> Result<Cgroup> {
         let _lock = self.lock()?;
         let game = self.get(id).context("There is no such game")?;
         if let Some(why) = game.refusal() {
             bail!("{why}");
         }
-        if let Some(why) = self.are_full() {
+        if let Some(why) = self.are_full(leaving) {
             bail!("{why}");
         }
         let mut record = game.record;

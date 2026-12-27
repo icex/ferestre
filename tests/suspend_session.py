@@ -143,7 +143,9 @@ def outside(options):
         properties = ['Delegate=yes', 'MemoryMax=2G', 'MemorySwapMax=2G', 'CPUWeight=20', 'IOWeight=20',
                       'KillMode=control-group', 'TimeoutStopSec=5',
                       # Another X server in this one removes the desktop's sockets and locks as it ends.
-                      'TemporaryFileSystem=/tmp:mode=1777']
+                      'TemporaryFileSystem=/tmp:mode=1777',
+                      # The player's controllers would steer the windows in here.
+                      'InaccessiblePaths=-/dev/input']
         passed = ['--setenv=' + name for name in ('PATH', 'LANG') if name in os.environ]
         command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
                    f'--unit={unit}', *('--property=' + p for p in properties), *passed, '--',
@@ -205,7 +207,8 @@ class Session:
             'DBUS_SESSION_BUS_ADDRESS': f"unix:path={self.run_dir / 'bus'}",
             'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_SESSION_TYPE': 'wayland', 'LIBGL_ALWAYS_SOFTWARE': '1',
             'GSK_RENDERER': 'cairo', 'GTK_USE_PORTAL': '0', 'GTK_A11Y': 'none', 'QT_LOGGING_RULES': 'js.debug=true',
-            'QT_FORCE_STDERR_LOGGING': '1',
+            'QT_FORCE_STDERR_LOGGING': '1', 'SDL_JOYSTICK_HIDAPI': '0',
+            'SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT': '0xffff/0xffff',
         }
         (root / 'bus.conf').write_text(
             f'<busconfig><type>session</type><listen>{self.env["DBUS_SESSION_BUS_ADDRESS"]}</listen>'

@@ -530,7 +530,14 @@ other one must not start if the first is not suspended after all, nor before its
 memory is out, and the first goes on if the player cancels. It also suspends a game
 just as it is being stopped, starts another while one is still saving, lets one end
 itself after a pause, kills its launch, tries to sign its account out, and closes
-Ferestre with two games suspended.
+Ferestre with two games suspended. One change at a time: Play is pressed while the
+memory of the first game still moves, and the first game is wanted back while the
+other one starts. With five games suspended, one is resumed in place of a sixth that
+runs. The window is also closed in the middle of a change, a game is suspended while
+the close question is there, and the desktop signs out. That is a stand-in for
+Plasma's sign-out: KWin closes the windows, and the test takes the name that Plasma's
+own program has then. The bar also finds that it cannot open the window. Your
+controllers cannot be read in any of these tests. It takes about five minutes.
 
 Everything runs in one unit of your login's systemd, `ferestre-suspend-test-<pid>`,
 with at most 2 GB of memory: a D-Bus session, a systemd user manager of its own,

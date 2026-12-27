@@ -119,7 +119,7 @@ fn a_game_that_cannot_be_suspended_says_why_and_is_left_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let games = games(tmp.path());
     let fails = |id: &str| {
-        let suspended = games.suspend(id, || panic!("it was frozen"));
+        let suspended = games.suspend(id, None, || panic!("it was frozen"));
         format!("{:#}", suspended.unwrap_err())
     };
     assert!(fails(ID).contains("no such game"));

@@ -632,7 +632,7 @@ fn aside_in(paths: &Paths, launch: &Launch) -> Aside {
         // From before the setting was on.
         None => Some("Start it again to be able to suspend it.".into()),
     };
-    match why.or_else(|| Some(games.are_full()? + ".")) {
+    match why.or_else(|| Some(games.are_full(None)? + ".")) {
         Some(why) => Aside::Cannot(why),
         None => Aside::AtOnce,
     }
@@ -660,10 +660,23 @@ pub fn change(
     if let Err(error) = asked {
         eprintln!("ferestre-overlay: playing {product}: {error:#}");
         // The bar has gone with its game.
-        let text = "Ferestre could not be opened. Play it from its window.";
-        notify::desktop("The next game did not start", text);
+        let mut text = "Ferestre could not be opened. Play it from its window.".to_string();
+        if suspend && goes_on(launch) {
+            text += &format!(" {} goes on.", launch.name);
+        }
+        notify::desktop("The next game did not start", &text);
     }
     Ok(())
+}
+
+/// Resume this launch's game, if it is still there.
+fn goes_on(launch: &Launch) -> bool {
+    let Ok(paths) = Paths::from_env() else {
+        return false;
+    };
+    let games = suspend::Games::of(&paths);
+    let game = games.find(&launch.product_id);
+    game.is_some_and(|game| games.resume(&game.record.id).is_ok())
 }
 
 #[cfg(test)]

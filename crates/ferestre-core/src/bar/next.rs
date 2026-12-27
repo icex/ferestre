@@ -18,9 +18,6 @@ use std::ffi::{OsStr, OsString};
 pub const MAKE_ROOM: Duration = Duration::from_secs(30);
 /// How long the running game may take to stand still, after its bar has closed.
 pub const SET_ASIDE: Duration = Duration::from_secs(20);
-/// How long its memory may take to be moved out then: gigabytes, to a slow disk
-/// perhaps.
-const MOVES_WITHIN: Duration = Duration::from_secs(120);
 /// How long the service manager may take to start the window.
 const MANAGER_ANSWER: Duration = Duration::from_secs(5);
 
@@ -73,29 +70,19 @@ impl Overlay {
     }
 }
 
-/// Until the game is suspended for good, or has ended. One that takes too long
-/// goes on.
+/// Until the game is suspended for good, or has ended. It has to stand still
+/// within `limit`.
 fn wait_until_aside(games: &Games, product_id: &str, limit: Duration) -> Result<(), NoRoom> {
-    let mut by = Instant::now() + limit;
-    let mut stands_still = false;
+    let by = Instant::now() + limit;
     loop {
         let Some(game) = games.find(product_id) else {
             return Ok(());
         };
-        match game.state {
-            State::Suspended if !game.record.moving => return Ok(()),
-            State::Suspended if !stands_still => {
-                stands_still = true;
-                by = Instant::now() + MOVES_WITHIN;
-            }
-            State::Suspended => {}
-            // Its window came back, or too little memory was free.
-            _ if stands_still => return Err(NoRoom::NotSuspended),
-            _ => {}
-        }
-        if Instant::now() >= by {
-            return match games.give_up(&game.record.id) {
+        if game.state == State::Suspended || Instant::now() >= by {
+            return match games.finish_suspend(&game.record.id) {
                 Ok(true) => Ok(()),
+                _ if games.find(product_id).is_none() => Ok(()),
+                // Its window came back, or too little memory was free.
                 _ => Err(NoRoom::NotSuspended),
             };
         }
