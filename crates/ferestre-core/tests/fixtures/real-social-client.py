@@ -91,11 +91,11 @@ class Services:
         """In a chat session each request is of another command."""
         if self.command != 'chat-session':
             return self
+        command = {'POST': 'send-message', 'PUT': 'mark-read'}.get(method, 'conversation')
+        rule = fake.rule_for(self.root, self.player, command)
         if method == 'POST':
             asked = {'xuid': re.search(r'xuid\((\d+)\)', address)[1], 'text': body['parts'][0]['text']}
             fake.note(self.root, self.player, 'send-message', asked)
-        command = {'POST': 'send-message', 'PUT': 'mark-read'}.get(method, 'conversation')
-        rule = fake.rule_for(self.root, self.player, command)
         if '/permission/' in address or address.endswith('?maxItems=1'):
             # Before a message: whether it may go, and whether the connection works.
             rule = {}
@@ -281,19 +281,27 @@ def session(root, player, given):
             client.stdin.flush()
         client.stdin.close()
 
-    signal.signal(signal.SIGTERM, lambda *_: client.terminate())
+    signal.signal(signal.SIGTERM, lambda *_: (client.terminate(), fake.tell(root, 'stop')))
     fake.tell(root, 'start')
     threading.Thread(target=hand_on, daemon=True).start()
-    for line in client.stdout:
-        if line.startswith('{'):
-            answer = json.loads(line)
-            rule = fake.rule_for(root, player, answer['command'].removeprefix('social '))
-            if 'refresh_after' in answer and 'refresh_after' in rule:
-                answer['refresh_after'] = rule['refresh_after']
-            try:
-                os.write(sys.stdout.fileno(), (json.dumps(answer, ensure_ascii=False) + '\n').encode())
-            except BrokenPipeError:
-                pass
+
+    def hand_back():
+        for line in client.stdout:
+            if line.startswith('{'):
+                answer = json.loads(line)
+                rule = fake.rule_for(root, player, answer['command'].removeprefix('social '))
+                if 'refresh_after' in answer and 'refresh_after' in rule:
+                    answer['refresh_after'] = rule['refresh_after']
+                try:
+                    os.write(sys.stdout.fileno(), (json.dumps(answer, ensure_ascii=False) + '\n').encode())
+                except BrokenPipeError:
+                    pass
+
+    answers = threading.Thread(target=hand_back, daemon=True)
+    answers.start()
+    # Python handles a signal in this thread, and another one may have got it.
+    while answers.is_alive():
+        answers.join(0.05)
     status = client.wait()
     fake.tell(root, 'end')
     return status
@@ -318,8 +326,9 @@ def main():
     line = sys.stdin.readline() if command in fake.ASK else ''
     with open(root / 'world.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # First, as a test may change it when it sees the note.
+        rule = fake.rule_for(root, player, command)
         fake.note(root, player, command, json.loads(line or '{}'))
-    rule = fake.rule_for(root, player, command)
     time.sleep(rule.get('wait', 0))
     fake.wait_for(root, rule.get('until'))
     if 'raw' in rule:

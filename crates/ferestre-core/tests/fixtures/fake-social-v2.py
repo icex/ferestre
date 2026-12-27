@@ -31,7 +31,8 @@ came in on stdin.
 
 `social chat-session` (capability chat-session-v1) is one process for an open
 chat. What it is asked goes through the same rules and gets the same lines in
-"asked", after one of its own. FOLDER/sessions says when each began and ended.
+"asked", after one of its own. FOLDER/sessions says when each began, got SIGTERM
+and ended.
 As the client does, it finishes what it was given when stdin closes, and only the
 message on its way at SIGTERM.
 
@@ -252,8 +253,9 @@ def one(root, player, command, asked):
     """One call: what it writes, and its exit status."""
     lock = open(root / 'world.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
-    note(root, player, command, asked)
+    # First, as a test may change it when it sees the note.
     rule = rule_for(root, player, command)
+    note(root, player, command, asked)
     if rule.get('wait'):
         fcntl.flock(lock, fcntl.LOCK_UN)
         time.sleep(rule['wait'])
