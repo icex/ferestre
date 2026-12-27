@@ -10,7 +10,7 @@ please do not pass it on.
 | `SHA256SUMS` | checksums of the other files |
 
 Built from Ferestre @FERESTRE@ and client @CLIENT@. GitHub built the runtime in
-run @RUN@, from Proton @PROTON@ and Wine @WINE@.
+run @RUN@ of icex/ferestre, from Proton @PROTON@ and Wine @WINE@.
 
 The commands are for a terminal, one block after the other. If you have set
 `XDG_STATE_HOME`, use that folder in them instead of `~/.local/state`.

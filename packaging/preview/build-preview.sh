@@ -3,33 +3,35 @@
 # its client, and a TEST runtime to go with it. Installs nothing, signs nothing
 # and publishes nothing. packaging/preview/README.md has more.
 #
-#   packaging/preview/build-preview.sh --out DIR --runtime DIR --manifest FILE [options]
+#   packaging/preview/build-preview.sh --out DIR --run ID [options]
 #
 #   --out DIR         a new or empty folder. It gets the AppImage, the archive
 #                     of the test runtime, SHA256SUMS, and INSTALL.md with the
 #                     commands that install the two and undo that
-#   --runtime DIR     the runtime that the Runtime workflow built from the pins,
-#                     unpacked: ferestre-runtime-0.0.<date>+<commit>. It is copied
-#   --manifest FILE   the manifest.json of the same run
+#   --run ID          the run of the Runtime workflow on GitHub that built the
+#                     runtime from this checkout's pins. It is downloaded with gh,
+#                     750 MB, and checked before anything of it is used
 #   --client DIR      checkout of the Xodus client   (default third_party/xodus-cli)
 #   --version V       default: <workspace version>-bar.<date>.g<commit>
 #   --work DIR        sources, downloads and build folders, kept for the next
-#                     run; about 7 GB                (default build/preview)
+#                     run; about 8 GB                (default build/preview)
 #   --remote HOST:DIR build on another machine over ssh, with DIR as its work
-#                     folder. Here only git, ssh and tar are used then
+#                     folder. Here only git, ssh, tar, python3 and gh are
+#                     used then
 #   --jobs N          processors to use              (default 4)
 #
 # The programs are built from commits: what is not committed is left out, and
-# said. The machine that builds needs bash, git, python3 and a local Docker, with
-# 3 GB for the image that things are built in. All building happens in containers,
-# named and tagged after FERESTRE_PREVIEW_PREFIX (default ferestre-preview), as
-# this user, with only the work folder mounted.
+# said. gh has to be signed in to GitHub (gh auth login). The machine that builds
+# needs bash, git, python3 and a local Docker, with 3 GB for the image that things
+# are built in. All building happens in containers, named and tagged after
+# FERESTRE_PREVIEW_PREFIX (default ferestre-preview), as this user, with only the
+# work folder mounted.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 PREFIX=${FERESTRE_PREVIEW_PREFIX:-ferestre-preview}
-OUT='' CLIENT='' RUNTIME='' MANIFEST='' VERSION='' WORK='' REMOTE='' JOBS=4 COLLECTED=0
+OUT='' CLIENT='' RUN='' VERSION='' WORK='' REMOTE='' JOBS=4 COLLECTED=0
 
 step() { echo ":: $*"; }
 warn() { echo "-- $*" >&2; }
@@ -40,22 +42,19 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out)     OUT=${2:?--out needs a folder}; shift 2 ;;
         --client)  CLIENT=${2:?--client needs a folder}; shift 2 ;;
-        --runtime) RUNTIME=${2:?--runtime needs a folder}; shift 2 ;;
-        --manifest) MANIFEST=${2:?--manifest needs a file}; shift 2 ;;
+        --run)     RUN=${2:?--run needs a number}; shift 2 ;;
         --version) VERSION=${2:?--version needs a value}; shift 2 ;;
         --work)    WORK=${2:?--work needs a folder}; shift 2 ;;
         --remote)  REMOTE=${2:?--remote needs HOST:DIR}; shift 2 ;;
         --jobs)    JOBS=${2:?--jobs needs a number}; shift 2 ;;
-        # What --remote runs over there: the sources are in the work folder.
+        # What --remote runs over there: the sources and the runtime are in the work folder.
         --collected) COLLECTED=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
 [ -n "$OUT" ] || die "say where the preview goes: --out DIR"
-[ -f "$RUNTIME/proton" ] || die "say where the unpacked runtime is: --runtime DIR"
-[ -f "$MANIFEST" ] || die "say where the manifest.json of its run is: --manifest FILE"
-RUNTIME=$(cd "$RUNTIME" && pwd)
+[[ $COLLECTED = 1 || $RUN =~ ^[1-9][0-9]*$ ]] || die "say which run of the Runtime workflow built the runtime: --run ID"
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--jobs needs a number, not $JOBS"
 [[ -z $VERSION || $VERSION =~ ^[0-9][A-Za-z0-9.+-]*$ ]] || die "not a version: $VERSION"
 [[ -z $REMOTE || $REMOTE == ?*:/* ]] || die "--remote needs HOST:/a/folder"
@@ -74,6 +73,7 @@ WORK=${WORK:-$REPO/build/preview}
 own_folder "$WORK"
 WORK=$(cd "$WORK" && pwd)
 SOURCES=$WORK/sources
+RECEIVED=$WORK/received
 
 commit_of() { sed -n "s/^$1 //p" "$SOURCES/COMMITS"; }
 
@@ -110,6 +110,10 @@ collect() {
     mkdir "$SOURCES"
     export_commit ferestre "$REPO"
     export_commit client "${CLIENT:-$REPO/third_party/xodus-cli}"
+    step "fetching and checking the runtime of run $RUN"
+    rm -rf "$RECEIVED"
+    python3 -I "$SOURCES/ferestre/packaging/preview/fetch-runtime.py" fetch --run "$RUN" \
+        --sources "$SOURCES/ferestre" --downloads "$WORK/downloads" --into "$RECEIVED"
 }
 
 # --- on another machine ------------------------------------------------------
@@ -119,14 +123,10 @@ build_there() {
     dir=${dir%/}
     there() { ssh "$host" "$(printf '%q ' "$@")"; }
     prepare='mkdir -p "$1" && cd "$1" && { [ -e .ferestre-preview ] || [ -z "$(ls -A)" ]; }'
-    prepare+=' && touch .ferestre-preview && rm -rf sources result received && mkdir received'
+    prepare+=' && touch .ferestre-preview && rm -rf sources result received'
     there bash -c "$prepare" - "$dir" || die "$REMOTE has other files in it, or cannot be used"
-    step "copying the sources to $host"
-    tar -C "$WORK" -cf - sources | there tar -xmf - -C "$dir"
-    step "copying the runtime to $host"
-    tar -C "${RUNTIME%/*}" -cf - "${RUNTIME##*/}" | there tar -xf - -C "$dir/received"
-    there tee "$dir/received/manifest.json" <"$MANIFEST" >/dev/null
-    options+=(--runtime "$dir/received/${RUNTIME##*/}" --manifest "$dir/received/manifest.json")
+    step "copying the sources and the runtime to $host"
+    tar -C "$WORK" -cf - sources received | there tar -xmf - -C "$dir"
     there env "FERESTRE_PREVIEW_PREFIX=$PREFIX" \
         "$dir/sources/ferestre/packaging/preview/build-preview.sh" \
         --work "$dir" --out "$dir/result" "${options[@]}"
@@ -177,28 +177,23 @@ build_appimage() {
 }
 
 build_test_runtime() {
-    local name=${RUNTIME##*/}
-    step "making the test runtime from $name"
+    local archive
+    # Again where it was copied to.
+    (cd "$RECEIVED" && sha256sum --quiet -c SHA256SUMS) || die "the copy of the runtime is damaged"
+    archive=$(echo "$RECEIVED"/ferestre-runtime-*.tar.xz)
+    step "making the test runtime from ${archive##*/}"
     rm -rf "$WORK/runtime"
-    mkdir "$WORK/runtime"
-    cp -a --reflink=auto "$RUNTIME" "$WORK/runtime/"
-    cp "$MANIFEST" "$WORK/manifest.json"
+    python3 -I "$SOURCES/ferestre/packaging/preview/fetch-runtime.py" unpack "$archive" "$WORK/runtime"
     run test-runtime "$IMAGE" none bash -euc '
-        packaging/preview/test-runtime.sh "$WORK/runtime/$1" "$WORK/manifest.json"
+        packaging/preview/test-runtime.sh "$WORK/runtime/$1" "$WORK/received/manifest.json"
         cd "$WORK/runtime"
         tar --sort=name --owner=0 --group=0 --numeric-owner -cf - * |
-            xz -T"$JOBS" -2 >"$WORK/out/ferestre-TEST-bar-input-runtime.tar.xz"' - "$name"
+            xz -T"$JOBS" -2 >"$WORK/out/ferestre-TEST-bar-input-runtime.tar.xz"' - "$(basename "$archive" .tar.xz)"
     rm -rf "$WORK/runtime"
-}
-
-# A field of the runtime's manifest.
-built_from() {
-    python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["inputs"]["components"][sys.argv[2]]["commit"] if sys.argv[2:] else m["run_id"])' \
-        "$WORK/manifest.json" "$@"
 }
 
 build_here() {
-    [ -e "$SOURCES/COMMITS" ] || die "there are no sources in $WORK"
+    [ -e "$SOURCES/COMMITS" ] && [ -e "$RECEIVED/SHA256SUMS" ] || die "there are no sources or no runtime in $WORK"
     mkdir -p "$WORK/logs" "$WORK/build" "$WORK/cargo" "$WORK/cache"
     rm -rf "$WORK/out"
     mkdir "$WORK/out"
@@ -212,10 +207,9 @@ build_here() {
     build_programs
     build_appimage
 
-    sed -e "s|@VERSION@|$VERSION|g" -e "s|@BASE@|${VERSION%%[-+]*}|g" \
-        -e "s|@FERESTRE@|$(commit_of ferestre)|" -e "s|@CLIENT@|$(commit_of client)|" \
-        -e "s|@RUN@|$(built_from)|" -e "s|@PROTON@|$(built_from proton)|" -e "s|@WINE@|$(built_from wine)|" \
-        "$SOURCES/ferestre/packaging/preview/INSTALL.md.in" >"$WORK/out/INSTALL.md"
+    python3 -I "$SOURCES/ferestre/packaging/preview/install-md.py" \
+        "$SOURCES/ferestre/packaging/preview/INSTALL.md.in" "$RECEIVED/manifest.json" \
+        "$VERSION" "$(commit_of ferestre)" "$(commit_of client)" >"$WORK/out/INSTALL.md"
     (cd "$WORK/out" && sha256sum -- * >"$WORK/SHA256SUMS" && mv "$WORK/SHA256SUMS" .)
     cp "$WORK/out"/* "$OUT/"
 }

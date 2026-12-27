@@ -4,9 +4,10 @@
 #
 #   test-runtime.sh RUNTIME MANIFEST     prints the test runtime's folder
 #
-# RUNTIME is renamed to its new name, so it has to be a copy of its own and
-# never an installed one. MANIFEST is the manifest.json of the same run, which
-# has the commits.
+# RUNTIME is what `fetch-runtime.py unpack` wrote, and MANIFEST the manifest.json
+# that its `fetch` put beside the archive: that is where the two are checked, and
+# not here. RUNTIME is renamed to its new name, so it must never be an installed
+# one.
 #
 # The name has no digit on purpose. Ferestre goes by the numbers in a runtime's
 # name (runtime_order in crates/ferestre-core/src/runtime.rs), so any released
