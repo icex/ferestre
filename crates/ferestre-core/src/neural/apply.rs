@@ -470,7 +470,7 @@ fn validated(exe_dir: &Path, allowed: &BTreeSet<String>) -> Result<Option<Backup
         .map(|s| &s.path)
         .chain(manifest.absent.iter())
     {
-        check_name(name, allowed).map_err(&refuse)?;
+        check_name(name, allowed).map_err(refuse)?;
         if !seen.insert(name) {
             return Err(refuse(format!("{name:?} is listed more than once")));
         }
