@@ -360,9 +360,11 @@ def session(root, player):
     threads = [threading.Thread(target=serve, args=(jobs,), daemon=True) for jobs in (sends, others)]
     for thread in threads:
         thread.start()
-    signal.signal(signal.SIGTERM, lambda *_: (ended.set(), sends.put(None)))
+    signal.signal(signal.SIGTERM, lambda *_: (ended.set(), sends.put(None), tell(root, 'stop')))
     threading.Thread(target=take, args=(root, player, sends, others), daemon=True).start()
-    threads[0].join()
+    # Python handles a signal in this thread, and another one may have got it.
+    while threads[0].is_alive():
+        threads[0].join(0.05)
     tell(root, 'end')
     return 0
 
