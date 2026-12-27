@@ -107,7 +107,10 @@ of the client they are there from the next game on.
 Friends' pictures and achievement icons come from Xbox's picture servers,
 without your account, and are kept in `~/.cache/ferestre/bar-pictures`, 128 MB
 at most. The last lists are in `~/.cache/ferestre/bar-lists`, in a folder for
-each Player that only you can read. Signing out of an account in Ferestre
+each Player that only you can read. Names and picture addresses of
+people in your chats and parties who are not friends are there as well: they show
+at once, and are looked up again meanwhile. Whoever was not looked up for 30 days
+is no longer shown. Messages are not kept. Signing out of an account in Ferestre
 deletes its lists and all of the pictures. If you signed out with the client in
 a terminal, they go when Ferestre's window next looks at your accounts. During a
 sign-out the bar asks nothing for that account. If the sign-out fails, its lists
