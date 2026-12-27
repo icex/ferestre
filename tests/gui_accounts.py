@@ -41,14 +41,14 @@ elif command=='add-account':
  if (root/'cancel-login').exists():sys.exit(1)
  if not any(p['id']=='2'*32 for p in profiles['profiles']):
   profiles['profiles'].append({'id':'2'*32,'label':'Player Fixture','signed_in':True,'legacy_saves':False,'save_namespace':'b'*64})
- (root/'profiles.json').write_text(json.dumps(profiles));print('{}')
+ (root/'profiles.new').write_text(json.dumps(profiles));(root/'profiles.new').replace(root/'profiles.json');print('{}')
 elif command=='logout':
  for p in profiles['profiles']:
   if p['id']==profile:p['signed_in']=False
- (root/'profiles.json').write_text(json.dumps(profiles))
+ (root/'profiles.new').write_text(json.dumps(profiles));(root/'profiles.new').replace(root/'profiles.json')
 elif command=='run':
  data={key:os.environ.get(key) for key in ['XODUS_ACCOUNT_PROFILE','XODUS_STORE_PROFILE','XODUS_PLAYER_PROFILE','STEAM_COMPAT_DATA_PATH','XODUS_RUNTIME_DIR']}
- (root/'launched.json').write_text(json.dumps(data))
+ (root/'launched.new').write_text(json.dumps(data));(root/'launched.new').replace(root/'launched.json')
  time.sleep(20)
 else:sys.exit(2)
 '''
@@ -83,9 +83,12 @@ if first:sys.exit(3)
 
 def write(path, text, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    # Whole or not at all: somebody may be reading it.
+    part = path.with_name(path.name + ".new")
+    part.write_text(text)
     if executable:
-        path.chmod(0o755)
+        part.chmod(0o755)
+    part.replace(path)
 
 
 def prepare(home,binary):
