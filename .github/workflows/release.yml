@@ -168,7 +168,11 @@ jobs:
           toolchain: stable
 
       - name: Test
-        run: cargo test --locked --workspace
+        # The tests of bar::social measure short times. They run by themselves, so
+        # that a slow runner does not start all the others' programs meanwhile.
+        run: |
+          cargo test --locked --workspace -- --skip bar::social::
+          cargo test --locked -p ferestre-core --lib bar::social:: -- --test-threads=2
 
   launcher:
     needs: gate

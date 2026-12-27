@@ -355,14 +355,14 @@ fn an_answer_that_makes_no_sense_is_a_bad_response() {
 fn a_wait_xbox_asks_for_is_kept_across_closing_and_other_games() {
     let client = Client::new();
     client.set("list", &error("achievements", "throttled", Some(100)));
-    // 100 of these seconds are 3 s.
-    let second = Duration::from_millis(30);
+    // 100 of these seconds are 10 s.
+    let second = Duration::from_millis(100);
     let started = Instant::now();
     let session = client.start_as(client.config(), second);
     let throttled = |s: &AchievementsState| matches!(s.status, Status::Throttled { .. });
     session.achievements("throttled", throttled);
     client.set("list", &list(false));
-    std::thread::sleep(Duration::from_millis(900));
+    std::thread::sleep(Duration::from_secs(3));
     session.show_achievements(false);
     session.show_achievements(true);
     let state = session.achievements("the wait that is left", throttled);
@@ -378,7 +378,7 @@ fn a_wait_xbox_asks_for_is_kept_across_closing_and_other_games() {
     assert_eq!(client.calls("achievements list"), 1);
     for game in [&session, &other] {
         game.achievements("the list", |s| s.status == Status::Ready);
-        assert!(started.elapsed() >= Duration::from_secs(3), "too soon");
+        assert!(started.elapsed() >= Duration::from_secs(10), "too soon");
     }
     session.finish();
     other.finish();
@@ -423,7 +423,7 @@ fn a_wait_the_watch_was_given_holds_for_the_list() {
         session.achievements("the first read", |s| s.failure == forbidden);
         client.set("list", &list(false));
         let started = Instant::now();
-        let retrying = json!({"event": "retrying", "reason": reason, "in": 200});
+        let retrying = json!({"event": "retrying", "reason": reason, "in": 600});
         client.add_to_watch(&retrying.to_string());
         // What follows it shows that it was read.
         let next = json!({"event": "unlocked", "achievement": achievement("9", true)});
@@ -438,7 +438,7 @@ fn a_wait_the_watch_was_given_holds_for_the_list() {
             assert_eq!(client.calls("achievements list"), 1, "{reason}");
             session.achievements("the list", |s| s.status == Status::Ready);
             let waited = started.elapsed();
-            assert!(waited >= Duration::from_secs(2), "{reason}: {waited:?}");
+            assert!(waited >= Duration::from_secs(6), "{reason}: {waited:?}");
         } else {
             assert_eq!(state.status, Status::Ready, "{reason}");
         }
@@ -522,8 +522,8 @@ fn trying_again_cuts_only_our_own_wait_short() {
 
 #[test]
 fn trying_again_keeps_a_wait_xbox_asked_for() {
-    // 100 of these seconds are 3 s.
-    let second = Duration::from_millis(30);
+    // 100 of these seconds are 10 s.
+    let second = Duration::from_millis(100);
     for failure in [Failure::Throttled, Failure::Unavailable] {
         let client = Client::new();
         let code = serde_json::to_value(failure).unwrap();
@@ -534,7 +534,7 @@ fn trying_again_keeps_a_wait_xbox_asked_for() {
         session.show_achievements(true);
         session.achievements("the failure", |s| s.failure == Some(failure));
         client.set("list", &list(false));
-        std::thread::sleep(Duration::from_millis(600));
+        std::thread::sleep(Duration::from_secs(2));
         session.drain();
         session.social.send(SocialCommand::RefreshAchievements);
         let state = session.achievements("the wait that is left", |_| true);
@@ -550,7 +550,7 @@ fn trying_again_keeps_a_wait_xbox_asked_for() {
         other.achievements("the other game's wait", |s| s.failure == Some(failure));
         assert_eq!(client.calls("achievements list"), 1);
         session.achievements("the list", |s| s.status == Status::Ready);
-        assert!(started.elapsed() >= Duration::from_secs(3), "too soon");
+        assert!(started.elapsed() >= Duration::from_secs(10), "too soon");
         session.finish();
         other.finish();
     }
@@ -1011,8 +1011,8 @@ fn a_quick_restart_asks_xbox_for_nothing_again() {
 
 #[test]
 fn a_wait_xbox_asks_for_is_kept_for_the_next_process() {
-    // 100 of these seconds are 3 s.
-    let second = Duration::from_millis(30);
+    // 100 of these seconds are 10 s.
+    let second = Duration::from_millis(100);
     let client = Client::new();
     client.set("list", &error("achievements", "unavailable", Some(100)));
     let session = client.start_as(client.config(), second);
@@ -1030,7 +1030,7 @@ fn a_wait_xbox_asks_for_is_kept_for_the_next_process() {
     assert_eq!(next.calls("--profile"), 0, "asked too soon");
     session.achievements("the list", |s| s.status == Status::Ready);
     // The clock of the file has whole seconds.
-    assert!(started.elapsed() >= Duration::from_millis(2500), "too soon");
+    assert!(started.elapsed() >= Duration::from_secs(5), "too soon");
     session.finish();
 }
 
