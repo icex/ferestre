@@ -102,7 +102,7 @@
     },
     "xgameruntime": {
       "repository": "https://github.com/icex/xgameruntime.git",
-      "commit": "448829d9d2acd727f2dec99bd374f0cd2533014c",
+      "commit": "388e2e68b2094ddc57a306d295147dac438aef01",
       "upstream": "https://github.com/xodus-gaming/xgameruntime.git",
       "upstream_commit": "64aebcabb8c66121eae25d3bf0ace4b582ebb0da",
       "modified_paths": [
@@ -156,7 +156,7 @@
     },
     "wine": {
       "repository": "https://github.com/icex/wine.git",
-      "commit": "0479ad95f38128abc93e889bf7ba30c555117f0d",
+      "commit": "ee83d7494c95d80720801cc679106661b6ddffdb",
       "upstream": "https://github.com/xodus-gaming/wine.git",
       "upstream_commit": "b1dd32734a34472a28eb5be9922df06e07ac0834",
       "modified_paths": [
@@ -166,6 +166,7 @@
         "dlls/concrt140/details.c",
         "dlls/gameinput/Makefile.in",
         "dlls/gameinput/gameinput.c",
+        "dlls/hidparse.sys/main.c",
         "dlls/kernelbase/Makefile.in",
         "dlls/kernelbase/package.c",
         "dlls/kernelbase/version.c",
@@ -294,12 +295,16 @@
         "tools/bar-input-test/padtest.c",
         "tools/bar-input-test/run.py",
         "tools/bar-input-test/virtual_pad.py",
-        "tools/ferestre/test_desktop_refresh.py"
+        "tools/ferestre/test_desktop_refresh.py",
+        "tools/memory-test/README.md",
+        "tools/memory-test/memory_test.c",
+        "tools/memory-test/run.sh",
+        "tools/memory-test/server.py"
       ]
     },
     "proton": {
       "repository": "https://github.com/icex/Proton-UWP.git",
-      "commit": "4445a21283ef7d472a957a765f736445b7263733",
+      "commit": "a11dcb0e1da5035a3733af54422285be7fe86ac3",
       "upstream": "https://github.com/xodus-gaming/Proton.git",
       "upstream_commit": "7c0b435495814349735c913fde78da906aecea52",
       "modified_paths": [
