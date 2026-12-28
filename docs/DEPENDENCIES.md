@@ -147,7 +147,9 @@ doctor` checks the same directories, in the same order, so it reports nothing
 missing when Steam is found. Steam's `libavformat.so.58` in turn needs
 `libbz2.so.1.0`. Fedora and Bazzite have that library as `libbz2.so.1` only, so
 Steam's FFmpeg did not load there; a runtime with `LICENSE.BZIP2` in its folder
-brings it along. A shell `LD_LIBRARY_PATH` does not count for
+brings it along. Steam's `libavutil.so.56` also needs `libva.so.2` and
+`libvdpau.so.1` from your system. Steam's copy helps with AAC sound, but it has
+no H.264 decoder outside Steam. A shell `LD_LIBRARY_PATH` does not count for
 `ferestre doctor`, because a default launch removes it before starting Proton.
 `ferestre run --steam` keeps it, and a recipe can set its own in `launch.env`;
 Proton searches either one after Steam's and the runtime's directories, and the

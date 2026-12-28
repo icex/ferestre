@@ -22,14 +22,14 @@ requires = ["loader.memfd-main-image"]
 
 [status]
 state = "playable-with-issues"
-summary = "Community report: playable once the runtime can decode the game's VP9 videos, which needs libraries that runtime 11.0.20261223.1 does not bring."
+summary = "Community report: playable. The game's VP9 videos need a runtime newer than 11.0.20261223.1; not yet tried with one."
 last-verified = 2026-12-28
 verified-with = "Issue #89: Ferestre 0.1.37, runtime 11.0.20261223.1 with the libraries linked in by hand and SteamDeck=1, Bazzite with kernel 7.3.9 on a Radeon RX 9070 series card. Not repeated by us."
 
 [[issues]]
 symptom = "\"Failed to Play VP9\", then a crash with runtime error R6025"
-cause = "The runtime's GStreamer plugins for video, libgstvpx.so and libgstlibav.so, need libvpx.so.9 and the FFmpeg 4 libraries. Runtime 11.0.20261223.1 does not bring them, and many distributions no longer have these versions."
-fix = "Use a runtime that brings these libraries. Until there is one, link the 64-bit libvpx.so.9, libavfilter.so.7 with the other FFmpeg 4 libraries that it needs, and libbz2.so.1.0 into the runtime's files/lib/x86_64-linux-gnu folder, as the player who reported it did."
+cause = "The runtime's GStreamer plugins for video, libgstvpx.so and libgstlibav.so, need libvpx.so.9 and the FFmpeg 4 libraries. Runtime 11.0.20261223.1 brings neither, and many distributions no longer have these versions."
+fix = "Use a newer runtime: it has LICENSE.LIBVPX in its folder and brings libvpx.so.9 and libbz2.so.1.0. FFmpeg 4 comes from Steam or a package such as compat-ffmpeg4, and may still be needed if the videos have AAC sound (docs/DEPENDENCIES.md, Video playback)."
 
 [[issues]]
 symptom = "The game freezes while playing, or shows a black screen in Steam's Game Mode"
