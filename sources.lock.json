@@ -299,7 +299,7 @@
     },
     "proton": {
       "repository": "https://github.com/icex/Proton-UWP.git",
-      "commit": "9f0c538f94ca7334d75646b5fe7beb82b0c9db94",
+      "commit": "4445a21283ef7d472a957a765f736445b7263733",
       "upstream": "https://github.com/xodus-gaming/Proton.git",
       "upstream_commit": "7c0b435495814349735c913fde78da906aecea52",
       "modified_paths": [
@@ -307,6 +307,7 @@
         "Makefile.in",
         "configure.sh",
         "contrib/ferestre/Dockerfile.sdk",
+        "dist.LICENSE",
         "dxvk",
         "piper",
         "proton",

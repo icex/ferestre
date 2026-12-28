@@ -123,7 +123,18 @@ press Refresh, or press Sign in or the banner's button.
 
 ## Video playback with current runtimes
 
-The GStreamer libav plugin in runtimes through `11.0.20261013.3` uses the
+A runtime with `LICENSE.LIBVPX` in its folder plays VP8 and VP9 videos with
+Opus or Vorbis sound by itself, in MP4 and WebM files. It uses these libraries
+of your system, which a desktop with sound in games has, 64-bit and, for a
+32-bit game, 32-bit: `libopus.so.0`, `libogg.so.0`, `libvorbis.so.0` and
+`libvorbisenc.so.2` for the sound, and GLib, `libgudev-1.0.so.0`, `libEGL.so.1`,
+`libGL.so.1`, `libgbm.so.1`, `libdrm.so.2` and `libX11` for any video at all.
+Older runtimes also need `libvpx.so.9` from the system.
+
+What is below is for everything else: H.264 video, and also a VP9 video whose
+sound is AAC, which without FFmpeg fails or shows colour bars as a whole.
+
+The GStreamer libav plugin in the runtimes uses the
 FFmpeg 4 ABI (`libavcodec.so.58`, `libavformat.so.58`, `libavfilter.so.7`,
 `libavutil.so.56`). A newer system FFmpeg, including Fedora's
 `libavcodec-freeworld`, does not supply these older library names. Without them,
@@ -133,7 +144,10 @@ A Steam install already provides them. Steam ships these four sonames in
 `ubuntu12_64/video` and `ubuntu12_32/video`, and Proton puts those directories
 first on its library path when Ferestre hands it the Steam install. `ferestre
 doctor` checks the same directories, in the same order, so it reports nothing
-missing when Steam is found. A shell `LD_LIBRARY_PATH` does not count for
+missing when Steam is found. Steam's `libavformat.so.58` in turn needs
+`libbz2.so.1.0`. Fedora and Bazzite have that library as `libbz2.so.1` only, so
+Steam's FFmpeg did not load there; a runtime with `LICENSE.BZIP2` in its folder
+brings it along. A shell `LD_LIBRARY_PATH` does not count for
 `ferestre doctor`, because a default launch removes it before starting Proton.
 `ferestre run --steam` keeps it, and a recipe can set its own in `launch.env`;
 Proton searches either one after Steam's and the runtime's directories, and the
