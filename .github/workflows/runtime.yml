@@ -80,6 +80,7 @@ on:
       - 'titles/capabilities.toml'
       - 'tests/runtime-display-modes.c'
       - 'tests/check-runtime-modes.sh'
+      - 'tests/check_runtime_media.py'
       - '.github/workflows/runtime.yml'
   workflow_dispatch:
     inputs:
@@ -416,6 +417,11 @@ jobs:
           done
           test -s share/default_pfx/drive_c/windows/system32/winewayland.drv
           test -s share/default_pfx/drive_c/windows/syswow64/winewayland.drv
+
+      # A game has only the runtime's libraries and the system's, not the
+      # SDK's: a decoder that needs one the runtime lacks is no decoder.
+      - name: Verify the libraries of the video and audio decoders
+        run: python3 ferestre/tests/check_runtime_media.py tree/dist
 
       # The SDK image the dist was built in is a local extension of the
       # pinned Steam Runtime SDK (Proton's contrib/ferestre/Dockerfile.sdk:
