@@ -60,6 +60,7 @@ for host packages.
 | Wait for completion callbacks | `XGR_WAIT_FOR_ASYNC_CALLBACKS` | Makes a blocking status check also wait for the operation's completion callback. Needs `xgameruntime.async-callback-wait`. |
 | Live Store catalog | `XGR_STORE_CATALOG` | Answers Store product queries with live Microsoft catalog data. Needs `xgameruntime.store-catalog`. |
 | Game files at their real paths | `FERESTRE_IMAGE_VIEW` | **Automatic** follows the title's default. **Always** (`real-path`) presents the licensed game files at their installed paths in a private view. |
+| Act as a Steam Deck | `SteamDeck` | Tells the game that it runs on a Steam Deck. Some games then pick other settings. |
 
 ### Anti-cheat
 
