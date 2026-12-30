@@ -45,12 +45,13 @@ def check_settings_hover(pid,frame):
     box=button.get_component_iface().get_extents(s.Atspi.CoordType.WINDOW)
     origin=s.window_origin(pid)
     s.Atspi.generate_mouse_event(origin[0]+350,origin[1]+80,'abs');time.sleep(.3)
-    normal=pixel_row(pid,button,8,box.height//2,1)[0]
+    # Beside its icon.
+    normal=pixel_row(pid,button,2,box.height//2,1)[0]
     s.Atspi.generate_mouse_event(origin[0]+box.x+box.width//2,origin[1]+box.y+box.height//2,'abs');time.sleep(.3)
-    hovered=pixel_row(pid,button,8,box.height//2,1)[0]
+    hovered=pixel_row(pid,button,2,box.height//2,1)[0]
     s.check(normal!=hovered and hovered==0x30343b,'Settings paints the sidebar mouse hover state')
     s.Atspi.generate_mouse_event(origin[0]+350,origin[1]+80,'abs');time.sleep(.3)
-    s.check(pixel_row(pid,button,8,box.height//2,1)[0]==normal,'Settings clears its hover state when the pointer leaves')
+    s.check(pixel_row(pid,button,2,box.height//2,1)[0]==normal,'Settings clears its hover state when the pointer leaves')
 
 
 def open_bar(runtime):

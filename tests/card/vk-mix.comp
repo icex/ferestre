@@ -1,0 +1,14 @@
+#version 460
+// As mix.s.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer A { uint from[]; };
+layout(set = 0, binding = 1) writeonly buffer B { uint to[]; };
+layout(set = 0, binding = 2) readonly buffer C { uint bound[]; };
+layout(set = 0, binding = 3) readonly buffer D { uint none[]; };
+layout(push_constant) uniform P { uint key, loops; };
+void main() {
+    uint at = gl_GlobalInvocationID.x, window = at & 0xfffffu;
+    uint x = from[at] + bound[window] + none[window];
+    for (uint i = 0; i < loops; i++) { x = (x * 0x9e3779b1u + at) ^ key; x = x << 13 | x >> 19; }
+    to[at] = x;
+}

@@ -1,0 +1,31 @@
+[package]
+name = "ferestre-vram"
+description = "Takes a suspended game's graphics memory out to the disk, and puts it back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+# Encrypts the file. Already here through ureq's rustls.
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# For tests/suspend_vram.py: any one call to the kernel can be made to fail.
+faults = []
+
+[[example]]
+name = "vram_move"
+required-features = ["faults"]
+
+[[example]]
+name = "card_anew"
+required-features = ["faults"]
+
+[dev-dependencies]
+tempfile = "3"

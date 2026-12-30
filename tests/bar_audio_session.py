@@ -141,8 +141,8 @@ def leftover(launch):
 class Control:
     """The program under test, and the states it reported."""
 
-    def __init__(self, program, folder, pid):
-        self.child = spawn([program, folder, str(pid)], stdin=subprocess.PIPE,
+    def __init__(self, program, folder, pid, *more):
+        self.child = spawn([program, folder, str(pid), *more], stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, stderr=quiet("control"), text=True)
         self.lines = queue.Queue()
         self.last = None
@@ -432,6 +432,33 @@ def main():
     check(wait_for(lambda: [s[1] for s in direct()] == [0.5]), f"and controlled {names}")
     control.close()
     end(game)
+    wait_for(lambda: not leftover(OURS), 30)
+    end(ours)
+
+    # A game that is a Linux program, in a sandbox that has its own process
+    # numbers and nothing of the launch's variables. PipeWire has the number the
+    # kernel gives it, PulseAudio's interface only the one it knows itself.
+    sandbox = ["bwrap", "--unshare-all", "--clearenv", "--dev-bind", "/", "/", "--proc", "/proc",
+               "--setenv", "XDG_RUNTIME_DIR", RUN, "--setenv", "HOME", home, "--"]
+    for name, plays in (("pw-cat", ["pw-cat", "-p", "--raw", "--rate", "48000", "--channels", "2",
+                                    "--format", "s16", WORK + "/silence"]),
+                        ("Native", [sys.executable, __file__, "--play", "Native", "game"])):
+        end(music)
+        wait_for(lambda: not of("pw-cat"))
+        ours = launch_process()
+        native = spawn([*sandbox, *plays], env={"FERESTRE_BAR_DIR": folder(OURS)}, stderr=quiet("native"))
+        check(wait_for(lambda: of(name)), f"a game in a sandbox plays, as {name}")
+        time.sleep(1)
+        control = Control(args.control, folder(OURS), ours.pid)
+        check(control.is_("NoMatch"), "where the game is one of Wine's it is another program")
+        control.close()
+        control = Control(args.control, folder(OURS), ours.pid, "native")
+        check(control.is_("Ready"), "where it may be a Linux program it is the game")
+        control.say("volume 0.4")
+        check(wait_for(lambda: of(name) == [(0.4, False)]), "and it is controlled")
+        control.close()
+        end(native)
+        end(ours)
 
     for child in (call, music, other):
         end(child)

@@ -194,7 +194,7 @@ Check the label on the game's tile (**Playable**, **Playable with issues**, **Un
 
 **Home** opens with a carousel of what is running, what you played last, games with updates and Game Pass titles. Below it are quick links, **Jump back in** with your installed games, and shelves of Game Pass and your library; **See all** opens the full list. The search at the top looks through your library and Game Pass.
 
-The sidebar lists recently played games and their status. Turn on **Compact sidebar** in **Settings → Appearance** or the account menu for a narrow rail with count badges and square game artwork. Games running through Ferestre appear first with a green bar beside their cover. Ferestre remembers the choice.
+The sidebar lists recently played games and their status. Press the arrow above **Settings**, or turn on **Compact sidebar** in **Settings → Appearance** or the account menu, for a narrow rail with count badges and square game artwork. Running games have a green bar beside their cover there. Ferestre remembers the choice.
 
 Results such as "Starting…" or a finished install appear together in the bottom-right corner, newest at the bottom. The bell beside your account keeps this session's notifications for any you missed. Behind a dialog the window blurs; it only dims instead when your desktop turns animations off or the graphics are too slow for blur.
 
@@ -205,6 +205,8 @@ Results such as "Starting…" or a finished install appear together in the botto
 To find another player, type a name in the search field and press **Enter** or **Search Xbox for "..."** below your own matches. Choose somebody to see their profile, and **Add friend** there to send a friend request. Nothing is sent to Xbox while you type.
 
 Open a one-to-one chat in **Friends** in Ferestre or with **Chat** in the in-game bar. Type up to 256 characters and press **Enter** or **Send**. Your message is in the chat at once, marked **Sending…** until Xbox has it. If it fails, choose **Send again** or **Take back**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
+
+Ferestre is not an official Xbox app and sends messages with a sign-in that is not registered to Ferestre, so Xbox could restrict an account for it. If you do not want that, write on Xbox's page instead: **Open profile on Xbox.com**, on somebody's profile.
 
 ### Pause or resume a download
 
@@ -226,7 +228,7 @@ During a game the controller's **Xbox/Home** or **PS** button opens the [in-game
 
 ### Use a controller or handheld PC
 
-Use the header's fullscreen button or **F11** to enter the handheld layout. Button hints adapt to Xbox and PlayStation controllers.
+Use the header's fullscreen button or **F11** to enter the handheld layout. Button hints adapt to Xbox and PlayStation controllers. `ferestre.AppImage --fullscreen` opens it that way once, for a shortcut on a TV or handheld; see [more options](docs/DOWNLOADS.md#open-the-window-from-a-command).
 
 | Action | Xbox | PlayStation |
 |---|---|---|
@@ -258,7 +260,7 @@ The bar is experimental and may not work over every game. To do without it, turn
 
 ### Put a game aside and go on later
 
-Turn on **Settings → Suspend games (experimental)** and start the game. **Suspend**, in its card's **More actions** or in the in-game bar, then puts it aside where it is, and **Resume** goes on there. Choosing another game suspends the one that runs, without a question. It is like Quick Resume on an Xbox, but a suspended game is lost at a restart, shutdown or sign-out, and when you close Ferestre, so save first. For now it needs KDE Plasma on Wayland, and games with anti-cheat cannot be suspended. See [Suspend games](docs/SUSPEND-GAMES.md).
+Turn on **Settings → Suspend games (experimental)** and start the game. **Suspend**, in its card's **More actions** or in the in-game bar, then puts it aside where it is, and **Resume** goes on there. Choosing another game suspends the one that runs, without a question. It is like Quick Resume on an Xbox, but a suspended game is lost at a restart, shutdown or sign-out. You are warned before that, but save first. You can close Ferestre and keep the game suspended. For now it needs KDE Plasma on Wayland, and games with anti-cheat cannot be suspended. See [Suspend games](docs/SUSPEND-GAMES.md).
 
 ### Update Ferestre and its runtime
 
@@ -370,7 +372,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Releasing](docs/RELEASING.md) | Release builds and signing |
 | [Debugging notes](notes/) | Technical investigations |
 
-Current releases: **[Ferestre 0.1.37](https://github.com/icex/ferestre/releases/tag/v0.1.37)** and **[runtime 11.0.20261223.1](https://github.com/icex/ferestre/releases/tag/runtime-11.0.20261223.1)**. Read the [0.1.37](docs/RELEASE-0.1.37.md), [0.1.36](docs/RELEASE-0.1.36.md), [0.1.35](docs/RELEASE-0.1.35.md), [0.1.34](docs/RELEASE-0.1.34.md), [0.1.33](docs/RELEASE-0.1.33.md), [0.1.32](docs/RELEASE-0.1.32.md), [0.1.30](docs/RELEASE-0.1.30.md), [0.1.29](docs/RELEASE-0.1.29.md) and [0.1.27](docs/RELEASE-0.1.27.md) release notes for tested scope.
+Current releases: **[Ferestre 0.2.0](https://github.com/icex/ferestre/releases/tag/v0.2.0)** and **[runtime 11.0.TODO.1](https://github.com/icex/ferestre/releases/tag/runtime-11.0.TODO.1)**. Read the [0.2.0](docs/RELEASE-0.2.0.md), [0.1.37](docs/RELEASE-0.1.37.md), [0.1.36](docs/RELEASE-0.1.36.md), [0.1.35](docs/RELEASE-0.1.35.md), [0.1.34](docs/RELEASE-0.1.34.md), [0.1.33](docs/RELEASE-0.1.33.md), [0.1.32](docs/RELEASE-0.1.32.md), [0.1.30](docs/RELEASE-0.1.30.md), [0.1.29](docs/RELEASE-0.1.29.md) and [0.1.27](docs/RELEASE-0.1.27.md) release notes for tested scope.
 
 ## About the project
 

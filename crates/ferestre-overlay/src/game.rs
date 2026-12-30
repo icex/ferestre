@@ -3,13 +3,14 @@
 //! Wine's windows are X11 windows, unless it uses its Wayland driver or runs in
 //! Gamescope: see [`crate::windows`] for those. So one lookup serves both
 //! display methods. The active window is accepted only if the process behind it
-//! carries this launch's directory in its environment. Anything less certain
-//! means the panel does not open.
+//! carries this launch's directory in its environment, or, for a game that is a
+//! Linux program, descends from one that does. Anything less certain means the
+//! panel does not open.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::res::{self, ConnectionExt as _};
@@ -100,6 +101,22 @@ pub struct GameWindow {
     pub visible: Rect,
     /// The folder of the launch it belongs to.
     pub folder: PathBuf,
+    /// See [`ferestre_core::bar::Launch::native`].
+    pub may_be_native: bool,
+    pub program: Program,
+}
+
+/// What the program of a game's window is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// Run by the launch's own Wine, or shown through Gamescope.
+    Wine,
+    /// Anything else that a recipe's wrapper runs. The launch's Wine does not
+    /// keep the pads from it, and does not ask it to close.
+    Native {
+        /// Nothing of the launch's environment has reached it.
+        sandboxed: bool,
+    },
 }
 
 pub struct Lookup {
@@ -113,6 +130,7 @@ pub struct Lookup {
     wm_state: Atom,
     protocols: Atom,
     take_focus: Atom,
+    delete_window: Atom,
     /// Whether this X server runs inside a Wayland compositor.
     pub nested: bool,
 }
@@ -128,6 +146,7 @@ impl Lookup {
         let (wm_state, client_list) = (atom(b"WM_STATE")?, atom(b"_NET_CLIENT_LIST")?);
         let current_desktop = atom(b"_NET_CURRENT_DESKTOP")?;
         let desktop = atom(b"_NET_WM_DESKTOP")?;
+        let delete_window = atom(b"WM_DELETE_WINDOW")?;
         let nested = conn.query_extension(b"XWAYLAND")?.reply()?.present;
         Ok(Lookup {
             conn,
@@ -140,6 +159,7 @@ impl Lookup {
             wm_state,
             protocols,
             take_focus,
+            delete_window,
             nested,
         })
     }
@@ -161,7 +181,7 @@ impl Lookup {
     }
 
     /// The programs' windows, also those that are not on screen.
-    fn clients(&self) -> Result<Vec<Window>> {
+    pub fn clients(&self) -> Result<Vec<Window>> {
         let (list, any) = (self.client_list, AtomEnum::WINDOW);
         let reply = self
             .conn
@@ -170,11 +190,11 @@ impl Lookup {
         Ok(reply.value32().map(Iterator::collect).unwrap_or_default())
     }
 
-    /// The largest window of the launch with this directory.
-    pub fn window_of(&self, bar_dir: &Path) -> Option<Window> {
+    /// The largest window whose process is the game's.
+    pub fn window_of(&self, is_its: impl Fn(Window, u32) -> bool) -> Option<Window> {
         let is_its = |window: &Window| {
             let pid = self.pid(*window).ok().flatten();
-            pid.is_some_and(|pid| belongs_to(Path::new("/proc"), pid, bar_dir))
+            pid.is_some_and(|pid| is_its(*window, pid))
         };
         let own = self.clients().ok()?.into_iter().filter(is_its);
         own.max_by_key(|window| self.rect(*window).map_or(0, Rect::area))
@@ -214,26 +234,33 @@ impl Lookup {
         Ok((id, pid))
     }
 
-    /// The active window, if it belongs to the launch with this directory.
-    pub fn active_game(&self, bar_dir: &Path) -> Result<GameWindow> {
-        let (id, pid) = self.active_process()?;
-        if !belongs_to(Path::new("/proc"), pid, bar_dir) {
-            bail!("the active window is not this game's");
+    /// The output the window is on, and its part there.
+    pub fn place(&self, window: Window) -> Result<(Output, Rect)> {
+        output_of(self.rect(window)?, &self.outputs()?).context("the game is on no output")
+    }
+
+    /// Asks the window to close, as its title bar does. False if it does not
+    /// know the question: there is no other way that ends nothing by force.
+    pub fn close(&self, window: Window) -> Result<bool> {
+        let atoms = self
+            .conn
+            .get_property(false, window, self.protocols, AtomEnum::ATOM, 0, 64)?
+            .reply()?;
+        let mut known = atoms.value32().into_iter().flatten();
+        if !known.any(|atom| atom == self.delete_window) {
+            return Ok(false);
         }
-        let window = self.rect(id)?;
-        let (output, visible) =
-            output_of(window, &self.outputs()?).context("the game is on no output")?;
-        Ok(GameWindow {
-            id: WindowId::X11(id),
-            output,
-            visible,
-            folder: bar_dir.into(),
-        })
+        let data = [self.delete_window, x11rb::CURRENT_TIME, 0, 0, 0];
+        let message = ClientMessageEvent::new(32, window, self.protocols, data);
+        self.conn
+            .send_event(false, window, EventMask::NO_EVENT, message)?;
+        self.conn.flush()?;
+        Ok(true)
     }
 
     /// The server knows which process a window's connection came from. The
     /// property is only that process's word, so it comes second.
-    fn pid(&self, window: Window) -> Result<Option<u32>> {
+    pub fn pid(&self, window: Window) -> Result<Option<u32>> {
         let spec = res::ClientIdSpec {
             client: window,
             mask: res::ClientIdMask::LOCAL_CLIENT_PID,
@@ -499,18 +526,6 @@ impl Lookup {
     }
 }
 
-/// Whether a process was started with this launch's directory. Another user's
-/// process cannot be read, and so never matches.
-pub fn belongs_to(proc: &Path, pid: u32, bar_dir: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(environ) = std::fs::read(proc.join(pid.to_string()).join("environ")) else {
-        return false;
-    };
-    environ.split(|byte| *byte == 0).any(|entry| {
-        entry.strip_prefix(b"FERESTRE_BAR_DIR=") == Some(bar_dir.as_os_str().as_bytes())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,21 +570,5 @@ mod tests {
             pixels.convert(rect(1480, 100, 400, 300), logical),
             rect(740, 50, 200, 150)
         );
-    }
-
-    #[test]
-    fn only_this_launch_matches() {
-        let root = std::env::temp_dir().join(format!("overlay-proc-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("42")).unwrap();
-        std::fs::write(
-            root.join("42/environ"),
-            b"HOME=/x\0FERESTRE_BAR_DIR=/run/bar/a\0",
-        )
-        .unwrap();
-        assert!(belongs_to(&root, 42, Path::new("/run/bar/a")));
-        assert!(!belongs_to(&root, 42, Path::new("/run/bar")));
-        assert!(!belongs_to(&root, 42, Path::new("/run/bar/ab")));
-        assert!(!belongs_to(&root, 43, Path::new("/run/bar/a")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

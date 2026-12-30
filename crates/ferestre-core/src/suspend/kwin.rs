@@ -3,10 +3,12 @@
 //! A game must not see that it is minimised. Under X11 some do not bear it:
 //! Wine maps Stardew Valley's window again, so that it comes back at once, and
 //! Minecraft for Windows stays black after it. So the game first only loses the
-//! focus, which makes it let go of the pointer. Then it is frozen, and only then
+//! focus, which makes it let go of the pointer. Then it is stopped, and only then
 //! minimised, at once: KWin disconnects a Wayland window that does not read what
-//! the pointer does over it, and the game is lost with it. Going on is the same
-//! backwards: its windows are back before it runs.
+//! the pointer does over it, and the game is lost with it, with a fast mouse after
+//! some 5 seconds. Its graphics memory can take as long, so it is moved while no
+//! window is there. Going on is the same backwards: its windows are back before it
+//! runs, but only just.
 //!
 //! A script is put into KWin before the freeze, and stays there, that thaws the game when the player brings one of its
 //! windows back from the taskbar, whether Ferestre runs or not. It does the same
@@ -35,7 +37,7 @@ const SCRIPTING: &str = "org.kde.kwin.Scripting";
 const ANSWER: Duration = Duration::from_secs(3);
 /// More scripts than anybody has.
 const FILLERS: usize = 100;
-/// How often [`follow_focus`] looks whether it is over.
+/// How often [`follow`] looks whether it is over.
 const LOOKS: Duration = Duration::from_millis(200);
 
 /// What became of the focus.
@@ -59,13 +61,56 @@ pub fn ask_kwin(name: &str, source: &str) -> Result<String> {
 /// Tell `heard` which window of the desktop has the focus, now and whenever
 /// that changes, until `over`. `name` must be new. Fails on another desktop.
 pub fn follow_focus(name: &str, over: &AtomicBool, mut heard: impl FnMut(Focus)) -> Result<()> {
+    follow(name, FOLLOW, over, |text| {
+        heard(serde_json::from_str(text)?);
+        Ok(())
+    })
+}
+
+/// Leave a script in KWin until `over`, and pass on what it tells. `name` must
+/// be new. Fails on another desktop.
+pub fn follow(
+    name: &str,
+    source: &str,
+    over: &AtomicBool,
+    mut heard: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
     let dir = scripts_dir()?;
     let mut kwin = Kwin::connect(&dir, name)?;
     kwin.pid().context("this desktop is not KWin")?;
-    let mut end = kwin.run(name, FOLLOW);
+    let mut end = kwin.run(name, source);
     while end.is_ok() && !over.load(Ordering::Relaxed) {
         match kwin.bus.wait_for_call("Answer", LOOKS) {
-            Ok(text) => heard(serde_json::from_str(&text)?),
+            Ok(text) => end = heard(&text),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
+            Err(e) => end = Err(e.into()),
+        }
+    }
+    kwin.forget();
+    end
+}
+
+/// Take a script away that [`follow`] left, as it was killed.
+pub fn forget_script(name: &str) {
+    if let Ok(mut kwin) = Kwin::connect(Path::new(""), name) {
+        kwin.forget();
+    }
+}
+
+/// Wait until the last window of `pids` closes, or `over`. `unit` is the game's scope.
+/// Returns whether one did. Fails on another desktop.
+pub(super) fn wait_for_close(
+    dir: &Path,
+    unit: &str,
+    pids: &[u32],
+    over: impl Fn() -> bool,
+) -> Result<bool> {
+    let name = format!("{unit}-closes");
+    let mut kwin = Kwin::connect(dir, &name)?;
+    let mut end = kwin.run(&name, &closes(pids)).map(|()| false);
+    while matches!(end, Ok(false)) && !over() {
+        match kwin.bus.wait_for_call("Answer", LOOKS) {
+            Ok(_) => end = Ok(true),
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
             Err(e) => end = Err(e.into()),
         }
@@ -115,9 +160,19 @@ impl<'a> Kwin<'a> {
 
     /// Whose the windows of `pids` are. Fails while there is none.
     pub(super) fn owners(&mut self, pids: &[u32]) -> Result<Vec<u32>> {
-        let owners: Vec<u32> = serde_json::from_str(&self.ask("look", &owners(pids))?)?;
+        let owners = self.owners_if_any(pids)?;
         ensure!(!owners.is_empty(), "its window is not there yet");
         Ok(owners)
+    }
+
+    /// The same, or nobody.
+    pub(super) fn owners_if_any(&mut self, pids: &[u32]) -> Result<Vec<u32>> {
+        Ok(serde_json::from_str(&self.ask("look", &owners(pids))?)?)
+    }
+
+    /// Close the windows of `pids`, as their own button does. Whether there is any.
+    pub(super) fn close(&mut self, pids: &[u32]) -> Result<bool> {
+        Ok(self.ask("close", &close(pids))? == "asked")
     }
 
     /// Take the focus from the windows of `pids`, as another window would.
@@ -134,10 +189,11 @@ impl<'a> Kwin<'a> {
     }
 
     /// Minimise the windows of `pids`, which stand still. Nothing is changed if
-    /// one of them does not go. Returns the window that was given the focus
-    /// then, by KWin's id, or an empty string.
-    pub(super) fn hide(&mut self, pids: &[u32]) -> Result<String> {
-        let said = self.ask("hide", &hide(pids))?;
+    /// one of them does not go, or there are none. Returns the window that was
+    /// given the focus then, which is none of `game`'s, by KWin's id, or an empty
+    /// string.
+    pub(super) fn hide(&mut self, pids: &[u32], game: &[u32]) -> Result<String> {
+        let said = self.ask("hide", &hide(pids, game))?;
         let next = said.strip_prefix("hidden ");
         Ok(next.context("its window cannot be minimised")?.to_string())
     }
@@ -145,6 +201,16 @@ impl<'a> Kwin<'a> {
     /// Whether every window of `pids` is minimised.
     pub(super) fn are_hidden(&mut self, pids: &[u32]) -> Result<bool> {
         Ok(self.ask("look", &are_hidden(pids))? == "hidden")
+    }
+
+    /// Whether KWin waits for one of the windows of `pids` to close: see `watch`.
+    pub(super) fn are_to_close(&mut self, pids: &[u32]) -> Result<bool> {
+        Ok(self.ask("look", &are_to_close(pids))? == "close")
+    }
+
+    /// Whether the player is in a window of `pids`.
+    pub(super) fn are_in_front(&mut self, pids: &[u32]) -> Result<bool> {
+        Ok(self.ask("front", &are_in_front(pids))? == "front")
     }
 
     /// Bring the windows of `pids` back, the last used one in front unless one
@@ -299,6 +365,17 @@ tell(JSON.stringify(there.map(w => w.pid)));
     )
 }
 
+fn close(pids: &[u32]) -> String {
+    format!(
+        "{}{}",
+        windows(pids),
+        "\
+for (const w of windows) w.closeWindow();
+tell(windows.length ? 'asked' : 'none');
+"
+    )
+}
+
 fn leave(pids: &[u32]) -> String {
     format!(
         "{}{}",
@@ -361,10 +438,11 @@ tell('watches');
     )
 }
 
-fn hide(pids: &[u32]) -> String {
+fn hide(pids: &[u32], game: &[u32]) -> String {
     format!(
-        "{}{}",
+        "{}const game = {};\n{}",
         windows(pids),
+        serde_json::to_string(game).unwrap(),
         "\
 // Or the next of its windows would be activated, which wakes it.
 if (windows.includes(workspace.activeWindow)) workspace.activeWindow = null;
@@ -376,9 +454,9 @@ if (!windows.every(w => w.minimized)) {
 } else {
     // What the player sees now has the focus, as after any minimising.
     let next = null;
-    if (!workspace.activeWindow) {
+    if (windows.length && !workspace.activeWindow) {
         next = Array.from(workspace.stackingOrder).filter(w => w.normalWindow && !w.minimized
-            && (!w.desktops.length || w.desktops.includes(workspace.currentDesktop))).pop();
+            && !game.includes(w.pid) && (!w.desktops.length || w.desktops.includes(workspace.currentDesktop))).pop();
         if (next) workspace.activeWindow = next;
     }
     tell('hidden ' + (next ? next.internalId : ''));
@@ -387,9 +465,39 @@ if (!windows.every(w => w.minimized)) {
     )
 }
 
+/// Tells when the last of the windows has closed.
+fn closes(pids: &[u32]) -> String {
+    format!(
+        "{}{}",
+        windows(pids),
+        "\
+let left = windows.length;
+const follow = w => w.closed.connect(() => { if (!--left) tell('closed'); });
+windows.forEach(follow);
+workspace.windowAdded.connect(w => {
+    if (pids.includes(w.pid) && (w.normalWindow || w.dialog)) { left++; follow(w); }
+});
+"
+    )
+}
+
 fn are_hidden(pids: &[u32]) -> String {
     format!(
         "{}tell(windows.every(w => w.minimized) ? 'hidden' : 'stays');\n",
+        windows(pids)
+    )
+}
+
+fn are_to_close(pids: &[u32]) -> String {
+    format!(
+        "{}tell(windows.some(w => w.unresponsive) ? 'close' : 'stays');\n",
+        windows(pids)
+    )
+}
+
+fn are_in_front(pids: &[u32]) -> String {
+    format!(
+        "{}tell(windows.includes(workspace.activeWindow) ? 'front' : 'behind');\n",
         windows(pids)
     )
 }

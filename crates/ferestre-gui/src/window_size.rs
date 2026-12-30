@@ -68,8 +68,15 @@ pub(crate) fn install(ui: &Ui) {
         })
     };
     fit(window);
-    if handheld::read_preference(ui, "maximized") == Some(true) {
-        window.maximize();
+    match start::opens(start::Screen::Maximized) {
+        Some(true) => start::show(window, start::Screen::Maximized),
+        // It is what comes after full screen.
+        _ if start::opens(start::Screen::Windowed) != Some(true)
+            && handheld::read_preference(ui, "maximized") == Some(true) =>
+        {
+            window.maximize()
+        }
+        _ => {}
     }
 
     let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
@@ -106,7 +113,7 @@ pub(crate) fn install(ui: &Ui) {
     }
     let max_ui = ui.clone();
     window.connect_maximized_notify(move |window| {
-        if !window.is_fullscreen() {
+        if start::is_maximized_theirs(window.is_maximized()) && !window.is_fullscreen() {
             save(
                 &max_ui,
                 "maximized",

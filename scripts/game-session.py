@@ -241,7 +241,10 @@ def selection(env, runtime, screen, gamescope_available):
     # Only a tested recipe or a deliberate Ferestre opt-in selects native
     # Wayland; automatic launches retain XWayland.
     # The screen can also come from xrandr, on a desktop without Wayland.
-    opted_in = env.get('FERESTRE_NATIVE_WAYLAND') == '1' and bool(env.get('WAYLAND_DISPLAY'))
+    # A game that is to be kept over a restart needs such a window too (crates/ferestre-core/
+    # src/suspend/restart.rs). Nobody chose that for this game, so it turns no HDR on.
+    chosen = env.get('FERESTRE_NATIVE_WAYLAND') == '1'
+    opted_in = (chosen or env.get('FERESTRE_KEPT_WINDOW') == '1') and bool(env.get('WAYLAND_DISPLAY'))
     native = opted_in and screen is not None and driver is not None
     # Older drivers use Wine's DPI for the Wayland viewport. On a scaled
     # desktop this enlarges/crops child rendering surfaces. Preserve XWayland
@@ -312,7 +315,7 @@ def selection(env, runtime, screen, gamescope_available):
                         if name not in specified]
             result['WINEDLLOVERRIDES'] = ';'.join(filter(None, [overrides, *defaults]))
             result.pop('DISPLAY', None)
-    if hdr and ((use_gamescope and env.get('FERESTRE_GAMESCOPE') == '1') or (native and native_hdr(driver))):
+    if hdr and ((use_gamescope and env.get('FERESTRE_GAMESCOPE') == '1') or (native and chosen and native_hdr(driver))):
         for key in ('PROTON_ENABLE_HDR', 'DXVK_HDR'):
             if key not in policy:
                 result[key] = '1'

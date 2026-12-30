@@ -73,11 +73,32 @@ fn awaited() -> libc::sigset_t {
     }
 }
 
+/// Takes note of the ended processes that became this one's: the sandbox of a
+/// page leaves some whenever the page's process ends. They would stay in the
+/// process table until the chat ends.
+fn reap_others(view: u32) {
+    loop {
+        // Safety: `about` is only read after the call filled it in, and stays
+        // zero if nothing has ended.
+        let mut about: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let look = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let failed = unsafe { libc::waitid(libc::P_ALL, 0, &mut about, look) } != 0;
+        let process = unsafe { about.si_pid() };
+        // The window's own end is for the caller.
+        if failed || process == 0 || process as u32 == view {
+            return;
+        }
+        // Safety: this one has ended, so the call does not wait.
+        unsafe { libc::waitpid(process, std::ptr::null_mut(), libc::WNOHANG) };
+    }
+}
+
 /// Waits for the window's end. Whoever ends this program ends the window too,
 /// also one that hangs and can't be asked.
 fn wait_for(view: &mut Child, signals: &libc::sigset_t) -> std::io::Result<ExitStatus> {
     let mut deadline: Option<Instant> = None;
     loop {
+        reap_others(view.id());
         if let Some(status) = view.try_wait()? {
             return Ok(status);
         }
@@ -232,6 +253,41 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processes_left_behind_do_not_stay_as_zombies() {
+        // Safety: this test program has no other children.
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
+        let mut view = Command::new("sh")
+            .args([
+                "-c",
+                "for _ in 1 2 3; do (sleep 0.1 & echo $!); done; exec sleep 5",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut left = [0; 256];
+        let mut said = view.stdout.take().unwrap();
+        let mut text = String::new();
+        while text.lines().count() < 3 || !text.ends_with('\n') {
+            let length = said.read(&mut left).unwrap();
+            text.push_str(std::str::from_utf8(&left[..length]).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let there = || {
+            text.lines()
+                .filter(|id| std::path::Path::new(&format!("/proc/{id}")).exists())
+                .count()
+        };
+        assert_eq!(there(), 3, "the stand-in left no zombies");
+        reap_others(view.id());
+        assert_eq!(there(), 0);
+        // The window itself, also once it has ended, is left to its owner.
+        view.kill().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        reap_others(view.id());
+        assert!(view.try_wait().unwrap().is_some());
+    }
 
     #[test]
     fn the_last_notice_counts() {

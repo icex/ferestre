@@ -130,7 +130,8 @@ impl InstallMount {
     }
 }
 
-fn mount_directory(path: &Path) -> io::Result<(fs::File, u64)> {
+/// The folder, and the number of the mount it is on.
+pub(crate) fn mount_directory(path: &Path) -> io::Result<(fs::File, u64)> {
     let directory = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_DIRECTORY)

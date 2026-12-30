@@ -13,11 +13,17 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 anyhow.workspace = true
+ferestre-room = { path = "../ferestre-room" }
+ferestre-vram = { path = "../ferestre-vram" }
 sha2 = "0.10"
+x11rb = { version = "0.13", features = ["res"] }
 # Verifies the minisign signatures release CI puts beside downloaded artefacts
 # (see src/signing.rs). No dependencies of its own.
 minisign-verify = "0.3"
 ureq.workspace = true
+# A game's picture is made a square icon with these: see src/taskbar/art.rs.
+png = "0.18"
+jpeg-decoder = { version = "0.3", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Only for `signing::testing`, which signs with a throwaway key in tests.
 # No dependencies of its own without its default features.

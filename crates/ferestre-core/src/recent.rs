@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// How many titles the list shows. More only when more than that run.
+/// How many titles the list shows. More only when more than that run or are
+/// suspended.
 pub const LIMIT: usize = 10;
 
 /// One title of the list.
@@ -110,30 +111,50 @@ impl State {
 }
 
 /// A title's place in the list: a pinned one first, then the one played last,
-/// then by name.
+/// then by name. A suspended one is always on the list, but at its usual place.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     pinned: Reverse<bool>,
     played: Reverse<Option<SystemTime>>,
     name: String,
+    suspended: bool,
 }
 
 impl Place {
-    /// None for a title that is not on the list: never played, and not pinned.
-    pub fn new(pinned: bool, played: Option<SystemTime>, name: &str) -> Option<Place> {
-        (pinned || played.is_some()).then(|| Place {
+    /// None for a title that is not on the list: never played, and neither
+    /// pinned nor suspended.
+    pub fn new(
+        pinned: bool,
+        suspended: bool,
+        played: Option<SystemTime>,
+        name: &str,
+    ) -> Option<Place> {
+        (pinned || suspended || played.is_some()).then(|| Place {
             pinned: Reverse(pinned),
             played: Reverse(played),
             name: name.to_lowercase(),
+            suspended,
         })
+    }
+
+    fn stays(&self) -> bool {
+        self.pinned.0 || self.suspended
     }
 }
 
-/// The titles to show, in order. A pinned one is never left out.
+/// The titles to show, in order. A pinned or a suspended one is never left out:
+/// another one makes room for it.
 pub fn choose<T>(mut titles: Vec<(Place, T)>, limit: usize) -> Vec<T> {
     titles.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let pinned = titles.iter().filter(|(place, _)| place.pinned.0).count();
-    titles.truncate(limit.max(pinned));
+    let staying = titles.iter().filter(|(place, _)| place.stays()).count();
+    let mut room = limit.saturating_sub(staying);
+    titles.retain(|(place, _)| {
+        let fits = place.stays() || room > 0;
+        if !place.stays() {
+            room = room.saturating_sub(1);
+        }
+        fits
+    });
     titles.into_iter().map(|(_, title)| title).collect()
 }
 
@@ -164,7 +185,7 @@ fn played(state_dir: &Path) -> Result<BTreeSet<String>> {
 }
 
 /// The list as the sidebar has it, from the files Ferestre keeps, with the
-/// titles that run pinned. `running` are the product ids of launches the caller
+/// titles that run pinned and every suspended one. `running` are the product ids of launches the caller
 /// knows of. Whatever else runs in a title's prefix is found here, except in
 /// the real-path image view's namespaces.
 ///
@@ -176,27 +197,37 @@ pub fn recent(paths: &Paths, running: &[String], limit: usize) -> Result<Vec<Rec
     let mut ids = played(state_dir)?;
     let running: BTreeSet<String> = running.iter().map(|id| id.to_ascii_uppercase()).collect();
     ids.extend(running.iter().cloned());
+    // By id, with the name each was started under.
+    let suspended: BTreeMap<String, String> = Games::of(paths)
+        .suspended()
+        .into_iter()
+        .map(|game| {
+            let id = game.record.product_id.to_ascii_uppercase();
+            (id, game.record.name)
+        })
+        .collect();
+    ids.extend(suspended.keys().cloned());
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let in_use = running::prefixes_in_use(Path::new("/proc"), running::own_uid());
     let files = Files::load(paths);
-    let suspended: BTreeSet<String> = Games::of(paths)
-        .suspended()
-        .into_iter()
-        .map(|game| game.record.product_id.to_ascii_uppercase())
-        .collect();
     let titles = ids
         .into_iter()
         .filter_map(|id| {
             let recipe = files.recipe(&id);
             let runs =
                 running.contains(&id) || recipe.is_some_and(|r| runs_in_one_of(paths, r, &in_use));
-            if !runs && !files.is_installed(&id, recipe) {
+            let own_name = suspended.get(&id);
+            if !runs && own_name.is_none() && !files.is_installed(&id, recipe) {
                 return None;
             }
-            let name = files.name(&id, recipe);
-            let place = Place::new(runs, last_played(state_dir, &id), &name)?;
+            let mut name = files.name(&id, recipe);
+            if let Some(own_name) = own_name.filter(|_| name == id) {
+                name = own_name.clone();
+            }
+            let played = last_played(state_dir, &id);
+            let place = Place::new(runs, own_name.is_some(), played, &name)?;
             Some((place, (id, name, runs)))
         })
         .collect();
@@ -214,7 +245,7 @@ pub fn recent(paths: &Paths, running: &[String], limit: usize) -> Result<Vec<Rec
                 transfer: shared.transfer(&id),
                 update: files.has_update(&id, &shared.private_state),
                 running: runs,
-                suspended: suspended.contains(&id),
+                suspended: suspended.contains_key(&id),
                 unavailable: shared.no_access.contains(&id),
                 tested: files.tested(&id),
             }),
@@ -505,7 +536,7 @@ mod tests {
         let now = SystemTime::now();
         let title = |pinned, ago: Option<u32>, name: &'static str| {
             let played = ago.map(|ago| now - MINUTE * ago);
-            Place::new(pinned, played, name).map(|place| (place, name))
+            Place::new(pinned, false, played, name).map(|place| (place, name))
         };
         let titles = || {
             [
@@ -524,6 +555,29 @@ mod tests {
         assert_eq!(choose(titles(), 10), all);
         assert_eq!(choose(titles(), 3), all[..3]);
         assert_eq!(choose(titles(), 1), all[..2]);
+    }
+
+    #[test]
+    fn a_suspended_title_is_never_left_out_and_keeps_its_place() {
+        let now = SystemTime::now();
+        let title = |suspended, ago: Option<u32>, name: &'static str| {
+            let played = ago.map(|ago| now - MINUTE * ago);
+            (Place::new(false, suspended, played, name).unwrap(), name)
+        };
+        let titles = || {
+            vec![
+                title(true, None, "never logged"),
+                title(true, Some(8), "long ago"),
+                title(false, Some(3), "third"),
+                title(true, Some(2), "second"),
+                title(false, Some(1), "first"),
+            ]
+        };
+        let all = ["first", "second", "third", "long ago", "never logged"];
+        assert_eq!(choose(titles(), 5), all);
+        let without_third = ["first", "second", "long ago", "never logged"];
+        assert_eq!(choose(titles(), 4), without_third);
+        assert_eq!(choose(titles(), 1), without_third[1..]);
     }
 
     #[test]

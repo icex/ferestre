@@ -1,0 +1,6 @@
+#!/bin/sh
+# The `wine` and `wineserver` that `ferestre winetricks` gives to winetricks:
+# those of the game's Proton, with the libraries that Proton gives them.
+# winetricks also starts programs of the system (zenity, cabextract, curl),
+# which must not get those libraries, so they are set here and not for it.
+exec env LD_LIBRARY_PATH="$FERESTRE_WINE_LIBRARIES" "$FERESTRE_WINE_BIN/${0##*/}" "$@"

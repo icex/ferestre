@@ -292,7 +292,8 @@ class SuspendToolTests(unittest.TestCase):
         self.make(0o777)
         session = self.tool.suspend_session
         for name in ("keep", "window"):
-            options = mock.Mock(keep=None, window=None, only=None, binaries="unused")
+            options = mock.Mock(keep=None, window=None, cover=None, close=None, taskbar=None, only=None,
+                                binaries="unused")
             setattr(options, name, str(self.root))
             with self.subTest(name=name), mock.patch.object(session, "missing", return_value=None), \
                     mock.patch.object(session.subprocess, "call", return_value=0) as call, \

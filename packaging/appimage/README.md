@@ -62,6 +62,8 @@ usr/bin/ferestre                  the launcher, or the placeholder shell command
 usr/bin/ferestre-gui              the window
 usr/bin/ferestre-overlay          the in-game bar
 usr/bin/ferestre-chat{,-view}     the bar's chat, and its window
+usr/bin/ferestre-room             what a game that can outlast a restart is started with
+usr/lib/ferestre/criu/            CRIU for it, with its COPYING, SOURCES.txt and our changes
 usr/lib/ferestre/bar-layer/       the frame counter: a Vulkan layer and its manifests, 64- and 32-bit
 usr/lib/ferestre/layer-shell/     gtk4-layer-shell and gtk-layer-shell, for systems that have none
 usr/lib/ferestre/client/          xodus-cli and xodus-service, with their LICENSE and SOURCE

@@ -3,15 +3,18 @@
 use super::*;
 use ferestre_core::paths::Paths;
 use ferestre_core::settings;
-use ferestre_core::suspend::{self, Game, Games, State, Suspended, Swap};
+use ferestre_core::suspend::cover::{keep_ready, Cover};
+use ferestre_core::suspend::place::{InMemory, Place, Places};
+use ferestre_core::suspend::restart::{self, Kept};
+use ferestre_core::suspend::{self, Again, Game, Games, Record, Resumed, State, Suspended};
 use std::time::Duration;
 
-const LOST: &str = "Like Quick Resume, but lost at a restart, shutdown or sign-out, and when you \
-                    close Ferestre. Save first.";
+const LOST: &str =
+    "Like Quick Resume, but lost at a restart, shutdown or sign-out. Closing Ferestre \
+                    can keep them. Save first.";
 /// Under the buttons of a game that can be suspended.
 pub(crate) const NOTE: &str = "Save before you suspend a game: it is lost at a restart, \
-                               shutdown or sign-out, and when you close Ferestre. Online play is \
-                               disconnected.";
+                               shutdown or sign-out. Online play is disconnected.";
 
 fn games(ui: &Ui) -> Option<Games> {
     ui.model.borrow().paths.as_ref().map(Games::of)
@@ -34,33 +37,110 @@ pub(crate) fn follow(ui: &Ui) {
     );
     let ui = ui.clone();
     glib::spawn_future_local(async move {
+        let mut ready = None;
         loop {
-            for name in run(&ui, |games| Ok(games.tend())).await.unwrap_or_default() {
-                tell(&ui, &suspend::gone_text(&name));
+            // For the picture of a game that is resumed here.
+            let is_likely = ui.window.is_active()
+                && ui
+                    .model
+                    .borrow()
+                    .launches
+                    .iter()
+                    .any(|game| game.state == State::Suspended);
+            if !is_likely {
+                ready = None;
+            } else if ready.is_none() {
+                ready = Some(keep_ready());
+            }
+            for gone in run(&ui, |games| Ok(games.tend())).await.unwrap_or_default() {
+                match gone.again {
+                    // It tells the player itself, wherever they are.
+                    Some(again) => start_again(&ui, again),
+                    None => tell(&ui, &suspend::gone_text(&gone.name)),
+                }
             }
             glib::timeout_future_seconds(1).await;
         }
     });
 }
 
-/// The suspended games by launch, and what closing the window does to them.
-pub(crate) fn ended_by_closing(launches: &[Game]) -> Option<(Vec<String>, String)> {
-    let suspended = launches.iter();
-    let (ids, names): (Vec<String>, Vec<&str>) = suspended
-        .filter(|game| game.state == State::Suspended)
-        .map(|game| (game.record.id.clone(), game.record.name.as_str()))
-        .unzip();
-    let (are, them, they) = match ids.len() {
-        0 => return None,
-        1 => ("is", "it", "it has"),
-        _ => ("are", "them", "they have"),
-    };
-    let text = format!(
-        "{} {are} suspended. Closing Ferestre ends {them}, and what {they} not saved is lost. \
-         To save first, keep Ferestre open and resume {them}.",
+/// Start a game whose launch has ended, and that cannot go on.
+fn start_again(ui: &Ui, mut again: Again) {
+    let paths = ui.model.borrow().paths.clone();
+    let failed = paths.and_then(|paths| again.start(&paths).err());
+    if let Some(error) = failed {
+        let name = &again.name;
+        tell(
+            ui,
+            &format!("{name} could not be resumed, and cannot be started again: {error}."),
+        );
+    }
+}
+
+/// The suspended games, as the player is asked about them when the window closes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Held {
+    /// By launch.
+    pub ids: Vec<String>,
+    /// All of them are on the disk too: they can go on from there once they have ended.
+    pub are_on_the_disk: bool,
+    pub text: String,
+}
+
+impl Held {
+    /// What ends them is called.
+    pub(crate) fn end_label(&self) -> &'static str {
+        match self.ids.len() {
+            _ if self.are_on_the_disk => "Keep on the disk only",
+            1 => "Close game",
+            _ => "Close games",
+        }
+    }
+}
+
+/// The suspended games, which closing the window ends if the player wants that, and what to
+/// say of it.
+pub(crate) fn held_at_close(launches: &[Game]) -> Option<Held> {
+    let suspended = launches
+        .iter()
+        .filter(|game| game.state == State::Suspended);
+    let (kept, others): (Vec<&Game>, Vec<&Game>) = suspended.clone().partition(|game| {
+        matches!(game.record.kept, Some(Kept::Yes { .. })) && game.record.is_checked()
+    });
+    let names = |games: &[&Game]| -> String {
+        let names: Vec<_> = games.iter().map(|game| game.record.name.as_str()).collect();
         names.join(", ")
-    );
-    Some((ids, text))
+    };
+    let all: Vec<&Game> = suspended.collect();
+    let (are, them, they, the_game) = match all.len() {
+        0 => return None,
+        1 => ("is", "it", "it has", "the game"),
+        _ => ("are", "them", "they have", "the games"),
+    };
+    let ends = match (kept.len(), others.len()) {
+        (0, _) => format!("If you close {the_game}, what {they} not saved is lost."),
+        (1, 0) => "It is on the disk too. If you keep it only there, its memory is free, and it \
+                   takes longer to come back."
+            .into(),
+        (_, 0) => "They are on the disk too. If you keep them only there, their memory is free, \
+                   and they take longer to come back."
+            .into(),
+        _ => format!(
+            "If you close the games, these stay on the disk and can be resumed from there: {}. \
+             What the others have not saved is lost: {}.",
+            names(&kept),
+            names(&others)
+        ),
+    };
+    Some(Held {
+        ids: all.iter().map(|game| game.record.id.clone()).collect(),
+        are_on_the_disk: others.is_empty(),
+        text: format!(
+            "{} {are} suspended. If you keep {them} suspended, you can resume {them} when you \
+             open Ferestre again. {ends}",
+            names(&all)
+        ),
+    })
 }
 
 /// Whether this window closes, or the player is asked about that.
@@ -101,14 +181,15 @@ fn changes(ui: &Ui) -> bool {
     change.as_ref().is_some_and(|id| !runs(id))
 }
 
-/// End these launches, but none that was resumed since. Returns whether none of
+/// End these launches, but none that was resumed since. What is kept of them on the
+/// disk stays. Returns whether none of
 /// them is suspended any more, and says so if one is.
 pub(crate) async fn end_to_close(ui: &Ui, ids: Vec<String>) -> bool {
     let done = run(ui, move |games| {
         let mut failed = Ok(());
         for game in games.suspended() {
             if ids.contains(&game.record.id) {
-                failed = failed.and(games.end(&game.record.id));
+                failed = failed.and(games.put_down(&game.record.id));
             }
         }
         failed
@@ -121,21 +202,34 @@ pub(crate) async fn end_to_close(ui: &Ui, ids: Vec<String>) -> bool {
 }
 
 /// Whether the launch of a title has ended and left its game suspended, and say
-/// so: that is no crash of the game's.
-pub(crate) fn still_there(ui: &Ui, product_id: &str, name: &str) -> bool {
+/// so, with what the launch `said` of it: that is no crash of the game's.
+pub(crate) fn still_there(ui: &Ui, product_id: &str, name: &str, said: Option<&str>) -> bool {
     refresh(ui);
-    let there = suspended(&ui.model.borrow(), product_id).is_some();
-    if there {
-        tell(ui, &suspend::unattended_text(name));
+    let state = suspended(&ui.model.borrow(), product_id).map(|game| game.state);
+    match state {
+        Some(State::Kept) => match said.and_then(restart::not_yet) {
+            Some(why) => tell(ui, &why),
+            None => tell(
+                ui,
+                &format!("{name} is on the disk and can still be resumed."),
+            ),
+        },
+        Some(_) => tell(ui, &suspend::unattended_text(name)),
+        None => {}
     }
-    there
+    state.is_some()
 }
 
 pub(crate) fn refresh(ui: &Ui) {
-    let Some(now) = games(ui).map(|games| games.all()) else {
+    let Some(games) = games(ui) else {
         return;
     };
-    let known = adopt(&mut ui.running.borrow_mut(), &now);
+    let now = games.all();
+    let mut known = adopt(&mut ui.running.borrow_mut(), &now);
+    known |= came_back(&mut ui.running.borrow_mut(), &now, |id| {
+        let processes = games.processes(id).into_iter();
+        processes.rev().find_map(launch_state::tag_of)
+    });
     let aside = focus_return::put_aside(&ui.model.borrow().launches, &now).and_then(|game| {
         Some((
             game.record.product_id.clone(),
@@ -192,6 +286,30 @@ fn adopt(running: &mut BTreeMap<String, stop::Launch>, now: &[Game]) -> bool {
     changed
 }
 
+/// A game that came back from the disk still has the marker of the launch that started
+/// it, which is what its processes are known by. Returns whether that changed any.
+fn came_back(
+    running: &mut BTreeMap<String, stop::Launch>,
+    now: &[Game],
+    tag_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let mut changed = false;
+    for game in now.iter().filter(|game| game.state == State::Running) {
+        let key = game.record.product_id.to_ascii_uppercase();
+        let starting =
+            |launch: &&mut stop::Launch| !launch.ready && game.record.run() == Some(launch.pgid);
+        let Some(launch) = running.get_mut(&key).filter(starting) else {
+            continue;
+        };
+        if let Some(tag) = tag_of(&game.record.id).filter(|tag| *tag != launch.tag) {
+            launch.tag = tag;
+            launch.ready = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(crate) fn tell(ui: &Ui, text: &str) {
     ui.toasts.add_toast(
         adw::Toast::builder()
@@ -205,13 +323,29 @@ pub(crate) fn tell(ui: &Ui, text: &str) {
 
 /// The live launch of a title, by its uppercase or its Store id.
 pub(crate) fn launch<'a>(model: &'a Model, product_id: &str) -> Option<&'a Game> {
-    model.launches.iter().find(|game| {
+    let launches = model.launches.iter().filter(|game| {
         game.state != State::Gone && game.record.product_id.eq_ignore_ascii_case(product_id)
-    })
+    });
+    // One that waits on the disk is behind one that runs.
+    launches.min_by_key(|game| game.state == State::Kept)
+}
+
+/// Whether a game is suspended, in memory or on the disk.
+pub(crate) fn waits(game: &Game) -> bool {
+    matches!(game.state, State::Suspended | State::Kept)
 }
 
 pub(crate) fn suspended<'a>(model: &'a Model, product_id: &str) -> Option<&'a Game> {
-    launch(model, product_id).filter(|game| game.state == State::Suspended)
+    launch(model, product_id).filter(|game| waits(game))
+}
+
+/// What becomes of a suspended game at a restart, or what it can do after one.
+pub(crate) fn outlook(game: &Game) -> String {
+    match (&game.state, &game.record.kept) {
+        (State::Kept, _) => restart::outlook(&game.record),
+        (_, Some(kept)) => kept.text(),
+        _ => "lost at a restart, shutdown or sign-out".into(),
+    }
 }
 
 /// Whether a title is there that can be suspended now, and not one that is
@@ -270,7 +404,7 @@ pub(crate) fn stops_sign_out(ui: &Ui, player: Option<&str>) -> bool {
     let name = {
         let model = ui.model.borrow();
         let mut held = model.launches.iter();
-        held.find(|game| game.state == State::Suspended && needs_account(game, player))
+        held.find(|game| waits(game) && needs_account(game, player))
             .map(|game| game.record.name.clone())
     };
     if let Some(name) = &name {
@@ -327,9 +461,17 @@ async fn run<T: Send + 'static>(
     ui: &Ui,
     work: impl FnOnce(&Games) -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
+    let done = run_quietly(ui, work).await;
+    refresh(ui);
+    done
+}
+
+async fn run_quietly<T: Send + 'static>(
+    ui: &Ui,
+    work: impl FnOnce(&Games) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
     let games = games(ui).ok_or_else(|| anyhow::anyhow!("no state folder"))?;
     let done = gio::spawn_blocking(move || work(&games)).await;
-    refresh(ui);
     done.unwrap_or_else(|_| Err(anyhow::anyhow!("something went wrong")))
 }
 
@@ -347,7 +489,8 @@ async fn suspend_now(
     else {
         return false;
     };
-    let done = run(ui, move |games| {
+    let text = format!("Suspending {name}. This can take some seconds.");
+    let done = run_long(ui, text, move |games| {
         Ok(games.finish_suspend(&id)?
             || games.suspend(&id, leaving.as_deref(), || {})? != Suspended::GoesOn)
     });
@@ -366,14 +509,108 @@ pub(crate) fn suspend_title(ui: &Ui, product_id: &str, name: &str) {
     glib::spawn_future_local(async move {
         if suspend_now(&ui, &product_id, None, None).await {
             tell_suspended(&ui, &name);
+            if let Ok(Some((held, free))) = run(&ui, |games| Ok(games.tight())).await {
+                tell(&ui, &suspend::tight_text(&held, free, "another game"));
+            }
         }
     });
 }
 
+/// [`run`], and say what it does if that takes a while.
+async fn run_long<T: Send + 'static>(
+    ui: &Ui,
+    text: String,
+    work: impl FnOnce(&Games) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let told = {
+        let ui = ui.clone();
+        glib::spawn_future_local(async move {
+            glib::timeout_future_seconds(1).await;
+            ui.toasts.add_toast(toast(text));
+        })
+    };
+    let done = run(ui, work).await;
+    told.abort();
+    done
+}
+
+/// Let the game of a launch go on.
+async fn bring_back<T: Send + 'static>(
+    ui: &Ui,
+    name: &str,
+    work: impl FnOnce(&Games) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let text = format!("Bringing {name} back into memory. This can take a minute.");
+    run_long(ui, text, work).await
+}
+
+/// Resume a game, or have it started again if it can never go on, which its new launch
+/// tells the player. While it only cannot go on now, they are asked. Returns whether
+/// it runs then.
+async fn resume(ui: &Ui, record: &Record) -> bool {
+    let Some(paths) = ui.model.borrow().paths.clone() else {
+        return false;
+    };
+    let (mut drops, mut record) = (false, record.clone());
+    loop {
+        let (of, paths) = (record.clone(), paths.clone());
+        let name = &record.name;
+        let done = bring_back(ui, name, move |games| match drops {
+            true => games.drop_and_start(&of, &paths),
+            false => games.resume_or_start(&of, &paths),
+        });
+        let error = match done.await {
+            Ok(Resumed::GoesOn) => return true,
+            Ok(Resumed::Again(again)) => return again.is_back,
+            Err(error) => error,
+        };
+        // Then there is nothing to ask about.
+        let now = suspended(&ui.model.borrow(), &record.product_id).cloned();
+        let Some(now) = now.filter(|_| !is_leaving(ui)) else {
+            tell(ui, &format!("{error:#}."));
+            return false;
+        };
+        // The next answer is about the game as it is now.
+        record = now.record;
+        let name = &record.name;
+        Cover::leave();
+        window_activation::present(ui);
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("{name} cannot go on yet")),
+            Some(&suspend::again::later_text(&error)),
+        );
+        dialog.add_response("cancel", "Later");
+        dialog.add_response("again", "Start again without it");
+        dialog.add_response("retry", "Try again");
+        dialog.set_response_appearance("again", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("retry"));
+        dialog.set_close_response("cancel");
+        match dialog.choose_future(&ui.window).await.as_str() {
+            "retry" => drops = false,
+            "again" => drops = true,
+            _ => return false,
+        }
+    }
+}
+
 fn tell_suspended(ui: &Ui, name: &str) {
-    ui.toasts.add_toast(toast(format!(
-        "{name} is suspended. It is lost at a restart, shutdown or sign-out, and when you close Ferestre."
-    )));
+    let kept = {
+        let model = ui.model.borrow();
+        let mut held = model.launches.iter();
+        let game = held.find(|game| game.state == State::Suspended && game.record.name == name);
+        game.and_then(|game| Some(game.record.kept.as_ref()?.text()))
+    };
+    let text = kept.unwrap_or_else(|| "It is lost at a restart, shutdown or sign-out.".into());
+    ui.toasts
+        .add_toast(toast(format!("{name} is suspended. {text}")));
+}
+
+/// How to start `ferestre` for a title that can be suspended, apart from this window's
+/// AppImage. `None` where it is started as ever.
+pub(crate) fn launch_command(ui: &Ui, product_id: &str) -> Option<std::process::Command> {
+    let can_be = is_on(ui) && !is_elsewhere(&ui.model.borrow(), product_id);
+    can_be.then(suspend::apart::command).flatten()
 }
 
 /// Whether Settings has a running game suspended for the one that is chosen.
@@ -384,7 +621,7 @@ fn is_on(ui: &Ui) -> bool {
 }
 
 /// Whether a title is still to be put aside: it runs and can be suspended, or
-/// its memory is being moved, and it goes on if that does not leave enough free.
+/// its memory is being moved.
 fn is_beside(ui: &Ui, product_id: &str) -> bool {
     let is_moving = || launch(&ui.model.borrow(), product_id).is_some_and(Game::is_moving);
     can_suspend(ui, product_id) || is_moving()
@@ -407,6 +644,7 @@ fn begin_change(ui: &Ui, product_id: &str) -> Option<Change> {
     let refuse = |why: &str| {
         ui.toasts.add_toast(toast(why));
         // The bar may have asked, and its game is suspended by now.
+        Cover::leave();
         if !ui.window.is_active() {
             window_activation::raise(ui);
         }
@@ -468,12 +706,16 @@ async fn make_way(
 /// Nothing came of the other game: let the ones go on that were suspended for
 /// it, unless they have been resumed or ended since. The player stays here.
 async fn go_back(ui: &Ui, aside: Vec<String>) {
-    if aside.is_empty() {
-        return;
-    }
+    let paths = ui.model.borrow().paths.clone();
+    let Some(paths) = paths.filter(|_| !aside.is_empty()) else {
+        return Cover::leave();
+    };
     for id in aside {
+        let paths = paths.clone();
         let done = run(ui, move |games| match games.get(&id) {
-            Some(game) if game.state == State::Suspended => games.resume(&id),
+            Some(game) if game.state == State::Suspended => {
+                games.resume_or_start(&game.record, &paths).map(drop)
+            }
             _ => Ok(()),
         });
         if let Err(error) = done.await {
@@ -513,6 +755,10 @@ pub(crate) fn resume_title(ui: &Ui, product_id: &str) {
     let Some(game) = suspended(&ui.model.borrow(), product_id).cloned() else {
         return;
     };
+    if game.state == State::Kept {
+        // Its launch brings it back.
+        return before_start(ui, product_id, &game.record.name);
+    }
     let mut running = others(ui, product_id);
     if !is_on(ui) {
         running.retain(Game::is_moving);
@@ -523,13 +769,15 @@ pub(crate) fn resume_title(ui: &Ui, product_id: &str) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         let _change = change;
-        let (id, name) = (game.record.id, game.record.name);
+        // From the press on. It goes if nothing comes of this.
+        let _cover = Cover::comes(&game.record);
+        let (id, name) = (game.record.id.clone(), game.record.name.clone());
         let mut aside = Vec::new();
         if make_way(&ui, running, &name, Some(&id), &mut aside).await {
-            let Err(error) = run(&ui, move |games| games.resume(&id)).await else {
+            // If it was started again, what was suspended for it stays so.
+            if resume(&ui, &game.record).await {
                 return;
-            };
-            tell(&ui, &format!("{error:#}."));
+            }
         }
         // Not over a game that goes on: the player may be in it.
         let runs = |game: &Game| game.state == State::Running;
@@ -545,16 +793,23 @@ pub(crate) fn confirm_end(ui: &Ui, product_id: &str, name: &str) {
     if ui.window.visible_dialog().is_some() {
         return;
     }
+    let is_on_disk =
+        suspended(&ui.model.borrow(), product_id).is_some_and(|game| game.state == State::Kept);
     let dialog = adw::AlertDialog::new(
         Some(&format!("End {name}?")),
-        Some(
+        Some(if is_on_disk {
+            "It is suspended on the disk. If you end it, that is deleted, and what the game has \
+             not saved is lost."
+        } else {
             "It is suspended, and only a game that runs can save. Resume it and close it, or \
-             end it now and lose what it has not saved.",
-        ),
+             end it now and lose what it has not saved."
+        }),
     );
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("end", "End without saving");
-    dialog.add_response("close", "Resume and close it");
+    if !is_on_disk {
+        dialog.add_response("close", "Resume and close it");
+    }
     dialog.set_response_appearance("end", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -570,7 +825,8 @@ pub(crate) fn confirm_end(ui: &Ui, product_id: &str, name: &str) {
                 tell(&ui, &format!("{error:#}."));
             }
         } else if answer == "close" {
-            if let Err(error) = run(&ui, move |games| games.resume_to_close(&id)).await {
+            let done = bring_back(&ui, &name, move |games| games.resume_to_close(&id));
+            if let Err(error) = done.await {
                 return tell(&ui, &format!("{error:#}."));
             }
             let key = product_id.to_ascii_uppercase();
@@ -617,7 +873,7 @@ async fn close_another(ui: &Ui, game: Game, name: &str) {
 /// comes of it, what was suspended for it goes on.
 pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
     if !accounts_allow(ui, product_id) {
-        return;
+        return Cover::leave();
     }
     let Some(change) = begin_change(ui, product_id) else {
         return;
@@ -626,13 +882,36 @@ pub(crate) fn before_start(ui: &Ui, product_id: &str, name: &str) {
     let (ui, product_id, name) = (ui.clone(), product_id.to_string(), name.to_string());
     glib::spawn_future_local(async move {
         let _change = change;
+        // If the bar has suspended a game for this one, its picture is there.
+        let cover = Cover::starts(&product_id, &name);
         let mut aside = Vec::new();
         let go = has_way(&ui, running, &name, &mut aside).await && !is_leaving(&ui);
         if go && start_title(&ui, &product_id, &name) {
+            keep_cover(&ui, &product_id, cover);
             until_it_runs(&ui, &product_id).await;
         } else {
+            drop(cover);
             go_back(&ui, aside).await;
         }
+    });
+}
+
+/// Until the window of this title is there, which the picture itself looks for. But
+/// whatever there is to ask is asked here.
+fn keep_cover(ui: &Ui, product_id: &str, cover: Option<Cover>) {
+    let Some(cover) = cover else { return };
+    let (ui, key) = (ui.clone(), product_id.to_ascii_uppercase());
+    glib::spawn_future_local(async move {
+        let mut looks = 300;
+        while looks > 0 && ui.running.borrow().contains_key(&key) {
+            if ui.window.visible_dialog().is_some() {
+                Cover::leave();
+                break;
+            }
+            looks -= 1;
+            glib::timeout_future(Duration::from_millis(200)).await;
+        }
+        drop(cover);
     });
 }
 
@@ -675,8 +954,7 @@ async fn has_way(ui: &Ui, running: Vec<Game>, name: &str, aside: &mut Vec<String
             Some(&format!("{other} is running")),
             Some(&format!(
                 "Suspend it to play {name}, and go on with it later. Save first: a suspended \
-                 game is lost at a restart, shutdown or sign-out, and when you close Ferestre. \
-                 Online play is disconnected."
+                 game is lost at a restart, shutdown or sign-out. Online play is disconnected."
             )),
         );
         dialog.add_response("cancel", "Cancel");
@@ -685,6 +963,7 @@ async fn has_way(ui: &Ui, running: Vec<Game>, name: &str, aside: &mut Vec<String
         dialog.set_response_appearance("suspend", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("suspend"));
         dialog.set_close_response("cancel");
+        Cover::leave();
         let answer = dialog.choose_future(&ui.window).await;
         let other = &game.record.product_id;
         match answer.as_str() {
@@ -706,17 +985,11 @@ async fn has_room(ui: &Ui, name: &str) -> bool {
         let Ok(Some((held, free))) = run(ui, |games| Ok(games.tight())).await else {
             return true;
         };
-        let names: Vec<&str> = held.iter().map(|game| game.record.name.as_str()).collect();
         let dialog = adw::AlertDialog::new(
             Some("Not much memory is free"),
             Some(&format!(
-                "{:.1} GB is free for {name}, because {} suspended. A game that is ended here \
-                 loses what it has not saved.",
-                free as f64 / (1u64 << 30) as f64,
-                match names.as_slice() {
-                    [one] => format!("{one} is"),
-                    many => format!("{} are", many.join(" and ")),
-                },
+                "{} A game that you end here loses it too.",
+                suspend::tight_text(&held, free, name)
             )),
         );
         dialog.add_response("cancel", "Cancel");
@@ -728,6 +1001,7 @@ async fn has_room(ui: &Ui, name: &str) -> bool {
         dialog.add_response("play", &format!("Play {name} anyway"));
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
+        Cover::leave();
         let answer = dialog.choose_future(&ui.window).await;
         match answer.as_str() {
             "play" => return true,
@@ -755,9 +1029,10 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         group.add(&row);
     }
     let on = on.unwrap_or(false);
+    let lets_go = on && settings::suspend_over_restart(&config).unwrap_or(false);
     let switch = adw::SwitchRow::builder()
         .title("Suspend games")
-        .subtitle(suspend::desktop_problem(paths).map_or_else(
+        .subtitle(suspend::session_problem(paths, lets_go).map_or_else(
             || {
                 format!(
                     "Put a game aside and go on later where you were. Choosing another game \
@@ -773,14 +1048,10 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
     switch.set_widget_name("suspend-games");
     group.add(&switch);
     if on {
-        let swap = suspend::swap();
-        let row = plain_row("Memory of suspended games goes to", Some(swap.text()));
-        row.set_subtitle_lines(4);
-        if matches!(swap, Swap::Nowhere | Swap::Unmovable) {
-            row.add_css_class("warning");
-        }
-        group.add(&row);
+        place_rows(ui, paths, &group);
         group.add(&most_row(ui, &config));
+        group.add(&picture_row(ui, &config));
+        group.add(&restart_row(ui, paths, &config));
     }
     let ui = ui.clone();
     switch.connect_active_notify(move |switch| {
@@ -793,6 +1064,271 @@ pub(crate) fn settings_group(ui: &Ui, paths: &Paths) -> adw::PreferencesGroup {
         render(&ui);
     });
     group
+}
+
+/// Whether suspended games are also written to the disk.
+fn restart_row(ui: &Ui, paths: &Paths, config: &Path) -> adw::SwitchRow {
+    let on = settings::suspend_over_restart(config);
+    let text = match &on {
+        Ok(_) => restart::SWITCH.to_string(),
+        Err(error) => format!("{error:#}"),
+    };
+    let is_on = on.as_ref().is_ok_and(|on| *on);
+    let row = adw::SwitchRow::builder()
+        .title("Keep suspended games after a restart (experimental)")
+        .subtitle(text)
+        .use_markup(false)
+        .subtitle_lines(12)
+        .active(is_on)
+        .build();
+    row.set_widget_name("suspend-over-restart");
+    if is_on {
+        // A big file of the runtime is read for it.
+        let (row, paths) = (row.downgrade(), paths.clone());
+        glib::spawn_future_local(async move {
+            let problem = gio::spawn_blocking(move || restart::runtime_problem(&paths)).await;
+            if let Some((row, why)) = row.upgrade().zip(problem.unwrap_or_default()) {
+                row.set_subtitle(&format!("{why} {}", restart::SWITCH));
+            }
+        });
+    }
+    let (ui, config) = (ui.clone(), config.to_path_buf());
+    row.connect_active_notify(move |row| {
+        let on = row.is_active();
+        if let Err(error) = settings::set_suspend_over_restart(&config, on) {
+            return tell(&ui, &format!("{error:#}"));
+        }
+        if on {
+            let (ui, row, config) = (ui.clone(), row.clone(), config.clone());
+            glib::spawn_future_local(async move {
+                let problem = gio::spawn_blocking(restart::problem).await;
+                if let Some(why) = problem.unwrap_or_default() {
+                    tell(&ui, &why);
+                    let _ = settings::set_suspend_over_restart(&config, false);
+                    row.set_active(false);
+                } else {
+                    // The row says what else there is.
+                    render(&ui);
+                }
+            });
+        }
+    });
+    row
+}
+
+thread_local! {
+    /// What the drives said last, to show until they answer again.
+    static PLACE: RefCell<Option<Place>> = const { RefCell::new(None) };
+}
+
+/// [`PlaceRows::asked`] once its rows have left the page.
+const GONE: u32 = u32::MAX;
+const NO_NVME: &str =
+    "This is the default here: Ferestre found no NVMe drive that it can write to. \
+                       You can choose a disk all the same.";
+
+/// Where suspended games go. What the rows say is asked of the drives, which may
+/// take a while, so it is filled in later.
+#[derive(Clone)]
+struct PlaceRows {
+    ui: Ui,
+    paths: Paths,
+    to: adw::ComboRow,
+    folder: adw::ActionRow,
+    choose: gtk::Button,
+    default: gtk::Button,
+    /// What there is to know about the place, a warning mostly.
+    note: adw::ActionRow,
+    memory: adw::ActionRow,
+    graphics: adw::ActionRow,
+    /// The rows are being filled in, not used.
+    filling: Rc<Cell<bool>>,
+    /// How often, or [`GONE`].
+    asked: Rc<Cell<u32>>,
+}
+
+fn place_rows(ui: &Ui, paths: &Paths, group: &adw::PreferencesGroup) {
+    let button = |label: &str| {
+        let button = gtk::Button::builder().label(label);
+        button.valign(gtk::Align::Center).build()
+    };
+    let plain = |title: &str| {
+        let row = plain_row(title, None);
+        row.set_subtitle_lines(6);
+        group.add(&row);
+        row
+    };
+    let to = adw::ComboRow::builder()
+        .title("Suspended games go to")
+        .use_markup(false)
+        .subtitle_lines(4)
+        .model(&gtk::StringList::new(&["A disk", "Memory (RAM) only"]))
+        .build();
+    to.set_widget_name("suspend-to");
+    group.add(&to);
+    let rows = PlaceRows {
+        ui: ui.clone(),
+        paths: paths.clone(),
+        to,
+        folder: plain("Folder for suspended games"),
+        choose: button("Choose…"),
+        default: button("Use the default"),
+        note: plain(""),
+        memory: plain("Memory of suspended games"),
+        graphics: plain("Graphics memory of suspended games"),
+        filling: Rc::default(),
+        asked: Rc::default(),
+    };
+    rows.choose.set_widget_name("suspend-folder");
+    rows.default.set_widget_name("suspend-folder-default");
+    rows.default
+        .set_tooltip_text(Some("Let Ferestre choose the folder"));
+    rows.folder.add_suffix(&rows.default);
+    rows.folder.add_suffix(&rows.choose);
+    rows.note.set_widget_name("suspend-place-note");
+    rows.note.set_title_lines(6);
+    rows.fill(PLACE.with_borrow(Clone::clone));
+    rows.ask();
+
+    // The buttons belong to rows that they keep, until those leave the page.
+    let page = Rc::new(rows.clone());
+    group.connect_destroy(glib::clone!(
+        #[strong]
+        page,
+        move |_| page.asked.set(GONE)
+    ));
+    let used = Rc::downgrade(&page);
+    page.to.connect_selected_notify(move |to| {
+        let Some(rows) = used.upgrade().filter(|rows| !rows.filling.get()) else {
+            return;
+        };
+        let disk = to.selected() == 0;
+        rows.change(move |places| places.allow_disk(disk));
+    });
+    let used = Rc::downgrade(&page);
+    page.default.connect_clicked(move |_| {
+        if let Some(rows) = used.upgrade() {
+            // This button goes away.
+            rows.choose.grab_focus();
+            rows.change(|places| places.forget_choice(true));
+        }
+    });
+    let used = Rc::downgrade(&page);
+    page.choose.connect_clicked(move |_| {
+        let Some(rows) = used.upgrade() else {
+            return;
+        };
+        let own = settings::suspend_to(rows.paths.config_dir()).ok();
+        let own = own.and_then(|to| to.folder).unwrap_or_default();
+        let target = gtk::Entry::builder().text(own.to_string_lossy()).build();
+        // The page may be drawn anew while the folder is looked for.
+        let chosen = rows.as_ref().clone();
+        target.connect_text_notify(move |target| {
+            let folder = PathBuf::from(target.text().as_str());
+            chosen.change(move |places| places.choose(&folder).map(drop));
+        });
+        let title = "Choose folder for suspended games";
+        folder_picker::open_titled(&rows.ui, target.upcast_ref(), title);
+    });
+}
+
+impl PlaceRows {
+    /// Do this with the settings, and show what came of it.
+    fn change(&self, work: impl FnOnce(&Places) -> anyhow::Result<()> + Send + 'static) {
+        let (rows, places) = (self.clone(), Places::of(&self.paths));
+        glib::spawn_future_local(async move {
+            let done = gio::spawn_blocking(move || work(&places)).await;
+            if let Ok(Err(error)) = done {
+                tell(&rows.ui, &format!("{error:#}."));
+            }
+            if rows.asked.get() == GONE {
+                render(&rows.ui);
+            } else {
+                rows.ask();
+            }
+        });
+    }
+
+    /// Ask the drives. Only the last answer counts.
+    fn ask(&self) {
+        let asked = self.asked.get() + 1;
+        self.asked.set(asked);
+        let (rows, places) = (self.clone(), Places::of(&self.paths));
+        glib::spawn_future_local(async move {
+            let place = gio::spawn_blocking(move || places.find()).await.ok();
+            if rows.asked.get() == asked {
+                PLACE.set(place.clone());
+                rows.fill(place);
+            }
+        });
+    }
+
+    fn fill(&self, place: Option<Place>) {
+        let own = settings::suspend_to(self.paths.config_dir()).unwrap_or_default();
+        let in_memory = match &place {
+            Some(place) => matches!(place, Place::Memory(InMemory::Chosen | InMemory::NoNvme)),
+            None => own.disk == Some(false),
+        };
+        self.filling.set(true);
+        self.to.set_selected(in_memory.into());
+        self.filling.set(false);
+        self.to.set_subtitle(if in_memory {
+            "Nothing is written to a disk. The game stays in memory, so there is less room for the \
+             next one"
+        } else {
+            "It counts from the next suspend. Games that are suspended now stay where they are"
+        });
+        self.folder.set_visible(!in_memory);
+        self.default.set_visible(own.folder.is_some());
+        let text = match &place {
+            Some(Place::Disk(it)) => {
+                let is_default = if own.folder.is_none() {
+                    " (default)"
+                } else {
+                    ""
+                };
+                format!("{}{is_default}\n{}", it.path.display(), it.text())
+            }
+            Some(Place::Memory(InMemory::Unusable(path, _))) => path.display().to_string(),
+            Some(Place::Memory(_)) => String::new(),
+            None => "Looking at the drives…".into(),
+        };
+        self.folder.set_subtitle(&text);
+        let is_default = place == Some(Place::Memory(InMemory::NoNvme));
+        let note = if is_default {
+            Some(NO_NVME.to_string())
+        } else {
+            place.as_ref().and_then(Place::warning)
+        };
+        self.note.set_visible(note.is_some());
+        self.note.set_title(&note.unwrap_or_default());
+        mark(&self.note, !is_default);
+        self.memory.set_visible(place.is_some());
+        self.graphics.set_visible(place.is_some());
+        let Some(place) = place else {
+            return;
+        };
+        let (memory, graphics) = (
+            suspend::memory_goes_to(&self.paths, &place),
+            suspend::graphics_go_to(&self.paths, &place),
+        );
+        for (row, text, moves) in [
+            (&self.memory, memory.0.as_str(), memory.1),
+            (&self.graphics, graphics.0.as_str(), graphics.1),
+        ] {
+            row.set_subtitle(text);
+            // Where nothing goes to a disk, that has been said already.
+            mark(row, !moves && place.folder().is_some());
+        }
+    }
+}
+
+fn mark(row: &adw::ActionRow, warns: bool) {
+    if warns {
+        row.add_css_class("warning");
+    } else {
+        row.remove_css_class("warning");
+    }
 }
 
 /// How many games can be suspended at a time.
@@ -826,14 +1362,42 @@ fn most_row(ui: &Ui, config: &Path) -> adw::ComboRow {
     row
 }
 
+/// Whether the game's last picture is there meanwhile.
+fn picture_row(ui: &Ui, config: &Path) -> adw::SwitchRow {
+    let on = settings::suspend_picture(config);
+    let row = adw::SwitchRow::builder()
+        .title("Keep the game's picture on the screen")
+        .subtitle(match &on {
+            Ok(_) => {
+                "While a full-screen game is suspended or comes back, instead of the desktop. \
+                      Escape or B hides it"
+                    .to_string()
+            }
+            Err(error) => format!("{error:#}"),
+        })
+        .subtitle_lines(3)
+        .use_markup(false)
+        .active(on.unwrap_or(false))
+        .build();
+    row.set_widget_name("suspend-picture");
+    let (ui, config) = (ui.clone(), config.to_path_buf());
+    row.connect_active_notify(move |row| {
+        if let Err(error) = settings::set_suspend_picture(&config, row.is_active()) {
+            tell(&ui, &format!("{error:#}"));
+        }
+    });
+    row
+}
+
 /// Once, as it is turned on.
 fn explain(ui: &Ui) {
     let dialog = adw::AlertDialog::new(
         Some("Suspended games are not saved"),
         Some(
             "This is like Quick Resume on an Xbox, but a suspended game is lost at a restart, \
-             shutdown or sign-out, and when you close Ferestre. It stays in this computer's memory, \
-             and may also be lost when that runs out. Save in the game before you suspend it.\n\n\
+             shutdown or sign-out. If you close Ferestre, you can keep it suspended. Much of it \
+             stays in this computer's memory, and it may also be lost when that runs out. Save in \
+             the game before you suspend it.\n\n\
              When you choose another game, the one that runs is suspended at once, without a \
              question. Online play is disconnected. Games with anti-cheat cannot \
              be suspended.\n\nThis is experimental. It has been tried with only a few games, and not \
@@ -877,20 +1441,76 @@ mod tests {
     }
 
     #[test]
+    fn a_game_from_the_disk_is_known_by_the_marker_it_was_started_with() {
+        // This very process stands for its `ferestre run`.
+        let mut back = game("LOCAL-FIXTURE", None, None);
+        let own = std::process::id();
+        let launch = |tag: &str| stop::Launch {
+            tag: tag.into(),
+            ..stop::Launch::new(own, std::time::Instant::now())
+        };
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let started = stat.rsplit(')').next().unwrap().split_whitespace().nth(19);
+        let mut record = serde_json::to_value(&back.record).unwrap();
+        record["boot"] = json!(boot.trim());
+        record["run"] = json!(own);
+        record["run-started"] = json!(started.unwrap().parse::<u64>().unwrap());
+        back.record = serde_json::from_value(record).unwrap();
+        back.state = State::Running;
+        let mut running = BTreeMap::from([("LOCAL-FIXTURE".to_string(), launch("new"))]);
+        let mut known = |games: &[Game], tag: &str| {
+            let changed = came_back(&mut running, games, |_| Some(tag.into()));
+            (changed, running["LOCAL-FIXTURE"].clone())
+        };
+        let now = [back];
+        assert!(!known(&now, "new").0, "it was just started");
+        let (changed, launch) = known(&now, "old");
+        assert!(changed && launch.ready && launch.tag == "old");
+        assert!(!known(&now, "older").0);
+    }
+
+    #[test]
     fn closing_names_the_suspended_games_and_no_other() {
-        assert!(ended_by_closing(&[]).is_none());
+        assert!(held_at_close(&[]).is_none());
         let mut runs = game("LOCAL-RUNS", None, None);
         runs.state = State::Running;
         let mut launches = vec![runs];
-        assert!(ended_by_closing(&launches).is_none());
+        assert!(held_at_close(&launches).is_none());
         launches.push(game("LOCAL-X", None, None));
-        let (ids, text) = ended_by_closing(&launches).unwrap();
-        assert_eq!(ids, ["0123456789abcdef"]);
-        assert!(text.starts_with("Fixture is suspended. Closing Ferestre ends it"));
+        let held = held_at_close(&launches).unwrap();
+        assert_eq!(held.ids, ["0123456789abcdef"]);
+        assert_eq!(held.end_label(), "Close game");
+        assert!(held
+            .text
+            .starts_with("Fixture is suspended. If you keep it suspended, you can"));
+        assert!(held.text.ends_with("what it has not saved is lost."));
         launches.push(game("LOCAL-Y", None, None));
-        let (ids, text) = ended_by_closing(&launches).unwrap();
-        assert_eq!(ids.len(), 2);
-        assert!(text.starts_with("Fixture, Fixture are suspended. Closing Ferestre ends them"));
+        let held = held_at_close(&launches).unwrap();
+        assert_eq!((held.ids.len(), held.end_label()), (2, "Close games"));
+        assert!(held
+            .text
+            .starts_with("Fixture, Fixture are suspended. If you keep them suspended"));
+    }
+
+    #[test]
+    fn closing_loses_nothing_of_a_game_that_is_on_the_disk_too() {
+        let mut kept = game("LOCAL-X", None, None);
+        kept.record.kept = Some(Kept::Yes { bytes: 1 << 30 });
+        let held = held_at_close(std::slice::from_ref(&kept)).unwrap();
+        assert!(held.ids.len() == 1 && held.are_on_the_disk);
+        assert_eq!(held.end_label(), "Keep on the disk only");
+        assert!(!held.text.contains("lost"), "{}", held.text);
+        let mut other = game("LOCAL-Y", None, None);
+        other.record.name = "Other".into();
+        let held = held_at_close(&[kept.clone(), other]).unwrap();
+        assert!(held.ids.len() == 2 && !held.are_on_the_disk);
+        assert_eq!(held.end_label(), "Close games");
+        assert!(held.text.contains("from there: Fixture."), "{}", held.text);
+        assert!(held.text.ends_with("is lost: Other."), "{}", held.text);
+        // One that waits there since a restart is not asked about.
+        kept.state = State::Kept;
+        assert!(held_at_close(&[kept]).is_none());
     }
 
     #[test]

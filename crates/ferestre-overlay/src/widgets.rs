@@ -579,6 +579,8 @@ pub struct Rate {
 pub enum Counted {
     /// No counter in this game.
     Missing,
+    /// The game is in a sandbox, where the counter is not loaded.
+    Apart,
     Waiting,
     Stopped,
     Live(Rate),
@@ -642,6 +644,8 @@ pub struct Performance {
     page: gtk::Box,
     /// Without a counter.
     missing: gtk::Box,
+    /// With one that cannot reach the game.
+    apart: gtk::Box,
     /// Before the first frame.
     waiting: gtk::Box,
     stats: Vec<(gtk::Button, gtk::Label)>,
@@ -724,6 +728,12 @@ impl Performance {
             "It counts DirectX and Vulkan games, and stays out of games with anti-cheat.",
             None,
         );
+        let apart = message(
+            "performance",
+            "No frame rate for this game",
+            "It runs in a sandbox of its own, where Ferestre can't count its frames.",
+            None,
+        );
         let performance = Rc::new(Performance {
             root,
             counter,
@@ -731,6 +741,7 @@ impl Performance {
             counter_time,
             page,
             missing,
+            apart,
             waiting: loading("Waiting for the first frames…"),
             stats,
             number,
@@ -792,6 +803,7 @@ impl Performance {
         self.counter_time.set_visible(!time.is_empty());
         let page: &gtk::Widget = match now {
             Counted::Missing => self.missing.upcast_ref(),
+            Counted::Apart => self.apart.upcast_ref(),
             Counted::Waiting => self.waiting.upcast_ref(),
             Counted::Stopped | Counted::Live(_) => self.page.upcast_ref(),
         };

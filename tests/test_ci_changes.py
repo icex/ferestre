@@ -95,7 +95,7 @@ class CiChangesTests(unittest.TestCase):
         text = '\n'.join(s.get('run', '') for s in job['steps'])
         scripts = re.findall(r'\b(?:native|packaging|tests)/[\w./-]+\.(?:sh|py)\b', text)
         self.assertEqual(scripts, ['native/bar-layer/build.sh', 'tests/run-frames-layer-tests.py',
-                                   'packaging/layer-shell/build.sh'])
+                                   'packaging/layer-shell/build.sh', 'packaging/criu/build.sh'])
         sources = [str(p.relative_to(REPO)) for p in
                    [*(REPO / 'native').rglob('*'), *(REPO / 'tests').glob('frames_*'),
                     *(REPO / 'crates/ferestre-chat/src').rglob('*')] if p.is_file()]

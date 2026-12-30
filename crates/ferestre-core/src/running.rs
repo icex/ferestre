@@ -78,6 +78,15 @@ fn image_name(cmdline: &[u8]) -> Option<String> {
     (lower.ends_with(".exe") && !SYSTEM_IMAGES.contains(&lower.as_str())).then(|| name.to_string())
 }
 
+/// Whether this command line is of Wine's server or one of its own programs. They work
+/// whatever the game does: `winedevice.exe` looks for controllers all the time.
+pub(crate) fn is_of_wine(cmdline: &[u8]) -> bool {
+    let first = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+    let first = String::from_utf8_lossy(first).to_ascii_lowercase();
+    let name = first.rsplit(['\\', '/']).next().unwrap_or_default().trim();
+    name.starts_with("wineserver") || SYSTEM_IMAGES.contains(&name)
+}
+
 /// What Wine's loader hands one process of its own when it starts it: the
 /// file descriptor of that process's connection to the wineserver, and where
 /// its preloader reserved memory. Copied into another process they point at
@@ -136,7 +145,7 @@ fn in_own_namespaces(proc_root: &Path, dir: &Path) -> bool {
 }
 
 /// Every Windows process of `uid` running in `prefix` in the caller's own
-/// namespaces, read from `proc_root` (`/proc`, or a fixture in a test).
+/// namespaces, or in a room of Ferestre's ([`crate::rooms`]), read from `proc_root` (`/proc`, or a fixture in a test).
 pub fn processes_in(proc_root: &Path, uid: u32, prefix: &Path) -> Vec<WineProcess> {
     let Ok(entries) = std::fs::read_dir(proc_root) else {
         return Vec::new();
@@ -156,7 +165,8 @@ pub fn processes_in(proc_root: &Path, uid: u32, prefix: &Path) -> Vec<WineProces
             let in_prefix = env
                 .iter()
                 .any(|(key, value)| key == "WINEPREFIX" && same_dir(Path::new(value), prefix));
-            if !in_prefix || !in_own_namespaces(proc_root, &dir) {
+            let can_reach = || in_own_namespaces(proc_root, &dir) || crate::rooms::is_room(&dir);
+            if !in_prefix || !can_reach() {
                 return None;
             }
             Some(WineProcess { pid, image, env })
@@ -198,14 +208,18 @@ pub(crate) fn everything_in(proc_root: &Path, uid: u32, prefix: &Path) -> Vec<u3
 /// accessibility bridge, which is asked to close with the title but is not it.
 pub(crate) const WINE_HELPERS: &[&str] = &["xalia.exe"];
 
+/// Wine's settings window. It belongs to no title, whoever opened it.
+pub const WINE_CONFIGURATION: &str = "winecfg.exe";
+
 /// The image names of a title's own processes among `found`: everything that
-/// is not one of Wine's helpers, each name once.
+/// is not one of Wine's helpers or its settings window, each name once.
 pub fn title_images(found: &[WineProcess]) -> Vec<String> {
     let mut images: Vec<String> = Vec::new();
     for process in found {
         let helper = SYSTEM_IMAGES
             .iter()
             .chain(WINE_HELPERS)
+            .chain(&[WINE_CONFIGURATION])
             .any(|h| h.eq_ignore_ascii_case(&process.image));
         if !helper
             && !images
@@ -228,8 +242,19 @@ pub fn own_uid() -> u32 {
 /// folder of a Proton prefix), started by anyone: an earlier window, a Steam
 /// shortcut, a terminal. Empty when nothing is. A title in the real-path
 /// image view's namespaces is not seen (see the module's notes).
+///
+/// Wine's settings window is named too. It is no title, but no other may start
+/// beside it: with another runtime, that would bring the prefix to its own
+/// version under the Wine that still runs there.
 pub fn running_in(prefix: &Path) -> Vec<String> {
-    title_images(&processes_in(Path::new("/proc"), own_uid(), prefix))
+    in_the_way(&processes_in(Path::new("/proc"), own_uid(), prefix))
+}
+
+pub(crate) fn in_the_way(found: &[WineProcess]) -> Vec<String> {
+    let is_settings = |p: &&WineProcess| p.image.eq_ignore_ascii_case(WINE_CONFIGURATION);
+    let mut images = title_images(found);
+    images.extend(found.iter().find(is_settings).map(|p| p.image.clone()));
+    images
 }
 
 /// The environment of every process of a title of `uid`, read from
@@ -366,6 +391,16 @@ pub fn try_lock(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     }
 }
 
+/// Whether somebody holds the lock on this file.
+pub fn is_locked(file: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    // Shared, so that two who look are not taken for one who holds it.
+    std::fs::File::open(file).is_ok_and(|file| {
+        // Safety: a plain flock on a descriptor owned here.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +438,22 @@ mod tests {
         let mut found = everything_in(root, 1000, Path::new("/games/a/pfx"));
         found.sort();
         assert_eq!(found, [1, 2, 3]);
+    }
+
+    #[test]
+    fn wines_settings_are_no_title_but_in_the_way_of_one() {
+        let process = |pid, image: &str| WineProcess {
+            pid,
+            image: image.into(),
+            env: Vec::new(),
+        };
+        let found = [process(1, "winecfg.exe"), process(2, "winecfg.exe")];
+        assert_eq!(title_images(&found), Vec::<String>::new());
+        assert_eq!(in_the_way(&found), ["winecfg.exe"]);
+        assert_eq!(
+            in_the_way(&[process(3, "services.exe")]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

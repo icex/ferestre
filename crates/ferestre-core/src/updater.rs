@@ -2,18 +2,23 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::{http, runtime, signing};
+use crate::{http, release_notes, runtime, signing};
 
 const API: &str = "https://api.github.com/repos/icex/ferestre/releases";
 const DOWNLOAD: &str = "https://github.com/icex/ferestre/releases/download";
-const FEED_LIMIT: u64 = 8 * 1024 * 1024;
+/// A page has 100 releases, and GitHub takes notes of up to 125,000 characters:
+/// long notes must not be what makes a check fail.
+const FEED_LIMIT: u64 = 32 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 64 * 1024;
+/// How many releases of the launcher are listed with what is new in them.
+const NOTES_LIMIT: usize = 20;
 
 /// AppImage launchers export these variables to their descendants too. Only
 /// use the image when Ferestre itself is executing from the matching AppDir.
@@ -117,6 +122,14 @@ impl Available {
     }
 }
 
+/// What is new in one release of the launcher, in lines of plain text. They
+/// come from the feed and, unlike the files, are not signed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Notes {
+    pub version: String,
+    pub items: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     pub schema: u32,
@@ -125,6 +138,10 @@ pub struct Status {
     /// Only writable, user-owned AppImages are replaced by this updater.
     pub appimage: Option<PathBuf>,
     pub launcher_unavailable: Option<String>,
+    /// The launcher's releases since the installed one, newest first. One
+    /// whose notes have no list is not in here.
+    #[serde(default)]
+    pub notes: Vec<Notes>,
 }
 impl Status {
     pub fn available(&self) -> bool {
@@ -143,6 +160,15 @@ impl Status {
             (None, Some(rt)) => format!("Runtime {} is available", rt.version),
             _ => "Ferestre is up to date".into(),
         }
+    }
+    /// Whether the notes have to say which version they are of: there are
+    /// several, or the one there is is not the version on offer.
+    pub fn notes_name_versions(&self) -> bool {
+        self.notes.len() > 1
+            || self
+                .launcher
+                .as_ref()
+                .is_some_and(|app| self.notes.iter().any(|notes| notes.version != app.version))
     }
 }
 
@@ -235,6 +261,56 @@ fn candidates(text: &str, found: &mut [Option<Release>; 2]) -> Result<usize> {
         }
     }
     Ok(count)
+}
+
+/// Add the notes of the launcher's releases in `text` that are newer than
+/// `current`. Read apart from the releases themselves: whatever the notes are,
+/// they have no say in which release is offered.
+fn collect_notes(text: &str, current: &[u64], notes: &mut BTreeMap<Vec<u64>, String>) {
+    #[derive(Deserialize)]
+    struct Described {
+        tag_name: String,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
+        body: serde_json::Value,
+    }
+    let Ok(releases) = serde_json::from_str::<Vec<Described>>(text) else {
+        return;
+    };
+    for release in releases {
+        let version = release
+            .tag_name
+            .strip_prefix('v')
+            .and_then(|version| numbers(version).ok())
+            .filter(|version| version.len() == 3 && version.as_slice() > current);
+        if let (Some(version), Some(body), false) = (
+            version,
+            release.body.as_str(),
+            release.draft || release.prerelease,
+        ) {
+            notes.entry(version).or_insert_with(|| body.to_string());
+        }
+    }
+}
+
+fn newest_notes(notes: &BTreeMap<Vec<u64>, String>) -> Vec<Notes> {
+    notes
+        .iter()
+        .rev()
+        .map(|(version, body)| Notes {
+            version: version
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join("."),
+            items: release_notes::items(body),
+        })
+        .filter(|notes| !notes.items.is_empty())
+        .take(NOTES_LIMIT)
+        .collect()
 }
 
 fn checksum(manifest: &str, name: &str) -> Result<String> {
@@ -350,8 +426,11 @@ fn check_with(
 ) -> Result<Status> {
     let current = current_launcher(current)?;
     let mut found = [None, None];
+    let mut notes = BTreeMap::new();
     for number in 1..=10 {
-        let count = candidates(&page(number)?, &mut found)?;
+        let text = page(number)?;
+        let count = candidates(&text, &mut found)?;
+        collect_notes(&text, &current, &mut notes);
         if count < 100 || found.iter().all(Option::is_some) {
             break;
         }
@@ -370,12 +449,17 @@ fn check_with(
         })
         .map(|r| authenticate_release(r, Component::Runtime, &fetch, key))
         .transpose()?;
+    let notes = match launcher {
+        Some(_) => newest_notes(&notes),
+        None => Vec::new(),
+    };
     Ok(Status {
         schema: 1,
         launcher,
         runtime,
         appimage,
         launcher_unavailable,
+        notes,
     })
 }
 
@@ -655,8 +739,14 @@ impl PreparedAppImage {
             meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
             "unsafe updater lock"
         );
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            bail!("another Ferestre update is already running");
+        // A program that this process starts has the lock too until it runs: for a
+        // moment, an update that is over can look like one that is running.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            if std::time::Instant::now() > until {
+                bail!("another Ferestre update is already running");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let staged = crate::cache::temporary_beside(&target.path, "update");
         // Own the file only after exclusive creation succeeds. A collision
@@ -777,7 +867,6 @@ mod tests {
     use super::*;
     use crate::signing::testing::TestKey;
     use serde_json::{json, Value};
-    use std::collections::BTreeMap;
 
     struct Feed {
         key: TestKey,
@@ -980,6 +1069,110 @@ mod tests {
         let result = feed.check("0.1.15", None).unwrap();
         assert_eq!(result.launcher.unwrap().version, "0.1.16");
         assert!(result.runtime.is_none());
+    }
+
+    #[test]
+    fn notes_are_of_every_stable_launcher_release_since_the_installed_one() {
+        let mut feed = Feed::new();
+        for (tag, body) in [
+            ("v0.1.14", "- Old"),
+            ("v0.1.16", "- **Sixteen.** And more"),
+            ("v0.1.18", "- Eighteen"),
+            ("runtime-11.0.20261103.1", "- Runtime"),
+            ("v0.1.15", "- Installed"),
+            ("v0.1.17", "Nothing listed"),
+            ("v0.1.10", "- Older"),
+        ] {
+            feed.release(tag);
+            feed.releases.last_mut().unwrap()["body"] = json!(body);
+        }
+        for (tag, unstable) in [("v0.1.19", "draft"), ("v0.1.20", "prerelease")] {
+            feed.release(tag);
+            let release = feed.releases.last_mut().unwrap();
+            release["body"] = json!("- Not yet");
+            release[unstable] = json!(true);
+        }
+        let status = feed.check("0.1.15", Some("11.0.1")).unwrap();
+        let notes = |version: &str, item: &str| Notes {
+            version: version.into(),
+            items: vec![item.into()],
+        };
+        assert_eq!(
+            status.notes,
+            [notes("0.1.18", "Eighteen"), notes("0.1.16", "Sixteen")]
+        );
+        assert!(status.notes_name_versions());
+        let one = feed.check("0.1.17", None).unwrap();
+        assert_eq!(one.notes, [notes("0.1.18", "Eighteen")]);
+        assert!(!one.notes_name_versions());
+        // Only the runtime is new: its notes are no list of changes.
+        let runtime = feed.check("0.1.18", Some("11.0.1")).unwrap();
+        assert!(runtime.available() && runtime.notes.is_empty());
+    }
+
+    #[test]
+    fn odd_notes_change_nothing_about_the_offer() {
+        let huge = "- x ".repeat(2_000_000);
+        for body in [
+            json!(null),
+            json!(7),
+            json!({"a": [1, 2]}),
+            json!(["- item"]),
+            json!(""),
+            json!(huge),
+            json!("- \u{0}\u{1b}[31m\u{202e}"),
+        ] {
+            let mut feed = Feed::new();
+            feed.release("v0.1.16");
+            feed.release("v0.1.17");
+            feed.releases[1]["body"] = body;
+            let status = feed.check("0.1.15", None).unwrap();
+            assert_eq!(status.launcher.unwrap().version, "0.1.17");
+            assert!(status
+                .notes
+                .iter()
+                .all(|notes| notes.items.iter().all(|item| item.chars().count() < 300)));
+        }
+        // Half a character: no text at all, for a reader that wants it.
+        let mut feed = Feed::new();
+        feed.release("v0.1.16");
+        feed.releases[0]["body"] = json!("HALF");
+        let text = serde_json::to_string(&feed.releases)
+            .unwrap()
+            .replace("HALF", "- \\ud800");
+        let status = check_with(
+            "0.1.15",
+            None,
+            None,
+            None,
+            |_| Ok(text.clone()),
+            |url, _| Ok(feed.files[url].clone()),
+            &feed.key.public(),
+        )
+        .unwrap();
+        assert!(status.launcher.is_some() && status.notes.is_empty());
+    }
+
+    #[test]
+    fn a_status_is_read_with_and_without_notes() {
+        let old = json!({"schema": 1, "launcher": null, "runtime": null,
+            "appimage": null, "launcher_unavailable": null});
+        let status: Status = serde_json::from_value(old).unwrap();
+        assert!(status.notes.is_empty());
+
+        /// As versions up to 0.1.37 read it.
+        #[derive(Deserialize)]
+        struct Before {
+            schema: u32,
+            launcher: Option<Available>,
+        }
+        let mut feed = Feed::new();
+        feed.release("v0.1.16");
+        feed.releases[0]["body"] = json!("- New");
+        let text = serde_json::to_string(&feed.check("0.1.15", None).unwrap()).unwrap();
+        assert!(text.contains(r#""notes":[{"version":"0.1.16","items":["New"]}]"#));
+        let before: Before = serde_json::from_str(&text).unwrap();
+        assert_eq!((before.schema, before.launcher.is_some()), (1, true));
     }
 
     #[test]

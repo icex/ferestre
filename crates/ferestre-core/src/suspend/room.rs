@@ -1,15 +1,15 @@
 //! Whether the system still has room with a game suspended, and where the
 //! game's memory goes.
 
+use super::place::Place;
 use super::GIB;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// What must stay free with a game suspended, for the desktop and what is
-/// played next. Tried with a few real games: see `docs/SUSPEND-GAMES.md`.
-pub const KEEP_FREE: u64 = 4 * GIB;
-/// Below this another game is not started without a question.
-pub const FREE_TO_PLAY: u64 = 8 * GIB;
+/// Below this another game is not started without a question. What a big game
+/// takes: with less left for it, one of 5 to 7 GB got itself or the suspended
+/// one ended in tries with 8 GB of memory, and with more none did.
+pub const FREE_TO_PLAY: u64 = 5 * GIB;
 
 /// The graphics memory of some processes, in bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -119,36 +119,18 @@ pub(super) fn held(proc_root: &Path, pid: u32) -> u64 {
         .sum()
 }
 
-/// How much graphics memory the kernel keeps in the computer's memory before
-/// it starts to swap it. `None` where the driver has no such limit.
-pub(super) fn shared_limit() -> Option<u64> {
-    let pages = std::fs::read_to_string("/sys/module/ttm/parameters/pages_limit").ok()?;
-    // Safety: sysconf only reads.
-    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
-    pages.trim().parse::<u64>().ok()?.checked_mul(page)
-}
-
-/// What is free once the kernel has had to move the video memory of the
-/// suspended games into the computer's own, which it does when another game
-/// needs the card. What they share already is not free now.
+/// What is left for another game if that fills the graphics card. What the
+/// suspended games have on it then has no place but the computer's own memory,
+/// from where it cannot be swapped: no swap makes up for it, and none is counted.
+/// What they share already is not free now. That holds wherever they go: one that
+/// stays in memory only has more on the card, and leaves less available.
 pub(super) fn left(available: u64, suspended: Graphics) -> u64 {
     available.saturating_sub(suspended.video)
 }
 
-/// Whether the suspended games can stay so with `keep` free.
-pub(super) fn enough(
-    available: u64,
-    suspended: Graphics,
-    shared_limit: Option<u64>,
-    keep: u64,
-) -> bool {
-    left(available, suspended) >= keep
-        && shared_limit.is_none_or(|limit| suspended.video + suspended.shared < limit)
-}
-
-/// Where the memory of a suspended game goes.
+/// Where the system swaps to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Swap {
+enum Swap {
     /// To memory again, compressed.
     Compressed,
     Disk,
@@ -159,10 +141,13 @@ pub enum Swap {
 }
 
 impl Swap {
-    pub fn text(self) -> &'static str {
+    fn text(self) -> &'static str {
         match self {
-            Swap::Compressed => "compressed memory (zram)",
-            Swap::Disk => "the disk (swap)",
+            Swap::Compressed => {
+                "to compressed memory (zram). That is still this computer's memory, so only a part \
+                 of it becomes free"
+            }
+            Swap::Disk => "to the system's swap on a disk",
             Swap::Nowhere => "nowhere: there is no free swap, so it stays in memory",
             Swap::Unmovable => {
                 "nowhere: this system cannot move one program's memory, so it stays in use"
@@ -171,11 +156,50 @@ impl Swap {
     }
 }
 
-pub fn swap() -> Swap {
-    if !super::cgroup::can_reclaim() {
-        return Swap::Unmovable;
+pub(super) fn swaps() -> String {
+    std::fs::read_to_string("/proc/swaps").unwrap_or_default()
+}
+
+/// Whether a game that goes to `place` may be swapped out: not to a disk if
+/// nothing is to be written to one.
+pub(super) fn may_swap(place: &Place) -> bool {
+    place.folder().is_some() || stays_in_memory(&swaps())
+}
+
+/// Whether there is swap, and all of it is compressed memory.
+pub(super) fn stays_in_memory(swaps: &str) -> bool {
+    let mut names = swaps.lines().skip(1).peekable();
+    names.peek().is_some() && names.all(|name| name.starts_with("/dev/zram"))
+}
+
+/// Where the system puts what no file has of the normal memory of a game that goes
+/// to `place`, to go after "goes". And whether it leaves this computer's memory at all.
+pub(super) fn rest_goes_to(place: &Place) -> (&'static str, bool) {
+    let swaps = swaps();
+    let swap = if super::cgroup::can_reclaim() {
+        swap_of(&swaps)
+    } else {
+        Swap::Unmovable
+    };
+    goes_to(place, swap, stays_in_memory(&swaps))
+}
+
+fn goes_to(place: &Place, swap: Swap, stays_in_memory: bool) -> (&'static str, bool) {
+    let moves = !matches!(swap, Swap::Nowhere | Swap::Unmovable);
+    if moves && place.folder().is_none() && !stays_in_memory {
+        let text = match swap {
+            Swap::Compressed => {
+                "nowhere: it stays in memory as it is. It is not compressed (zram), because this \
+                 system also has swap on a disk, where some of it could end up"
+            }
+            _ => {
+                "nowhere: it stays in memory, and Ferestre writes none of it to the swap on the \
+                 disk. The system may, if memory runs short"
+            }
+        };
+        return (text, false);
     }
-    swap_of(&std::fs::read_to_string("/proc/swaps").unwrap_or_default())
+    (swap.text(), moves)
 }
 
 /// The kernel fills the device with the highest priority first.
@@ -203,6 +227,8 @@ fn swap_of(swaps: &str) -> Swap {
 
 #[cfg(test)]
 mod tests {
+    use super::super::drive::Drive;
+    use super::super::place::{Folder, InMemory};
     use super::*;
 
     const AMD: &str = "pos:\t0\ndrm-driver:\tamdgpu\ndrm-client-id:\t77\ndrm-pdev:\t0000:03:00.0\n\
@@ -236,21 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn video_memory_needs_room_in_the_computers_own() {
-        let held = |video, shared| Graphics {
-            video: video * GIB,
-            shared: shared * GIB,
-        };
-        let enough = |available, held| enough(available * GIB, held, Some(15 * GIB), 4 * GIB);
-        assert!(enough(12, held(8, 1)));
-        assert!(!enough(11, held(8, 1)));
-        // More than the kernel keeps there, however much is free.
-        assert!(!enough(64, held(14, 1)));
-        assert!(super::enough(20 * GIB, held(14, 1), None, 4 * GIB));
-        assert!(!enough(1, held(8, 0)));
-    }
-
-    #[test]
     fn swap_goes_to_the_highest_priority_that_has_room() {
         let head = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
         let zram = "/dev/zram0                              partition\t32000\t\t100\t\t100\n";
@@ -263,5 +274,37 @@ mod tests {
         assert_eq!(of(&[full]), Swap::Nowhere);
         assert_eq!(of(&[]), Swap::Nowhere);
         assert_eq!(swap_of(""), Swap::Nowhere);
+    }
+
+    /// The system may fill one swap and go on with the next.
+    #[test]
+    fn in_memory_only_means_no_swap_on_a_disk() {
+        let head = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
+        let zram = "/dev/zram0                              partition\t32000\t\t100\t\t100\n";
+        let disk = "/swap/swapfile                          file\t\t33000\t\t0\t\t10\n";
+        assert!(stays_in_memory(&[head, zram].concat()));
+        for lines in [&[head, zram, disk][..], &[head, disk], &[head], &[]] {
+            assert!(!stays_in_memory(&lines.concat()), "{lines:?}");
+        }
+
+        let memory = Place::Memory(InMemory::Chosen);
+        let folder = Place::Disk(Folder {
+            path: "/x".into(),
+            drive: Drive::Nvme,
+            free: 1,
+            direct: true,
+        });
+        assert!(may_swap(&folder));
+        for (place, swap, only_zram, moves, says) in [
+            (&memory, Swap::Compressed, true, true, "zram"),
+            (&memory, Swap::Compressed, false, false, "not compressed"),
+            (&memory, Swap::Disk, false, false, "none of it"),
+            (&memory, Swap::Nowhere, false, false, "no free swap"),
+            (&folder, Swap::Disk, false, true, "on a disk"),
+            (&folder, Swap::Unmovable, false, false, "cannot move"),
+        ] {
+            let (text, goes) = goes_to(place, swap, only_zram);
+            assert!(goes == moves && text.contains(says), "{swap:?}: {text}");
+        }
     }
 }

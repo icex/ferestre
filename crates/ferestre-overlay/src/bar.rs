@@ -12,8 +12,9 @@ use anyhow::{bail, Context, Result};
 use ferestre_core::bar::hold::{self, Hold};
 use ferestre_core::bar::overlay::Overlay;
 use ferestre_core::bar::trigger::{ChatEnd, Shortcut};
-use ferestre_core::bar::{has_wayland_window, Launch, PAD_CAPABILITY};
+use ferestre_core::bar::{has_wayland_window, Launch, StopResult, PAD_CAPABILITY};
 use ferestre_core::frames::Reader;
+use ferestre_core::suspend::cover::{keep_ready, Ready};
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 use glib::translate::IntoGlib;
@@ -23,7 +24,7 @@ use serde_json::json;
 
 use crate::backend::compositor_is_kwin;
 use crate::chat::{CallState, Chat, FromChat, Handed, Known, Output, ToChat};
-use crate::game::{GameWindow, Lookup, Part, Rect, WindowId};
+use crate::game::{GameWindow, Lookup, Part, Program, Rect, WindowId};
 use crate::kwin::Kwin;
 use crate::layer::LayerShell;
 use crate::layout::{Kind, Store};
@@ -35,7 +36,7 @@ use crate::state::{Achievement, Request, Sources, Update};
 use crate::sway::Sway;
 use crate::ui::{PadSupport, Ui};
 use crate::widgets::{microphone_sign, unlock_notice, Act, Call, ChatPhase, Counted};
-use crate::windows::Windows;
+use crate::windows::{Of, Windows};
 use crate::x11::{Focus, Grabber};
 use crate::{emit, service, theme, Options};
 
@@ -156,12 +157,16 @@ struct Opened {
     dir: PathBuf,
     pause: Option<PauseFile>,
     frames: Option<Reader>,
+    /// What the game was when the bar last opened over it.
+    program: Program,
 }
 
 impl Opened {
     /// Whether the game's Wine keeps the controllers from it while it is paused.
     fn holds_pads(&self) -> bool {
-        self.pause.is_some() && self.launch.provides(PAD_CAPABILITY)
+        self.pause.is_some()
+            && self.program == Program::Wine
+            && self.launch.provides(PAD_CAPABILITY)
     }
 }
 
@@ -248,6 +253,8 @@ pub struct Bar {
     /// So many ticks it has had no window at all.
     without: Cell<u32>,
     pads: RefCell<Option<Pads>>,
+    /// For the picture of a game that is suspended here.
+    cover: RefCell<Option<Ready>>,
     chat: RefCell<ChatSide>,
     /// The window's parts, where it is cut to them.
     cut: RefCell<Option<Vec<Part>>>,
@@ -351,6 +358,7 @@ impl Bar {
             hidden: Cell::new(0),
             without: Cell::new(0),
             pads: RefCell::new(None),
+            cover: RefCell::new(None),
             chat: RefCell::default(),
             cut: RefCell::new(None),
             chat_gone: Cell::new(None),
@@ -386,6 +394,7 @@ impl Bar {
                 can_suspend: false,
                 suspend_refusal: None,
                 away: 0,
+                native: false,
             };
             bar.enter(dir, launch);
         }
@@ -419,6 +428,7 @@ impl Bar {
             dir: dir.into(),
             pause: pause.ok(),
             frames: None,
+            program: Program::Wine,
         }));
         // With what is known of it already, so that nothing else shows first.
         let known = self.links.sources.launch(&launch);
@@ -702,7 +712,10 @@ impl Bar {
     fn find_game(&self) -> Result<(GameWindow, PathBuf, Launch)> {
         match &self.links.games {
             Games::One(dir) => {
-                let game = self.lookup.active_game(dir)?;
+                let game = self.lookup.active_game(Of {
+                    folder: dir,
+                    may_be_native: false,
+                })?;
                 let launch = self.context.borrow().as_ref().map(|c| c.launch.clone());
                 Ok((game, dir.clone(), launch.context("no launch")?))
             }
@@ -712,7 +725,11 @@ impl Bar {
                     .launch_of(pid)
                     .context("the active window is not a game Ferestre started")?;
                 let dir = overlay.folder(&launch.id).context("the game has ended")?;
-                Ok((self.lookup.active_game(&dir)?, dir, launch))
+                let game = self.lookup.active_game(Of {
+                    folder: &dir,
+                    may_be_native: launch.native,
+                })?;
+                Ok((game, dir, launch))
             }
         }
     }
@@ -773,6 +790,9 @@ impl Bar {
         self.keep_focus
             .set(keep_focus && matches!(self.shell, Shell::X11(_)));
         self.enter(&dir, launch.clone());
+        if let Some(context) = &mut *self.context.borrow_mut() {
+            context.program = game.program;
+        }
         self.follow_player();
         self.call_is_over(&launch);
         self.drop_pins();
@@ -834,6 +854,7 @@ impl Bar {
         self.without.set(0);
         self.resting.set(false);
         self.refused.set(0);
+        self.cover.replace(launch.can_suspend.then(keep_ready));
         self.pad_used.set(Instant::now());
         // With desktops of their own, outputs can differ from the start.
         let desktop = self.lookup.current_desktop(game.id);
@@ -878,7 +899,13 @@ impl Bar {
 
     fn pad_support(&self) -> PadSupport {
         match &*self.pads.borrow() {
-            Some(pads) if pads.are_refused() => PadSupport::Refused,
+            Some(pads) if pads.are_refused() => {
+                let context = self.context.borrow();
+                let wine = context
+                    .as_ref()
+                    .is_none_or(|it| it.program == Program::Wine);
+                PadSupport::Refused { wine }
+            }
             Some(_) => PadSupport::Yes,
             None => PadSupport::NoLibrary,
         }
@@ -993,8 +1020,14 @@ impl Bar {
             }
             context.frames.as_ref()?.read().ok()
         });
+        // The counter is loaded by a variable, which has not reached this one.
+        let apart = Program::Native { sandboxed: true };
+        let is_apart = context.as_ref().is_some_and(|it| it.program == apart);
         drop(context);
-        self.ui.count(Counted::from(reading));
+        self.ui.count(match Counted::from(reading) {
+            Counted::Waiting if is_apart => Counted::Apart,
+            counted => counted,
+        });
     }
 
     fn has_input(&self) -> bool {
@@ -1975,6 +2008,7 @@ impl Bar {
             self.links.hold.keep(hold::Game {
                 folder: context.dir.clone(),
                 hidraw_is_held: false,
+                is_native: context.program != Program::Wine,
             });
         }
     }
@@ -2501,6 +2535,7 @@ impl Bar {
         self.ui.closed();
         WidgetExt::display(&self.window).flush();
         emit(json!({"event": "closed", "reason": reason}));
+        self.cover.take();
         let game = self.game.take();
         // During a call it is also where to look for a screen locker.
         self.pin_game.replace(game.clone());
@@ -2558,15 +2593,20 @@ impl Bar {
 
     /// To another game that runs. This one goes on if it cannot be suspended.
     fn go_to(self: &Rc<Self>, product: &str, suspend: bool) {
-        let dir = match &self.links.games {
+        let window = match &self.links.games {
             Games::One(_) => None,
             Games::Registered(overlay) => {
                 let mut all = overlay.launches().into_iter();
                 let launch = all.find(|launch| launch.product_id.eq_ignore_ascii_case(product));
-                launch.and_then(|launch| overlay.folder(&launch.id))
+                launch.and_then(|launch| {
+                    self.lookup.window_of(Of {
+                        folder: &overlay.folder(&launch.id)?,
+                        may_be_native: launch.native,
+                    })
+                })
             }
         };
-        match dir.and_then(|dir| self.lookup.window_of(&dir)) {
+        match window {
             Some(window) => {
                 self.next.set(Some(window));
                 if suspend {
@@ -2576,6 +2616,18 @@ impl Bar {
             }
             None => self.ui.games.has_no_window(product),
         }
+    }
+
+    /// Asks a launch's game to close its window, if it is a Linux program: Wine
+    /// cannot be asked to do it then.
+    pub fn close_native(&self, launch: &Launch) -> Option<StopResult> {
+        let Games::Registered(overlay) = &self.links.games else {
+            return None;
+        };
+        self.lookup.close_native(Of {
+            folder: &overlay.folder(&launch.id)?,
+            may_be_native: launch.native,
+        })
     }
 
     /// Puts that game in front, as a taskbar would.

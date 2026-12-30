@@ -202,6 +202,7 @@ jobs:
             target/release/ferestre
             target/release/ferestre-gui
             target/release/ferestre-overlay
+            target/release/ferestre-room
           if-no-files-found: error
           retention-days: 1
 
@@ -244,6 +245,10 @@ jobs:
       - name: Build the layer-shell libraries
         run: packaging/layer-shell/build.sh build/layer-shell
 
+      # In a container of its own, so that it is the same everywhere.
+      - name: Build CRIU
+        run: packaging/criu/build.sh build/criu
+
       # Kept with their paths, which is where the packaging looks for them.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -253,6 +258,7 @@ jobs:
             crates/ferestre-chat/target/release/ferestre-chat-view
             build/bar-layer
             build/layer-shell
+            build/criu
           if-no-files-found: error
           retention-days: 1
 
@@ -358,6 +364,7 @@ jobs:
         run: |
           chmod 0755 target/release/ferestre target/release/ferestre-gui \
               target/release/ferestre-overlay \
+              target/release/ferestre-room build/criu/criu \
               crates/ferestre-chat/target/release/ferestre-chat \
               crates/ferestre-chat/target/release/ferestre-chat-view \
               third_party/xodus-cli/target/release/xodus-cli \
@@ -385,7 +392,10 @@ jobs:
           for program in ferestre-chat ferestre-chat-view; do
               install -Dm755 "crates/ferestre-chat/target/release/$program" "$root/usr/bin/$program"
           done
-          cp -r build/bar-layer build/layer-shell "$root/usr/lib/ferestre/"
+          # What keeps suspended games over a restart. CRIU's licence and
+          # sources are in its folder.
+          install -Dm755 target/release/ferestre-room "$root/usr/bin/ferestre-room"
+          cp -r build/bar-layer build/layer-shell build/criu "$root/usr/lib/ferestre/"
           install -Dm755 third_party/xodus-cli/target/release/xodus-cli \
               "$root/usr/lib/ferestre/client/xodus-cli"
           install -Dm755 third_party/xodus-cli/target/release/xodus-service \
@@ -444,6 +454,8 @@ jobs:
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           FERESTRE_OVERLAY_BIN: target/release/ferestre-overlay
+          FERESTRE_ROOM_BIN: target/release/ferestre-room
+          FERESTRE_CRIU_DIR: build/criu
           FERESTRE_CHAT_BIN: crates/ferestre-chat/target/release/ferestre-chat
           FERESTRE_BAR_LAYER_DIR: build/bar-layer
           FERESTRE_LAYER_SHELL_DIR: build/layer-shell

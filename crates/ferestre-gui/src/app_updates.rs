@@ -1,4 +1,5 @@
 //! Application/runtime updates use their own background check and global banner.
+//! Its button opens a popup that says what is new and asks before updating.
 use super::*;
 use ferestre_core::updater;
 use serde::Deserialize;
@@ -118,16 +119,19 @@ pub fn render(ui: &Ui) {
         let title = if status.actionable() {
             status.title()
         } else {
-            format!(
-                "{}. Update Ferestre with your package manager.",
-                status.title()
-            )
+            format!("{}. {BY_PACKAGE_MANAGER}", status.title())
         };
         ui.update_banner.set_title(&title);
         ui.update_banner
-            .set_button_label(status.actionable().then_some("Update"));
+            .set_button_label(Some(if status.actionable() {
+                "Update…"
+            } else {
+                "What's new"
+            }));
+        // What is new can be read at any time; an update waits for the rest.
         ui.update_banner.set_sensitive(
-            !state.updating && ui.busy.borrow().is_none() && ui.running.borrow().is_empty(),
+            !status.actionable()
+                || !state.updating && ui.busy.borrow().is_none() && ui.running.borrow().is_empty(),
         );
         ui.update_banner.set_visible(true);
         ui.update_banner.set_revealed(true);
@@ -155,10 +159,101 @@ fn message(stderr: &[u8]) -> String {
         .collect()
 }
 
-pub fn update(ui: &Ui) {
+const BY_PACKAGE_MANAGER: &str = "Update Ferestre with your package manager.";
+
+/// The banner's button: say what is new, and update if the person wants to.
+pub fn offer(ui: &Ui) {
+    if ui.window.visible_dialog().is_some() || *ui.closing.borrow() {
+        return;
+    }
+    let status = ui.app_updates.borrow().status.clone();
+    let Some(status) = status.filter(updater::Status::available) else {
+        return;
+    };
+    // The launcher waits for the package manager, whatever the runtime does.
+    let managed = status.launcher.is_some() && status.appimage.is_none();
+    let body = match (managed, status.actionable()) {
+        (true, true) => format!("{BY_PACKAGE_MANAGER} Only the runtime is updated here."),
+        (true, false) => BY_PACKAGE_MANAGER.to_string(),
+        _ => String::new(),
+    };
+    let dialog = adw::AlertDialog::new(Some(&status.title()), Some(&body));
+    dialog.set_heading_use_markup(false);
+    dialog.set_body_use_markup(false);
+    // The runtime's own notes are no list of changes.
+    if status.launcher.is_some() {
+        let news = whats_new(&status);
+        if managed {
+            news.set_margin_top(12);
+        }
+        dialog.set_extra_child(Some(&news));
+    }
+    if status.actionable() {
+        dialog.add_response("later", "Later");
+        dialog.add_response("update", "Update");
+        dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("update"));
+    } else {
+        dialog.add_response("later", "Close");
+        dialog.set_default_response(Some("later"));
+    }
+    dialog.set_close_response("later");
+    controller::scroll_with_keys(dialog.upcast_ref());
+    let window = ui.window.clone();
+    let ui = ui.clone();
+    dialog.connect_response(Some("update"), move |_, _| update(&ui, &status));
+    dialog.present(Some(&window));
+}
+
+/// The changes as a list. They are not signed: plain text and nothing else.
+fn whats_new(status: &updater::Status) -> gtk::Box {
+    let label = |text: &str, classes: &[&str]| {
+        gtk::Label::builder()
+            .label(text)
+            .use_markup(false)
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .css_classes(classes.to_vec())
+            .build()
+    };
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    if status.notes.is_empty() {
+        list.append(&label("The release notes list no changes.", &["dim-label"]));
+        return list;
+    }
+    list.append(&label("What's new", &["heading"]));
+    for notes in &status.notes {
+        if status.notes_name_versions() {
+            let version = label(&notes.version, &["caption-heading", "dim-label"]);
+            version.set_margin_top(6);
+            list.append(&version);
+        }
+        for item in &notes.items {
+            let bullet = gtk::Label::builder()
+                .label("•")
+                .valign(gtk::Align::Start)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .build();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.append(&bullet);
+            row.append(&label(item, &[]));
+            list.append(&row);
+        }
+    }
+    list
+}
+
+/// Install what `offered` has, or something newer.
+fn update(ui: &Ui, offered: &updater::Status) {
     if !ui.running.borrow().is_empty() {
-        ui.toasts
-            .add_toast(toast("Close running games before updating Ferestre"));
+        let mut games = ui.model.borrow().launches.clone();
+        games.retain(|game| game.state == ferestre_core::suspend::State::Suspended);
+        ui.toasts.add_toast(toast(match games.as_slice() {
+            [] => "Close running games before updating Ferestre",
+            _ => "Close running and suspended games before updating Ferestre",
+        }));
         return;
     }
     if ui.app_updates.borrow().restart.is_some() {
@@ -167,13 +262,10 @@ pub fn update(ui: &Ui) {
     }
     let (minimum_launcher, minimum_runtime, expected_image) = {
         let state = ui.app_updates.borrow();
-        let Some(status) = &state.status else {
-            return;
-        };
-        let app = status
+        let app = offered
             .launcher
             .as_ref()
-            .filter(|_| status.appimage.is_some());
+            .filter(|_| offered.appimage.is_some());
         if app.is_some() && state.original_image.is_none() {
             ui.toasts
                 .add_toast(toast("Restart Ferestre before updating this AppImage"));
@@ -181,7 +273,7 @@ pub fn update(ui: &Ui) {
         }
         (
             app.map(|r| r.version.clone()),
-            status.runtime.as_ref().map(|r| r.version.clone()),
+            offered.runtime.as_ref().map(|r| r.version.clone()),
             app.and(state.original_image.clone()),
         )
     };

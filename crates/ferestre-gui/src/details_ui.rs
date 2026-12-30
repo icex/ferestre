@@ -1,6 +1,7 @@
 //! One game's details: what the window knows, and what Microsoft's catalog says.
 use super::*;
 use ferestre_core::product_details::{self, AgeRating, Details, PlayerRating, Requirement, Row};
+use ferestre_core::trailers::Trailer;
 
 /// What a large button does, for a title with this id and name: a bundle's
 /// is the game in it.
@@ -317,6 +318,7 @@ pub fn open(
         store.connect_clicked(move |button| open_link(button, &url));
         title.append(&store);
         let shown = Page {
+            product_id: product_id.to_string(),
             stack: stack.clone(),
             tabs: tabs.clone(),
             overview,
@@ -391,6 +393,7 @@ pub fn open(
 
 /// The parts the catalog's answer fills in.
 struct Page {
+    product_id: String,
     stack: adw::ViewStack,
     tabs: gtk::ScrolledWindow,
     overview: gtk::Box,
@@ -766,12 +769,18 @@ fn link_list(links: &[Row]) -> adw::PreferencesGroup {
     list
 }
 
-/// The banner and screenshots, one at a time. Each is fetched in turn while
-/// the page is open; one that cannot be fetched is left out.
-fn carousel(ui: &Ui, urls: Vec<String>) -> Option<gtk::Box> {
+/// The trailers, the banner and the screenshots, one at a time. The pictures
+/// are fetched in turn while the page is open; one that cannot be fetched is
+/// left out. Of a trailer, only its preview is fetched.
+fn carousel(
+    ui: &Ui,
+    product_id: &str,
+    trailers: Vec<Trailer>,
+    urls: Vec<String>,
+) -> Option<gtk::Box> {
     let paths = ui.model.borrow().paths.clone()?;
     let dir = paths.cache_dir().join("catalog").join("pictures");
-    if urls.is_empty() {
+    if urls.is_empty() && trailers.is_empty() {
         return None;
     }
     let carousel = adw::Carousel::builder()
@@ -831,9 +840,39 @@ fn carousel(ui: &Ui, urls: Vec<String>) -> Option<gtk::Box> {
     let waiting = bone(-1, PICTURE_HEIGHT);
     shown.append(&waiting);
     shown.append(&all);
+    if !trailers.is_empty() {
+        carousel.connect_page_changed(|carousel, _| {
+            trailers_ui::stop();
+            trailers_ui::reach(carousel);
+        });
+        let note = label("", &["caption", "dim-label"]);
+        note.set_selectable(true);
+        note.set_focusable(false);
+        note.set_visible(false);
+        all.append(&note);
+        trailers_ui::check(&note);
+    }
+    let store = format!("{STORE_PAGE}{product_id}");
 
     let (weak_all, weak) = (all.downgrade(), carousel.downgrade());
     glib::spawn_future_local(async move {
+        for trailer in trailers {
+            let (dir, preview) = (dir.clone(), trailer.preview.clone());
+            let got = if preview.is_empty() {
+                None
+            } else {
+                off_thread(move || product_details::picture(&dir, &preview)).await
+            };
+            let (Some(all), Some(carousel)) = (weak_all.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            let preview = got.and_then(Result::ok);
+            let page = trailers_ui::page(&trailer, &store, preview.as_deref());
+            carousel.append(&page);
+            trailers_ui::reach(&carousel);
+            waiting.set_visible(false);
+            all.set_visible(true);
+        }
         for url in urls {
             let dir = dir.clone();
             let got = off_thread(move || product_details::picture(&dir, &url)).await;
@@ -979,7 +1018,7 @@ async fn fill(ui: &Ui, shown: &Page, details: Details) {
     shown.makers.set_label(&makers.join("  ·  "));
     shown.makers.set_visible(!makers.is_empty());
 
-    if let Some(pictures) = carousel(ui, details.pictures) {
+    if let Some(pictures) = carousel(ui, &shown.product_id, details.trailers, details.pictures) {
         shown.top.append(&pictures);
     }
     if !details.categories.is_empty() {

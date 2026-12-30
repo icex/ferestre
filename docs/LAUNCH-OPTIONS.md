@@ -25,6 +25,40 @@ format and other recipe fields, see [Recipes](RECIPES.md) and the
 | Arguments | Command-line arguments for a local game. |
 | Wrapper commands | Commands that wrap a local game's launch, such as `gamemoderun`. |
 
+### Wine tools
+
+| Button | What it opens |
+|---|---|
+| Wine configuration | Wine's own settings, `winecfg`: the Windows version, DLL overrides, drives and sound. |
+| Winetricks | [winetricks](https://github.com/Winetricks/winetricks), which installs DLLs, fonts and other Windows parts. Where it asks for a wineprefix, **Select the default wineprefix** is this game's. |
+
+Both work on the game's own Wine prefix with the runtime that the game starts
+with, and change no other prefix. Games that share a prefix share what is set
+there. If there is no prefix yet, it is made first, which takes a moment.
+
+- They use what is saved. After a change of the runtime or of the Wine prefix
+  directory, choose **Save** first.
+- They cannot be opened while a game runs or is suspended in the prefix, and
+  the game does not start while one of them is open. They stay open when the
+  page or Ferestre is closed.
+- winetricks is not part of Ferestre. If it, `cabextract` or `zenity` (or
+  `kdialog`) is missing, the page has the command that installs it. It also
+  needs the 32-bit libraries of your system, even for a 64-bit game.
+- winetricks cannot show a path with an apostrophe or an `&`. It gets such a
+  prefix through a link in Ferestre's state folder, which its window names.
+- Games that Steam or Epic starts have a prefix and a Proton of that launcher,
+  which Ferestre leaves alone.
+
+If one does not open, the message names a log, `<game>-wine-config.log` or
+`<game>-winetricks.log` in the games folder.
+
+In a terminal: `ferestre wine-config GAME` and `ferestre winetricks GAME`. With
+verbs, winetricks works without its window:
+`ferestre winetricks GAME -- corefonts`.
+
+Winetricks can break a game's prefix, as anywhere else. Change what a game
+needs, and one thing at a time.
+
 ## Display
 
 | Setting | Variable | What it controls |

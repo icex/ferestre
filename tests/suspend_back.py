@@ -282,11 +282,12 @@ def run(check, session, binaries, Launch):
         launch.ferestre('suspend', 'local-standin')
         wait(lambda: session.active() == 'Ferestre', 'Ferestre in front')
         press_key(LEFT)
-        time.sleep(.2)
-        steered_to = focus()
+        # A redraw takes the focus away for a moment.
+        steered_to = f'{OTHER_NAME} · Play'
+        on(steered_to, 'after the key')
         wait(lambda: button(f'{NAME} · Resume'), 'it is suspended')
         time.sleep(2.5)
-        check('but not once the player has steered', focus() == steered_to, (steered_to, focus()))
+        check('but not once the player has steered', focus() == [steered_to], focus())
         launch.ferestre('end', '--without-saving', 'local-standin')
         ended()
 
@@ -294,7 +295,10 @@ def run(check, session, binaries, Launch):
         play()
         suspend = subprocess.Popen([launch.cli, 'suspend', 'local-standin'], env=session.env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        wait(lambda: session.active() == NOTES, 'the other program')
+        # It has the focus for less than `wait` takes to look again.
+        by = time.monotonic() + 20
+        while session.active() != NOTES and time.monotonic() < by:
+            time.sleep(.01)
         in_front(BROWSER)
         suspend.wait(20)
         wait(lambda: button(f'{NAME} · Resume'), 'it is suspended')

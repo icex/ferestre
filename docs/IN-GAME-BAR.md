@@ -22,7 +22,7 @@ At any other time it brings Ferestre's window to the front.
 **Another button.** Steam may take the Xbox button for itself, and some
 controllers have none. Choose **View + Menu**, pressed together, or **Both
 sticks**, pressed in. The Xbox button then brings Ferestre forward, also during
-a game. If Ferestre's own window is in front, View and Menu also act in it.
+a game. Pressed together they do nothing else in Ferestre's own window.
 
 **The keyboard shortcut** on Wayland is your desktop's to give. Press
 **Set up…** in Settings: the desktop decides the keys and may ask you.
@@ -152,6 +152,10 @@ beside it, and **Chat** in the bar leads straight there.
 - In a one-to-one chat, type up to 256 characters in **Message** and press
   **Enter** or **Send**. The bar uses the Player's Xbox sign-in. With a
   controller, press **A** on the field to open the on-screen keyboard.
+- Ferestre is not an official Xbox app and sends messages with a sign-in that is
+  not registered to Ferestre, so Xbox could restrict an account for it. If you do
+  not want that, write on Xbox's page instead: **Open profile on Xbox.com**, on
+  somebody's profile.
 - A message is in the chat at once, dimmed and marked **Sending…** until Xbox has
   it. You can write the next one meanwhile. They go out in their order.
 - One that failed stays there and says why. **Send again** sends it once more,
@@ -316,11 +320,28 @@ as the key of a row, never as a text. To try it without an account see
     is not the game: the bar does not open over its window.
   - If the game closes its window and shows no other within two seconds, an open
     bar closes. Pinned widgets come back with the next window.
-  - A game inside a Gamescope of your own, from a wrapper, does not get the bar.
-    Ferestre does not know of that one, so there is no notification either.
+  - A Windows game inside a Gamescope of your own, from a wrapper, does not get
+    the bar. Ferestre does not know of that one, so there is no notification
+    either.
   - With two games at once, one of which minimizes itself without the keyboard,
     the bar is set up for that one until it ends. It does not open over the other
     if that has a Wayland window.
+- A game of your own that is a **Linux program**, which a wrapper in its launch
+  settings runs in place of Wine, gets the bar as well, also from a sandbox that
+  the wrapper makes with bubblewrap.
+  - With an X11 window it works as over other games. With a Wayland one it needs
+    KDE Plasma 6.8 or newer, as above. On other desktops nothing tells you: the
+    launch does not know what window such a game will have.
+  - Stop asks the game to close its window, as the cross in its title does.
+  - From a sandbox that empties the environment there is no frame rate, and
+    Performance says so.
+  - If several programs of the launch have windows, the one with the largest is
+    the game, and of two that are as large the one that started the other. So the
+    bar does not open over a small launcher beside its game. Browsers, crash
+    reporters and message boxes never count, but a browser that the wrapper
+    itself runs does, for a game that is played in one.
+  - As soon as Wine runs in the launch as well, the game is a Windows program,
+    and all is as with other games.
 - On Sway before 1.10, which Ubuntu 24.04 has, there is no Discord. That Sway would
   show it under the bar.
 - Controllers work in the bar with every Proton. Ferestre's runtime newer than

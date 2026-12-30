@@ -56,7 +56,7 @@ const HOPELESS_FRAME: i64 = 120_000;
 /// change only then, so a running animation is not swapped and restarted.
 const AFTER_ANIMATION_MS: u64 = 260;
 
-fn animations_enabled() -> bool {
+pub(crate) fn animations_enabled() -> bool {
     gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
 }
 

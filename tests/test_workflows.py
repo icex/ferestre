@@ -252,13 +252,15 @@ class WorkflowTests(unittest.TestCase):
         stage = next(s['run'] for s in jobs['build']['steps']
                      if s.get('name') == 'Stage the tree')
         for text in ('"$root/usr/bin/ferestre-overlay"', 'for program in ferestre-chat ferestre-chat-view',
-                     'cp -r build/bar-layer build/layer-shell "$root/usr/lib/ferestre/"'):
+                     '"$root/usr/bin/ferestre-room"',
+                     'cp -r build/bar-layer build/layer-shell build/criu "$root/usr/lib/ferestre/"'):
             self.assertIn(text, stage)
         # Named, so that a missing part fails the release and is not left out.
         image = next(s for s in jobs['build']['steps'] if s.get('name') == 'AppImage')
         self.assertEqual({k: v for k, v in image['env'].items() if k.startswith('FERESTRE_')}, {
             'FERESTRE_OVERLAY_BIN': parts[0], 'FERESTRE_CHAT_BIN': parts[1],
-            'FERESTRE_BAR_LAYER_DIR': parts[3], 'FERESTRE_LAYER_SHELL_DIR': parts[4]})
+            'FERESTRE_BAR_LAYER_DIR': parts[3], 'FERESTRE_LAYER_SHELL_DIR': parts[4],
+            'FERESTRE_ROOM_BIN': 'target/release/ferestre-room', 'FERESTRE_CRIU_DIR': 'build/criu'})
 
     def test_a_release_carries_the_licence_and_the_source_of_the_client(self):
         jobs = load(REPO / '.github/workflows/release.yml')['jobs']
@@ -346,6 +348,13 @@ class WorkflowTests(unittest.TestCase):
         for name in ('gui-build', 'gui'):
             for text in runs(workflow['jobs'][name]):
                 self.assertNotIn('xvfb-run', text, name)
+
+    def test_the_gui_job_installs_what_its_tests_start(self):
+        text = ' '.join(runs(load(REPO / '.github/workflows/rust.yml')['jobs']['gui']))
+        started = '\n'.join(p.read_text() for p in (REPO / 'tests').glob('gui_*.py'))
+        for program in ('xdotool', 'openbox'):
+            self.assertRegex(started, f"['\"]{program}['\"]")
+            self.assertRegex(text, rf'apt-get install[^\n]*\s{program}\s')
 
     def test_release_trains_are_never_cancelled(self):
         for wf in ('runtime.yml', 'release.yml', 'dlssnr.yml'):

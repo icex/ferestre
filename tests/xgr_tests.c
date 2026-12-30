@@ -2800,7 +2800,7 @@ static void CALLBACK retained_later(void *context, BOOLEAN canceled)
 {
     const XAsyncProviderData *data = context;
     Sleep(100);
-    retained_context_ok = data->context == &retained_context && data->async == &retained_block;
+    retained_context_ok = data->context == &retained_context && data->async && data->async != &retained_block && data->async->queue && !retained_block.queue;
     IXThreadingImpl_XAsyncComplete(threading,&retained_block,S_OK,0);
     SetEvent(retained_done);
 }

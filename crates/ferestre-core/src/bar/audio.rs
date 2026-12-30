@@ -14,13 +14,14 @@
 //! Windows program that was given this launch's folder ([`super::DIR_ENV`]),
 //! or, without one, that descends from the launch or shares its Wine prefix.
 //! Whatever cannot be told for certain is never touched: a browser the game
-//! opened, another game, a call, a program in a sandbox.
+//! opened, another game, a call, a program in a sandbox. Only where the game
+//! itself is a Linux program ([`Launch::native`]) may it be one of those.
 //!
 //! Nothing is remembered or put back. A volume is set once, on the streams
 //! there are when it is asked for. A stream that opens later starts as the
 //! sound server decides, which usually restores what a program had last.
 
-use super::{start_time, valid_id, Launch, DIR_ENV};
+use super::{native, start_time, valid_id, Launch, DIR_ENV};
 use crate::running::same_dir;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -100,6 +101,8 @@ impl Audio {
             folder: folder.to_path_buf(),
             pid: launch.pid,
             start_time: launch.start_time,
+            native: launch.native,
+            wines: native::Wines::default(),
         };
         let (commands, received) = mpsc::channel();
         let (wake, woken) = UnixStream::pair()?;
@@ -127,6 +130,9 @@ struct Game {
     folder: PathBuf,
     pid: u32,
     start_time: u64,
+    /// See [`Launch::native`].
+    native: bool,
+    wines: native::Wines,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,11 +232,11 @@ fn look(proc_root: &Path, pid: u32) -> Option<Seen> {
 }
 
 /// Whether a process runs a Windows program.
-pub(super) fn is_windows_program(proc_root: &Path, pid: u32) -> bool {
+pub fn is_windows_program(proc_root: &Path, pid: u32) -> bool {
     look(proc_root, pid).is_some_and(|seen| seen.windows)
 }
 
-fn parent(proc_root: &Path, pid: u32) -> Option<u32> {
+pub(crate) fn parent(proc_root: &Path, pid: u32) -> Option<u32> {
     let stat = std::fs::read(proc_root.join(pid.to_string()).join("stat")).ok()?;
     let after = stat.iter().rposition(|b| *b == b')')?;
     let mut fields = std::str::from_utf8(&stat[after + 1..])
@@ -245,6 +251,13 @@ impl Game {
     }
 
     fn owner(&self, source: &Source) -> Owner {
+        if let Some(name) = source.program.as_ref().filter(|_| self.is_native()) {
+            // Its own number may be one that only its sandbox knows.
+            let inside = native::from_inside(&self.proc_root, &self.folder, source.pid, name);
+            if inside.is_some_and(|pid| !source.sandboxed && self.is_native_game(pid)) {
+                return Owner::Game;
+            }
+        }
         let Some(seen) = look(&self.proc_root, source.pid) else {
             return Owner::Other;
         };
@@ -265,7 +278,11 @@ impl Game {
         // What a game starts outside Wine, such as a browser, inherits its
         // variables and descends from it, but is not the game.
         if !seen.windows {
-            return Owner::Other;
+            return if self.is_native() && self.is_native_game(pid) {
+                Owner::Game
+            } else {
+                Owner::Other
+            };
         }
         if let Some(folder) = &seen.folder {
             if *folder != self.folder {
@@ -285,6 +302,17 @@ impl Game {
             Some(prefix) => self.owner_of_prefix(prefix),
             None => Owner::Other,
         }
+    }
+
+    /// Whether the game is a Linux program: it may be, and no Wine runs.
+    fn is_native(&self) -> bool {
+        self.native && !self.wines.runs_in(&self.proc_root, &self.folder)
+    }
+
+    /// Whether this one is, or a part of it.
+    fn is_native_game(&self, pid: u32) -> bool {
+        native::belongs_to(&self.proc_root, pid, &self.folder)
+            && native::may_be_the_game(&self.proc_root, pid, &self.folder)
     }
 
     fn is_ancestor_of(&self, pid: u32, seen: &Seen) -> bool {
@@ -1172,6 +1200,8 @@ mod tests {
                 folder: self.0.path().join("bar").join(OURS),
                 pid: 100,
                 start_time: 1000,
+                native: false,
+                wines: native::Wines::default(),
             }
         }
 
@@ -1210,6 +1240,67 @@ mod tests {
         assert_eq!(proc.owner(201), Owner::Other, "another launch");
         assert_eq!(proc.owner(202), Owner::Unclear, "older than its launch");
         assert_eq!(proc.owner(999), Owner::Other, "no such process");
+    }
+
+    #[test]
+    fn a_game_that_is_a_linux_program_is_known_by_what_started_it() {
+        let proc = native::tests::Proc::new();
+        let bar = proc.root().join("bar");
+        let (ours, theirs) = (bar.join(OURS), bar.join(THEIRS));
+        let of = |native| Game {
+            proc_root: proc.root().into(),
+            folder: ours.clone(),
+            pid: 100,
+            start_time: 1000,
+            native,
+            wines: native::Wines::default(),
+        };
+        let kernels_word = |pid| Source {
+            pid,
+            ..Source::default()
+        };
+        let owner = |pid| of(true).owner(&kernels_word(pid));
+        proc.add(100, 1, "/usr/bin/ferestre", None);
+        proc.add(200, 100, "/usr/bin/bwrap", ours.to_str());
+        let game = proc.add(201, 200, "/games/native", None);
+        proc.add(202, 201, "/usr/lib/firefox/firefox", None);
+        proc.add(300, 1, "/usr/bin/bwrap", theirs.to_str());
+        proc.add(301, 300, "/games/native", None);
+        // The bar's own chat, which the launch may have started.
+        proc.add(110, 100, "/usr/bin/ferestre-overlay", None);
+        proc.add(111, 110, "/usr/lib/WebKitWebProcess", None);
+        assert_eq!(owner(201), Owner::Game);
+        for (pid, what) in [
+            (202, "a browser"),
+            (301, "another game"),
+            (111, "the chat"),
+            (999, "nobody"),
+        ] {
+            assert_eq!(owner(pid), Owner::Other, "{what}");
+        }
+        assert_eq!(of(false).owner(&kernels_word(201)), Owner::Other);
+
+        // Through PulseAudio only what the game says itself is known, and that
+        // is its number in the sandbox.
+        let claims = |sandboxed| Source {
+            pid: 2,
+            program: Some("native".into()),
+            sandboxed,
+        };
+        let inside = |dir: &Path, number: u32| {
+            std::fs::write(dir.join("status"), format!("NSpid:\t201\t{number}\n")).unwrap();
+        };
+        assert_eq!(of(true).owner(&claims(false)), Owner::Other);
+        inside(&game, 2);
+        assert_eq!(of(true).owner(&claims(false)), Owner::Game);
+        assert_eq!(of(true).owner(&claims(true)), Owner::Other, "of Flatpak");
+        inside(&proc.root().join("301"), 2);
+        assert_eq!(of(true).owner(&claims(false)), Owner::Other, "either one");
+
+        // With Wine in the launch the old rules hold.
+        proc.add(203, 200, "/wine/bin/wine64-preloader", ours.to_str());
+        assert_eq!(owner(201), Owner::Other);
+        assert_eq!(owner(203), Owner::Game);
     }
 
     #[test]

@@ -31,7 +31,7 @@
 
 use ferestre_core::running::own_uid;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// How long a title gets to close after being asked, before it is ended.
@@ -115,6 +115,7 @@ pub use ferestre_core::running::{processes_in, running_in};
 /// way for the in-game bar.
 pub use ferestre_core::closing::{ask_to_close, Channel};
 use ferestre_core::closing::{wine_beside, ASK_LIMIT};
+use ferestre_core::rooms;
 
 /// How long processes get to go after `wineserver -k`, or a signal, before
 /// the next step.
@@ -123,7 +124,7 @@ const AFTER_KILL: Duration = Duration::from_secs(3);
 /// End everything in `prefix` now, without a launch of this window's to
 /// signal: `wineserver -k`. Blocking, bounded by [`ASK_LIMIT`].
 fn kill_prefix(server: &Path, prefix: &Path) {
-    let mut command = Command::new(server);
+    let mut command = rooms::command(server, rooms::beside(prefix));
     command
         .env("WINEPREFIX", prefix)
         .arg("-k")
@@ -205,7 +206,7 @@ pub fn end(pgid: u32, server: Option<&(PathBuf, PathBuf)>) -> Option<std::proces
     // The group signal does not reach the game: wineserver detaches, so the
     // title is reparented out of it. `wineserver -k` ends the prefix.
     let (server, prefix) = server?;
-    Command::new(server)
+    rooms::command(server, rooms::beside(prefix))
         .env("WINEPREFIX", prefix)
         .arg("-k")
         .stdin(Stdio::null())
@@ -222,6 +223,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
+    use std::process::Command;
     use std::sync::atomic::Ordering;
 
     #[test]

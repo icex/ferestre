@@ -35,7 +35,7 @@ real contribution even — especially — when the answer is that it does not ru
 **Before you paste anything: a session log contains your gamertag, your XUID and
 your save-folder ids.** See [Reporting a title](#reporting-a-title) below.
 
-Current launcher: [0.1.37](RELEASE-0.1.37.md), using runtime **11.0.20261223.1**. The launcher shows these states on its tiles and in Game details. The [0.1.27 notes](RELEASE-0.1.27.md) say what was and was not tested on runtime 11.0.20261124.1; the [0.1.26 notes](RELEASE-0.1.26.md) describe the runtime fixes behind Hogwarts Legacy, Batman: Arkham Knight, Dead by Daylight and Death Stranding Director's Cut; the detailed [0.1.16 qualification](RELEASE-0.1.16.md) describes earlier launcher and controller fixture coverage. The title-specific results and dates below come from the recipes; they are not refreshed merely because the launcher changes.
+Current launcher: [0.2.0](RELEASE-0.2.0.md), using runtime **11.0.TODO.1**. The launcher shows these states on its tiles and in Game details. The [0.1.27 notes](RELEASE-0.1.27.md) say what was and was not tested on runtime 11.0.20261124.1; the [0.1.26 notes](RELEASE-0.1.26.md) describe the runtime fixes behind Hogwarts Legacy, Batman: Arkham Knight, Dead by Daylight and Death Stranding Director's Cut; the detailed [0.1.16 qualification](RELEASE-0.1.16.md) describes earlier launcher and controller fixture coverage. The title-specific results and dates below come from the recipes; they are not refreshed merely because the launcher changes.
 
 ## The matrix
 
@@ -43,6 +43,7 @@ Current launcher: [0.1.37](RELEASE-0.1.37.md), using runtime **11.0.20261223.1**
 
 | Title | Store id | State | Notes | Verified |
 |---|---|---|---|---|
+| Age of Empires II: Definitive Edition | `9NJDD0JGPP2Q` | Playable | Signs in, and a skirmish against the computer starts and can be saved. Long matches, campaigns and multiplayer were not checked. | 2026-12-29 |
 | Age of Empires: Definitive Edition | `9NJWTJSVGVLJ` | Playable | Boots, starts a custom game and plays. | 2026-09-06 |
 | Balatro | `9PK087LNGJC5` | Playable | Community report confirms 10 minutes of smooth gameplay without workarounds. | 2026-12-09 |
 | Batman: Arkham Knight | `BSLX1RNXR6H7` | Playable | Signs in, creates its save and plays; checked by a person. | 2026-11-22 |

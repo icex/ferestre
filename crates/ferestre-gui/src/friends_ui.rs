@@ -1441,17 +1441,17 @@ pub(super) fn show_count(ui: &Ui) {
     } else {
         count.to_string()
     };
-    let set = |root: &gtk::Widget, name: String, is_place: bool| {
+    let set = |root: &gtk::Widget, name: String| {
         if let Some(badge) = named_widget(root, &name).and_downcast::<gtk::Label>() {
             badge.set_label(&label);
-            badge.set_visible(count > 0 && is_place);
+            badge.set_visible(count > 0);
         }
     };
     let sidebar = ui.sidebar.upcast_ref();
-    set(sidebar, format!("nav-count-{title}"), !ui.compact.get());
-    set(sidebar, format!("nav-rail-count-{title}"), ui.compact.get());
+    set(sidebar, format!("nav-count-{title}"));
+    set(sidebar, format!("nav-rail-count-{title}"));
     let tabs = ui.fullscreen_nav.upcast_ref();
-    set(tabs, format!("tab-count-{title}"), true);
+    set(tabs, format!("tab-count-{title}"));
     let row = named_widget(sidebar, &format!("navigation-{title}"));
     let tab = named_widget(tabs, &format!("fullscreen-nav-{title}"));
     for widget in [row, tab].into_iter().flatten() {

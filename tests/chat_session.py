@@ -550,7 +550,8 @@ def rules(world):
         got = world.browser.read_text().split()
         check(f'after a click, {act[:70]}', got == want and not sites.requests('evil.example', start), got)
 
-    world.page("<body><button id=all onclick=\"window.open('/popup')\"></button><script>say('p',1)</script>")
+    world.page("<body><button id=all onclick=\"up=window.open('/popup');"
+               "setInterval(()=>{if(up.closed)say('gone',1)},200)\"></button><script>say('p',1)</script>")
     world.page("<body><p>popup<script>say('popup',!!window.opener)</script>", path='/popup')
     chat.send('nav', key='b')
     chat.click(110, 25)
@@ -566,6 +567,11 @@ def rules(world):
     chat.send('nav', key='b')
     chat.wait('close-request')
     check('B closes that window first, and then asks the bar', not asked)
+    try:
+        world.said('gone', 10)
+        check('and the page in it has ended', True)
+    except TimeoutError as error:
+        check('and the page in it has ended', False, error)
 
     given = Path(f'{world.browser}.env').read_text().strip()
     check('the browser gets nothing that is meant for the pages', given == 'server= mark= rank=', given)

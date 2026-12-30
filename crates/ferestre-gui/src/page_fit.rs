@@ -176,10 +176,10 @@ fn above(grid: &endless::Endless, page: &gtk::Box, width: i32) -> (i32, i32) {
 /// The layout for the list on the page now, and where it starts. The hero is
 /// scrolled away, so tiles are sized for the view without it. `None` without a
 /// list or before the window has a size.
-fn measured(ui: &Ui) -> Option<(Fit, i32)> {
+pub(crate) fn measured(ui: &Ui) -> Option<(Fit, i32)> {
     let grid = ui.endless.borrow().upgrade()?;
     let page = grid.parent()?.downcast::<gtk::Box>().ok()?;
-    let width = ui.scroll.width() - page.margin_start() - page.margin_end();
+    let width = fold::page_width(ui) - page.margin_start() - page.margin_end();
     let view = ui.scroll.height();
     if width <= 0 || view <= 0 {
         return None;
@@ -221,6 +221,10 @@ pub(crate) fn follow_size(ui: &Ui) {
             let (ui, done) = (ui.clone(), pending.clone());
             let id = glib::timeout_add_local_once(SETTLE, move || {
                 done.take();
+                // The last step of the way tells it again.
+                if fold::moving() {
+                    return;
+                }
                 let changed = handheld::update(&ui);
                 let new = measured(&ui).is_some_and(|(fit, _)| fit != ui.tile.get());
                 if (changed || new) && !*ui.closing.borrow() {

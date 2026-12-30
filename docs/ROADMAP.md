@@ -6,6 +6,12 @@ for Bedrock on Android, for Microsoft Store titles on Linux.
 
 ## Current qualification
 
+Release 0.2.0 pairs with runtime 11.0.TODO.1. It adds the in-game bar, Xbox
+friends and chats, and, off by default, suspended games. What was tried with
+real games, and what only with stand-ins, is in its
+[release notes](RELEASE-0.2.0.md). The releases from 0.1.28 to 0.1.37 have
+notes of their own in this folder.
+
 Release 0.1.27 pairs with runtime 11.0.20261124.1. Games Steam installed join
 the library and start through Steam, with experimental neural rendering; every
 tile and game details page shows how well the title runs; launch settings and

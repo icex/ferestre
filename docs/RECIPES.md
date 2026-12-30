@@ -327,3 +327,7 @@ WINEDEBUG=+appmodel,+seh scripts/launch-bedrock.sh      # package identity + exc
 `+debugstr` is the most useful channel by far for GDK titles: their own
 `[INFO]/[ERROR]` lines say exactly which API failed, which is how every blocker
 above was found.
+
+A log over 64 MB is set aside as `<game>-launch.log.old`, in the place of the
+one before, also while the game runs. For all of a longer trace, keep what
+`ferestre run` prints: `ferestre run <id> > trace.log 2>&1`.

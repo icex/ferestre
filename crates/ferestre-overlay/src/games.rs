@@ -686,7 +686,11 @@ fn goes_on(launch: &Launch) -> bool {
     };
     let games = suspend::Games::of(&paths);
     let game = games.find(&launch.product_id);
-    game.is_some_and(|game| games.resume(&game.record.id).is_ok())
+    // If it is started again instead, the player is told that.
+    game.is_some_and(|game| {
+        let done = games.resume_or_start(&game.record, &paths);
+        done.is_ok_and(|done| done == suspend::Resumed::GoesOn)
+    })
 }
 
 #[cfg(test)]
@@ -757,7 +761,9 @@ mod tests {
             name: launch.name.clone(),
             prefix: home.join("pfx"),
             player: None,
+            native: false,
             refused: Some("This game uses anti-cheat.".into()),
+            room: None,
         };
         let _started = suspend::Launch::begin(suspend::Games::of(&paths), details).unwrap();
         let why = Aside::Cannot("This game uses anti-cheat.".into());

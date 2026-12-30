@@ -6,7 +6,9 @@
 //! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled = false`
 //! turns the in-game bar off; it is on until then. `[in-game-bar] shortcut`
 //! and `button` say what opens it. `[suspend-games] enabled = true` lets games
-//! be suspended, and `most` says how many at a time.
+//! be suspended, `most` says how many at a time, and `picture = false` leaves out
+//! what is shown meanwhile. What suspended games write goes where `folder` says, or
+//! nowhere with `to = "ram"`: see [`crate::suspend::place`].
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
@@ -27,7 +29,12 @@ const MENU_KEY: &str = "menu-key";
 const BAR: &str = "in-game-bar";
 const ENABLED: &str = "enabled";
 const SUSPEND: &str = "suspend-games";
+const PICTURE: &str = "picture";
 const MOST: &str = "most";
+const OVER_RESTART: &str = "over-restart";
+const TO: &str = "to";
+const FOLDER: &str = "folder";
+const MOUNTED_AT: &str = "mounted-at";
 /// How many games can be suspended at a time, and when nothing is set.
 pub const SUSPENDED_GAMES: RangeInclusive<usize> = 1..=10;
 pub const DEFAULT_SUSPENDED_GAMES: usize = 5;
@@ -125,11 +132,15 @@ pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
 }
 
 fn enabled(config_dir: &Path, table: &str, default: bool) -> Result<bool> {
-    match read(config_dir)?.get(table).and_then(|t| t.get(ENABLED)) {
+    flag(config_dir, table, ENABLED, default)
+}
+
+fn flag(config_dir: &Path, table: &str, name: &str, default: bool) -> Result<bool> {
+    match read(config_dir)?.get(table).and_then(|t| t.get(name)) {
         None => Ok(default),
         Some(value) => value.as_bool().ok_or_else(|| {
             anyhow!(
-                "{}: [{table}] {ENABLED} is not true or false",
+                "{}: [{table}] {name} is not true or false",
                 file(config_dir).display()
             )
         }),
@@ -146,6 +157,52 @@ pub fn suspend_games(config_dir: &Path) -> Result<bool> {
 /// key.
 pub fn set_suspend_games(config_dir: &Path, on: bool) -> Result<()> {
     set(config_dir, SUSPEND, ENABLED, on.then_some(true))
+}
+
+/// `[suspend-games] over-restart`: whether a suspended game is also kept on the
+/// disk, for after a restart. Off unless the file says `true`.
+pub fn suspend_over_restart(config_dir: &Path) -> Result<bool> {
+    let table = read(config_dir)?;
+    match table.get(SUSPEND).and_then(|t| t.get(OVER_RESTART)) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            let file = file(config_dir);
+            anyhow!(
+                "{}: [{SUSPEND}] {OVER_RESTART} is not true or false",
+                file.display()
+            )
+        }),
+    }
+}
+
+/// For the games started from now on.
+pub fn set_suspend_over_restart(config_dir: &Path, on: bool) -> Result<()> {
+    set(config_dir, SUSPEND, OVER_RESTART, on.then_some(true))
+}
+
+/// `[suspend-games] folder`: where the player wants suspended games to go.
+pub fn suspend_folder(config_dir: &Path) -> Result<Option<PathBuf>> {
+    let table = read(config_dir)?;
+    let folder = table.get(SUSPEND).and_then(|t| t.get(FOLDER));
+    let folder = folder.map(|value| value.as_str().map(PathBuf::from).unwrap_or_default());
+    if folder.as_ref().is_some_and(|folder| !folder.is_absolute()) {
+        bail!(
+            "{}: [{SUSPEND}] {FOLDER} is not a full path",
+            file(config_dir).display()
+        );
+    }
+    Ok(folder)
+}
+
+/// `[suspend-games] picture`: whether a game's last picture stays on the screen
+/// while it is put aside, and comes back before it. On unless the file says `false`.
+pub fn suspend_picture(config_dir: &Path) -> Result<bool> {
+    flag(config_dir, SUSPEND, PICTURE, true)
+}
+
+/// It counts at once. On is the default, so it removes the key.
+pub fn set_suspend_picture(config_dir: &Path, on: bool) -> Result<()> {
+    set(config_dir, SUSPEND, PICTURE, (!on).then_some(false))
 }
 
 /// `[suspend-games] most`: how many games can be suspended at a time.
@@ -169,6 +226,63 @@ pub fn most_suspended_games(config_dir: &Path) -> Result<usize> {
 pub fn set_most_suspended_games(config_dir: &Path, most: usize) -> Result<()> {
     let value = (most != DEFAULT_SUSPENDED_GAMES).then_some(most as i64);
     set(config_dir, SUSPEND, MOST, value)
+}
+
+/// Where the player wants suspended games to go. Nothing is set until they say
+/// so, and then [`crate::suspend::place`] decides.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SuspendTo {
+    /// `to`: whether anything may go to a disk.
+    pub disk: Option<bool>,
+    /// `folder`, kept while `to = "ram"`.
+    pub folder: Option<PathBuf>,
+    /// Where the drive with that folder was mounted when it was chosen. Without
+    /// the drive the folder may be on another one.
+    pub mounted_at: Option<PathBuf>,
+}
+
+/// `[suspend-games] to`, `folder` and `mounted-at`.
+pub fn suspend_to(config_dir: &Path) -> Result<SuspendTo> {
+    let table = read(config_dir)?;
+    let get = |name: &str| table.get(SUSPEND).and_then(|t| t.get(name));
+    let wrong = |name: &str, what: &str| {
+        let file = file(config_dir);
+        anyhow!("{}: [{SUSPEND}] {name} is not {what}", file.display())
+    };
+    let folder = |name: &str| match get(name) {
+        None => Ok(None),
+        Some(value) => match value.as_str().map(PathBuf::from) {
+            Some(path) if path.is_absolute() => Ok(Some(path)),
+            _ => Err(wrong(name, "a full path")),
+        },
+    };
+    Ok(SuspendTo {
+        disk: match get(TO).map(|value| value.as_str()) {
+            None => None,
+            Some(Some("disk")) => Some(true),
+            Some(Some("ram")) => Some(false),
+            Some(_) => return Err(wrong(TO, "\"disk\" or \"ram\"")),
+        },
+        folder: folder(FOLDER)?,
+        mounted_at: folder(MOUNTED_AT)?,
+    })
+}
+
+/// It counts for the games suspended from now on. What is `None` removes its key.
+pub fn set_suspend_to(config_dir: &Path, to: &SuspendTo) -> Result<()> {
+    let text = |path: &Option<PathBuf>| match path.as_deref().map(|path| (path, path.to_str())) {
+        None => Ok(None),
+        Some((_, Some(text))) => Ok(Some(text.to_string())),
+        Some((path, None)) => bail!("{} has a name that cannot be kept", path.display()),
+    };
+    let (folder, mounted_at) = (text(&to.folder)?, text(&to.mounted_at)?);
+    let disk = to.disk.map(|disk| if disk { "disk" } else { "ram" });
+    // At once, so that nobody ever reads a half of it.
+    let mut table = read(config_dir)?;
+    put(config_dir, &mut table, SUSPEND, TO, disk)?;
+    put(config_dir, &mut table, SUSPEND, FOLDER, folder)?;
+    put(config_dir, &mut table, SUSPEND, MOUNTED_AT, mounted_at)?;
+    write(config_dir, &table)
 }
 
 /// Turn the in-game bar on or off for the games started from now on. On is the
@@ -248,6 +362,17 @@ fn set(
     value: Option<impl Into<toml::Value>>,
 ) -> Result<()> {
     let mut table = read(config_dir)?;
+    put(config_dir, &mut table, in_table, name, value)?;
+    write(config_dir, &table)
+}
+
+fn put(
+    config_dir: &Path,
+    table: &mut toml::Table,
+    in_table: &str,
+    name: &str,
+    value: Option<impl Into<toml::Value>>,
+) -> Result<()> {
     match value {
         Some(value) => {
             let section = table
@@ -271,10 +396,11 @@ fn set(
             }
         }
     }
-    crate::cache::write(
-        &file(config_dir),
-        toml::to_string_pretty(&table)?.as_bytes(),
-    )
+    Ok(())
+}
+
+fn write(config_dir: &Path, table: &toml::Table) -> Result<()> {
+    crate::cache::write(&file(config_dir), toml::to_string_pretty(table)?.as_bytes())
 }
 
 #[cfg(test)]
@@ -322,6 +448,29 @@ mod tests {
             file_dlssnr_dll_url(p.config_dir()).unwrap().as_deref(),
             Some("https://example.invalid/from-file")
         );
+    }
+
+    #[test]
+    fn where_suspended_games_go_is_kept_and_taken_back() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        set_suspend_games(c, true).unwrap();
+        assert_eq!(suspend_to(c).unwrap(), SuspendTo::default());
+        let own = SuspendTo {
+            disk: Some(false),
+            folder: Some("/mnt/big drive/x".into()),
+            mounted_at: Some("/mnt/big drive".into()),
+        };
+        set_suspend_to(c, &own).unwrap();
+        assert_eq!(suspend_to(c).unwrap(), own);
+        set_suspend_to(c, &SuspendTo::default()).unwrap();
+        assert_eq!(suspend_to(c).unwrap(), SuspendTo::default());
+        let left = std::fs::read_to_string(file(c)).unwrap();
+        assert_eq!(left, "[suspend-games]\nenabled = true\n");
+        for wrong in ["to = \"tape\"", "to = 1", "folder = \"x\"", "folder = 1"] {
+            std::fs::write(file(c), format!("[suspend-games]\n{wrong}\n")).unwrap();
+            assert!(suspend_to(c).is_err(), "{wrong}");
+        }
     }
 
     #[test]
@@ -411,6 +560,38 @@ mod tests {
         assert!(!suspend_games(c).unwrap());
         std::fs::write(c.join(FILE), "[suspend-games]\nenabled = 1\n").unwrap();
         assert!(suspend_games(c).is_err());
+    }
+
+    #[test]
+    fn games_are_kept_over_a_restart_only_once_that_is_turned_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path();
+        assert!(!suspend_over_restart(c).unwrap(), "off by default");
+        set_suspend_games(c, true).unwrap();
+        assert!(!suspend_over_restart(c).unwrap());
+        set_suspend_over_restart(c, true).unwrap();
+        assert!(suspend_over_restart(c).unwrap() && suspend_games(c).unwrap());
+        assert_eq!(suspend_folder(c).unwrap(), None);
+        std::fs::write(c.join(FILE), "[suspend-games]\nfolder = \"/mnt/x\"\n").unwrap();
+        assert_eq!(suspend_folder(c).unwrap(), Some("/mnt/x".into()));
+        std::fs::write(
+            c.join(FILE),
+            "[suspend-games]\nfolder = \"x\"\nover-restart = 1\n",
+        )
+        .unwrap();
+        assert!(suspend_folder(c).is_err() && suspend_over_restart(c).is_err());
+    }
+
+    #[test]
+    fn the_picture_of_a_suspended_game_is_shown_unless_that_is_turned_off() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert!(suspend_picture(c).unwrap());
+        set_suspend_games(c, true).unwrap();
+        set_suspend_picture(c, false).unwrap();
+        assert!(!suspend_picture(c).unwrap() && suspend_games(c).unwrap());
+        set_suspend_picture(c, true).unwrap();
+        assert!(suspend_picture(c).unwrap() && suspend_games(c).unwrap());
     }
 
     #[test]

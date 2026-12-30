@@ -37,6 +37,9 @@ const DESKTOPS_VERSION: u32 = 2;
 const DISPLAY: u32 = 1;
 const REGISTRY: u32 = 2;
 
+/// A window's request, which has nothing more to say.
+const CLOSE: u32 = 4;
+
 /// A window's state is made of these.
 const ACTIVE: u32 = 0x1;
 const MINIMIZED: u32 = 0x2;
@@ -421,6 +424,16 @@ impl Kwin {
             self.told.borrow_mut().say(window, 0, &parts);
             self.look();
         }
+    }
+
+    /// Asks the window to close, as its title bar does. False if it is gone.
+    pub fn close(&self, window: u32) -> bool {
+        let there = self.exists(window);
+        if there {
+            self.told.borrow_mut().say(window, CLOSE, &[]);
+            self.look();
+        }
+        there && !self.gone.get()
     }
 }
 

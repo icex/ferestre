@@ -17,6 +17,7 @@ use ferestre_core::launch;
 use ferestre_core::paths::Paths;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::runtime::InstalledRuntime;
+use ferestre_core::suspend::restart::Back;
 use ferestre_core::{install, settings};
 
 /// What a launch has worked out by the time the bar needs it.
@@ -63,13 +64,19 @@ pub fn prepare(
     paths: &Paths,
     options: &launch::Options,
     runtime: &InstalledRuntime,
+    back: Option<&Back>,
     wait_for_wine: impl FnOnce() -> bool,
 ) -> Option<Prepared> {
+    // A game that comes back has the folder that it had, or none.
+    let again = match back {
+        Some(back) => Some(back.bar.as_deref()?),
+        None => None,
+    };
     let enabled = settings::in_game_bar(paths.config_dir()).unwrap_or_else(|e| {
         eprintln!("-- the in-game bar is off: {e:#}");
         false
     });
-    if !bar::eligible(enabled, options) {
+    if !bar::eligible(enabled || again.is_some(), options) {
         return None;
     }
     // Whether the compositor really has layer-shell is for the overlay to see.
@@ -78,7 +85,10 @@ pub fn prepare(
         eprintln!("-- the in-game bar is off for this launch. {problem}");
         return None;
     }
-    let folder = runtime_dir(paths).and_then(|dir| Folder::create(&dir));
+    let folder = runtime_dir(paths).and_then(|dir| match again {
+        Some(was) => Folder::again(&dir, was),
+        None => Folder::create(&dir),
+    });
     let folder = folder
         .and_then(|folder| match folder.path().to_str() {
             Some(_) => Ok(folder),
@@ -168,6 +178,7 @@ fn register(
             player: of.player.clone(),
             can_suspend: of.can_suspend,
             suspend_refusal: of.suspend_refusal.clone(),
+            native: may_be_native(of.recipe, of.game_dir),
             capabilities: of
                 .runtime
                 .provides
@@ -183,6 +194,22 @@ fn register(
     )?;
     plan.env_set.insert(DIR_ENV.into(), path);
     Ok(session)
+}
+
+/// Whether a recipe may start a Linux program in place of a Windows one. Only a
+/// local game's can: what its wrapper runs is the wrapper's own business. Many
+/// wrappers, such as `gamemoderun`, go on to Wine, so this says no more than
+/// that.
+pub fn may_be_native(recipe: &Recipe, game_dir: &Path) -> bool {
+    use std::io::Read;
+    if !recipe.is_local() {
+        return false;
+    }
+    let mut start = [0; 4];
+    let program = std::fs::File::open(game_dir.join(&recipe.launch.executable));
+    let read = program.and_then(|mut file| file.read(&mut start));
+    !recipe.launch.wrapper.is_empty()
+        || read.is_ok_and(|_| start == *b"\x7fELF" || start.starts_with(b"#!"))
 }
 
 /// Load the frame counter into the game, on top of the finished plan, where

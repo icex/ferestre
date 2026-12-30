@@ -18,6 +18,9 @@
 //! one that reads the pointer's place sees it move. The login's bar notices such
 //! a game by itself, and remembers it.
 //!
+//! `ferestre-overlay --cover` is something else, a game's picture while that is
+//! suspended or comes back: see cover.rs.
+//!
 //! Commands come in on standard input, one per line: `open`, `close`,
 //! `toggle`, `quit`, and `state JSON`, which is a [`state::Update`]. With
 //! `--bar-dir`, closing standard input quits too. The login's bar has none, as
@@ -32,6 +35,7 @@
 mod backend;
 mod bar;
 mod chat;
+mod cover;
 mod draw;
 mod game;
 mod games;
@@ -60,17 +64,21 @@ mod x11;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use backend::{Backend, Offer};
 use ferestre_core::bar::hold::Hold;
 use ferestre_core::bar::start::Idle;
 use ferestre_core::bar::trigger::{ChatEnd, Source};
+use ferestre_core::bar::{Launch, StopResult};
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_util::StreamExt;
 use gtk::{gdk, glib};
 use serde_json::json;
+
+/// How long the main loop may take to ask a window to close.
+const CLOSE_ANSWER: Duration = Duration::from_secs(5);
 
 pub struct Options {
     /// One game, for a test. Without it this is the login's bar.
@@ -133,6 +141,8 @@ pub enum Control {
     News(service::News),
     /// A launch was registered, or ended.
     Launches,
+    /// Ask the game of a launch to close its window, if it is a Linux program.
+    CloseNative(Launch, std::sync::mpsc::Sender<Option<StopResult>>),
     /// Now and then, in the login's bar.
     Look,
     Quit,
@@ -273,6 +283,14 @@ fn run() -> Result<()> {
     }
     if let Some(workers) = &workers {
         workers.listen(&feed, &hold);
+        let closing = send.clone();
+        workers.overlay.close_native_with(move |launch| {
+            let (answer, result) = std::sync::mpsc::channel();
+            let ask = Control::CloseNative(launch.clone(), answer);
+            closing.unbounded_send(ask).ok()?;
+            // The windows are the main loop's.
+            result.recv_timeout(CLOSE_ANSWER).ok().flatten()
+        });
         let (weak, workers) = (Rc::downgrade(&bar), workers.clone());
         let _ = bar.restart.set(Box::new(move |backend| {
             if let Some(bar) = weak.upgrade() {
@@ -325,6 +343,9 @@ fn run() -> Result<()> {
                     bar.launches_changed();
                     bar.restart_when_idle();
                 }
+                Control::CloseNative(launch, answer) => {
+                    let _ = answer.send(bar.close_native(&launch));
+                }
                 Control::Look => {
                     bar.restart_for_wayland();
                     for update in workers.iter().flat_map(|all| all.look_at_accounts()) {
@@ -353,7 +374,9 @@ fn run() -> Result<()> {
 }
 
 fn main() {
-    if let Err(error) = run() {
+    // Another program in the same file: see cover.rs.
+    let is_cover = std::env::args().nth(1).is_some_and(|arg| arg == "--cover");
+    if let Err(error) = if is_cover { cover::run() } else { run() } {
         emit(json!({"event": "unavailable", "reason": format!("{error:#}")}));
         std::process::exit(1);
     }

@@ -22,6 +22,9 @@ pub fn check(cli: &Cli) -> Result<ExitCode> {
         super::print_json(&serde_json::to_value(&status)?);
     } else {
         println!("{}", status.title());
+        for line in news(&status) {
+            println!("{line}");
+        }
         if status.launcher.is_some() && status.appimage.is_none() {
             eprintln!(
                 "{}",
@@ -33,6 +36,21 @@ pub fn check(cli: &Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the window's popup lists, for a terminal.
+fn news(status: &updater::Status) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !status.notes.is_empty() {
+        lines.extend([String::new(), "What's new:".into()]);
+    }
+    for notes in &status.notes {
+        if status.notes_name_versions() {
+            lines.extend([String::new(), notes.version.clone()]);
+        }
+        lines.extend(notes.items.iter().map(|item| format!("- {item}")));
+    }
+    lines
 }
 
 #[derive(Serialize)]
@@ -281,6 +299,27 @@ mod tests {
         assert!(probe(&image, "0.1.16", &cancel::Cancellation::default()).is_err());
         assert!(!image.with_extension("probe-output").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_check_lists_what_is_new() {
+        let mut status: updater::Status = serde_json::from_value(serde_json::json!({
+            "schema": 1, "launcher": null, "runtime": null, "appimage": null,
+            "launcher_unavailable": null,
+        }))
+        .unwrap();
+        assert!(news(&status).is_empty());
+        let notes = |version: &str, items: &[&str]| updater::Notes {
+            version: version.into(),
+            items: items.iter().map(ToString::to_string).collect(),
+        };
+        status.notes = vec![notes("0.1.37", &["One", "Two"])];
+        assert_eq!(news(&status), ["", "What's new:", "- One", "- Two"]);
+        status.notes.push(notes("0.1.36", &["Three"]));
+        assert_eq!(
+            news(&status).join("\n"),
+            "\nWhat's new:\n\n0.1.37\n- One\n- Two\n\n0.1.36\n- Three"
+        );
     }
 
     fn tempfile_for_probe() -> std::path::PathBuf {

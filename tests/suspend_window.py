@@ -60,6 +60,34 @@ def screenshot(session, path):
         image.convert('RGB').save(path)
 
 
+def said_of_the_games(session):
+    """After a failure: what each game does now, and what is known of it."""
+    def count(out):
+        try:
+            return int((out / 'beat').read_text())
+        except (OSError, ValueError):
+            return None
+    outs = sorted(session.root.glob('games/*/out'))
+    counts = [[count(out) for out in outs]]
+    for _ in range(3):
+        time.sleep(1)
+        counts.append([count(out) for out in outs])
+    print('--- the games, a second apart')
+    for out, *seen in zip(outs, *counts):
+        print(out.parent.name, *seen, 'saved' if (out / 'saved').exists() else '')
+    state = session.root / 'home/.local/state/ferestre'
+    for file in state.glob('game-scopes/*.json'):
+        try:
+            record = json.loads(file.read_text())
+            events = (Path(record['cgroup']) / 'cgroup.events').read_text().split() if record['cgroup'] else ''
+            print('---', json.dumps(record)[:1500], *events)
+        except OSError as error:
+            print('---', file.name, error)
+    for file in state.glob('launches/*.stderr'):
+        print(f'--- {file.name}', *file.read_text(errors='replace').splitlines()[-12:], sep='\n')
+    print(end='', flush=True)
+
+
 def accessible(session):
     """What presses the buttons of the window that is started next."""
     env = session.env
@@ -80,11 +108,37 @@ def accessible(session):
     return s
 
 
+# Computers with these cards (maker, and the graphics version of a newer AMD card) and
+# this Linux, and what Settings has to say of a suspended game's graphics memory.
+AMD, NVIDIA, INTEL = '0x1002', '0x10de', '0x8086'
+COMPUTERS = {
+    'amd': ([(AMD, 12)], '6.18.2', 'Goes to the disk, encrypted, which frees the card'),
+    'amd-old-linux': ([(AMD, 12)], '6.17.9', 'Freeing it needs Linux 6.18 or newer, and this is 6.17'),
+    'amd-old-card': ([(AMD, None)], '6.18.2', 'only an RX 5000 or newer can free it'),
+    'nvidia': ([(NVIDIA, None)], '6.18.2', 'Only AMD cards can free it for now'),
+    'intel': ([(INTEL, None)], '6.18.2', 'Only AMD cards can free it for now'),
+    'amd-and-nvidia': ([(NVIDIA, None), (AMD, 10)], '6.18.2', 'For those on the NVIDIA card'),
+}
+
+
+def stand_in_cards(folder, cards):
+    for number, (maker, version) in enumerate(cards):
+        device = folder / f'card{number}/device'
+        device.mkdir(parents=True)
+        (device / 'vendor').write_text(maker)
+        (device / 'device').write_text('0x0001')
+        if version:
+            graphics = device / 'ip_discovery/die/0/GC/0'
+            graphics.mkdir(parents=True)
+            (graphics / 'major').write_text(str(version))
+    return str(folder)
+
+
 def run(check, session, binaries, shots, Launch):
     shots.mkdir(parents=True, exist_ok=True)
     env = session.env
     s = accessible(session)
-    launch = Launch(session, binaries, settings='')
+    launch = Launch(session, binaries, settings='[suspend-games]\nto = "disk"\n')
     launch.describe('other', OTHER, OTHER_NAME, 'local-other')
     settings = launch.config / 'settings.toml'
     scopes = launch.home / '.local/state/ferestre/game-scopes'
@@ -131,29 +185,47 @@ def run(check, session, binaries, shots, Launch):
         time.sleep(.5)
         return read() > before
 
+    def comes_back(folder, limit=15):
+        """Whether it counts, or soon does: it stands still while its memory is read back, however
+        long that takes on a busy disk."""
+        until = time.monotonic() + limit
+        while not beats(folder):
+            if time.monotonic() > until:
+                return False
+        return True
+
     def in_front(title):
         session.kwin("const w = workspace.windowList().filter(w => w.caption.includes('" + title + "'))[0];"
                      "if (w) { w.minimized = false; workspace.activeWindow = w; } tell(true)")
+
+    def is_in_front(limit=10):
+        """Whether the first game has the focus, or soon does."""
+        until = time.monotonic() + limit
+        while not launch.window()['active']:
+            if time.monotonic() > until:
+                return False
+            time.sleep(.1)
+        return True
 
     frame = opened()
     s.select_in_list(frame, 'Settings')
     # The row, and the switch in it, which is what can be pressed.
     find = lambda root: s.find_all(root, role='switch', name='Suspend games')[1:]
     wait(frame, find, 'the switch')
-    check('it is off until it is turned on', 'suspend-games' not in settings.read_text())
+    check('it is off until it is turned on', 'enabled = true' not in settings.read_text())
     for _ in range(3):          # The page may be drawn anew just then.
         s.click(wait(frame, find, 'the switch')[-1])
         try:
             wait(frame, text('Suspended games are not saved'), 'what it costs', limit=5)
             break
         except s.Failure:
-            if 'suspend-games' in settings.read_text():
+            if 'enabled = true' in settings.read_text():
                 raise
     else:
         raise AssertionError('it cannot be turned on')
     shot('1-first-use')
     press('OK')
-    wait(frame, text('Memory of suspended games goes to'), 'where the memory goes')
+    wait(frame, text('Memory of suspended games'), 'where the memory goes')
     check('turning it on says what it costs, and where memory goes', 'enabled = true' in settings.read_text().split(
         'suspend-games')[1])
     session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(true, true); tell(true)')
@@ -172,17 +244,36 @@ def run(check, session, binaries, shots, Launch):
     def on_choice():
         return any(w.get_state_set().contains(s.Atspi.StateType.FOCUSED)
                    for w in s.find_all(frame, name='Suspended games at a time'))
-    key(RIGHT)          # From the sidebar into the page.
-    for _ in range(30):
-        if on_choice():
-            break
-        key(DOWN)
+
+    def go_to_choice():
+        key(RIGHT)      # From the sidebar into the page.
+        for _ in range(30):
+            if on_choice():
+                break
+            key(DOWN)
+    go_to_choice()
     check('the keyboard reaches how many can be suspended at a time', on_choice())
     for code in (ENTER, END, ENTER):        # The last one is 10.
         key(code)
     wait(frame, lambda _: 'most = 10' in settings.read_text(), 'ten at a time')
     check('how many can be suspended at a time is set there', 'enabled = true' in settings.read_text())
     settings.write_text(settings.read_text().replace('most = 10\n', ''))
+    for name, (cards, linux, says) in COMPUTERS.items():
+        window.terminate()
+        window.wait(10)
+        env.update(FERESTRE_DRM_DIR=stand_in_cards(session.root / f'cards-{name}', cards), FERESTRE_KERNEL_RELEASE=linux)
+        frame = opened()
+        session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(true, true); tell(true)')
+        s.select_in_list(frame, 'Settings')
+        wait(frame, text(says), f'what it says of {name}')
+        time.sleep(1)
+        go_to_choice()  # The row above it is in view then.
+        shot(f'2-settings-{name}')
+    del env['FERESTRE_DRM_DIR'], env['FERESTRE_KERNEL_RELEASE']
+    window.terminate()
+    window.wait(10)
+    frame = opened()
+    check('Settings says where graphics memory goes, or why it stays, for each kind of card', True)
     session.kwin('workspace.windowList().filter(w => w.normalWindow)[0].setMaximize(false, false); tell(true)')
 
     s.select_in_list(frame, 'My Library')
@@ -229,7 +320,7 @@ def run(check, session, binaries, shots, Launch):
     shot('7-suspended-page')
     press('Resume Stand-in Game')
     wait(frame, lambda _: beats('standin'), 'it goes on')
-    check('a new window resumes it', launch.window()['active'])
+    check('a new window resumes it', is_in_front())
 
     in_front('Ferestre')
     wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'a new window can return to it, and stop it')
@@ -283,7 +374,7 @@ def run(check, session, binaries, shots, Launch):
     done = meanwhile(lambda group: (group / 'cgroup.freeze').write_text('0'))
     press('Other Game · Play')
     wait(frame, text('Stand-in Game was resumed, and goes on. Other Game was not started'), 'that it goes on')
-    check('one that is resumed meanwhile goes on, and that is said', done.is_set() and beats('standin')
+    check('one that is resumed meanwhile goes on, and that is said', done.is_set() and comes_back('standin')
           and not out('other', 'beat').exists())
     in_front('Ferestre')
     wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'its card')
@@ -291,7 +382,7 @@ def run(check, session, binaries, shots, Launch):
     wait(frame, lambda root: button(root, 'Play Other Game anyway'), 'the question about memory')
     press('Play Other Game anyway')
     wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
-    check('another game starts with the first one suspended', beats('other') and not beats('standin'))
+    check('another game starts with the first one suspended', comes_back('other') and not beats('standin'))
 
     # The player goes back to the game that is being suspended for a Resume.
     def back(group):
@@ -304,7 +395,7 @@ def run(check, session, binaries, shots, Launch):
     press('Stand-in Game · Resume')
     wait(frame, text('Other Game was resumed, and goes on'), 'that it goes on')
     time.sleep(1.5)
-    check('and Ferestre does not come up over it', done.is_set() and beats('other') and not beats('standin')
+    check('and Ferestre does not come up over it', done.is_set() and comes_back('other') and not beats('standin')
           and session.active() == 'Other Game', session.active())
 
     in_front('Ferestre')
@@ -313,7 +404,7 @@ def run(check, session, binaries, shots, Launch):
     shot('10-end')
     press('End without saving')
     wait(frame, lambda root: button(root, 'Stand-in Game · Play'), 'it has ended')
-    check('and the first one ended', launch.gone() and beats('other'))
+    check('and the first one ended', launch.gone() and comes_back('other'))
     check('which is no crash', not s.find_all(frame, name_contains='exited with code'))
 
     def suspend_other():
@@ -343,13 +434,18 @@ def run(check, session, binaries, shots, Launch):
     suspend_other()
     time.sleep(1)
     launch.ferestre('resume', OTHER)
-    wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has ended')
-    wait(frame, text('ended just after it was resumed'), 'why')
-    check('a game that ends as it goes on is not said to have crashed',
+    first = out('other', 'pid').read_text()
+    wait(frame, lambda _: out('other', 'pid').read_text() not in ('', first), 'it is started again')
+    wait(frame, lambda _: beats('other'), 'it runs')
+    in_front('Ferestre')
+    wait(frame, lambda root: button(root, 'Other Game · Return to game'), 'its card')
+    check('a game that crashes as it goes on is started again, and not said to have crashed',
           not s.find_all(frame, name_contains='exited with code'))
+    launch.ferestre('end', '--without-saving', OTHER)
+    wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has ended')
 
     # One that is saving is not to be suspended for another: it would be killed.
-    play_other('slow')
+    play_other('slow 11')       # Less than the 15 seconds after which it is ended.
     time.sleep(2)       # A press just after Play does nothing.
     out('standin', 'beat').unlink(missing_ok=True)
     press('Other Game · Stop')
@@ -357,7 +453,7 @@ def run(check, session, binaries, shots, Launch):
     press('Stop Game')
     wait(frame, text('Asked Other Game to close'), 'the stop')
     press('Stand-in Game · Play')
-    wait(frame, lambda _: out('standin', 'beat').exists(), 'the first game', limit=5)
+    wait(frame, lambda _: out('standin', 'beat').exists(), 'the first game', limit=9)
     check('a game that is closing is left alone when another one starts', not out('other', 'saved').exists()
           and beats('other') and not s.find_all(frame, name_contains='Other Game is running'))
     wait(frame, lambda root: button(root, 'Other Game · Play'), 'it has closed')
@@ -376,7 +472,7 @@ def run(check, session, binaries, shots, Launch):
     time.sleep(2)       # As above.
     press('Stand-in Game · Play')
     wait(frame, text('Other Game is running'), 'the question')
-    check('with the setting off nothing is suspended unasked', beats('other') and button(frame, 'Play both'))
+    check('with the setting off nothing is suspended unasked', comes_back('other') and button(frame, 'Play both'))
     shot('8-another-game')
     press('Suspend it and play')
     wait(frame, lambda _: button(frame, 'Play Stand-in Game anyway'), 'the question about memory')
@@ -397,7 +493,7 @@ def run(check, session, binaries, shots, Launch):
          and button(root, 'Other Game · Return to game'), 'both run')
     press('Stand-in Game · Return to game')
     wait(frame, lambda _: launch.window()['active'], 'the first one is in front')
-    check('of two that run, the one that is left is suspended', beats('standin') and not beats('other'))
+    check('of two that run, the one that is left is suspended', comes_back('standin') and not beats('other'))
     for slug in ('local-standin', 'local-other'):
         launch.ferestre('end', '--without-saving', slug)
     wait(frame, lambda root: button(root, 'Stand-in Game · Play') and button(root, 'Other Game · Play'), 'both have ended')
@@ -475,7 +571,7 @@ def run(check, session, binaries, shots, Launch):
         wait(frame, lambda _: button(frame, 'Play Other Game anyway'), 'the window, and its question')
         press('Play Other Game anyway')
         wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
-        check('the bar plays another game, with this one suspended', beats('other') and not beats('standin'))
+        check('the bar plays another game, with this one suspended', comes_back('other') and not beats('standin'))
         s.select_in_list(frame, 'Home')
         wait(frame, text('Suspended'), 'the sidebar says so')
         s.select_in_list(frame, 'My Library')
@@ -495,7 +591,7 @@ def run(check, session, binaries, shots, Launch):
         time.sleep(1.5)
         session.active()
         seen = session.activated[before:]
-        check('and goes back to it the same way', not beats('other') and launch.window()['active'])
+        check('and goes back to it the same way', not beats('other') and is_in_front())
         check("without Ferestre's window in between", NAME in seen and 'Ferestre' not in seen, seen)
         check('but not before the memory is out', done.is_set() and early == [False], early)
         launch.ferestre('resume', 'local-other')
@@ -504,7 +600,8 @@ def run(check, session, binaries, shots, Launch):
         choose(NAME, OTHER_NAME)
         wait(frame, lambda _: not beats('standin'), 'the first one is suspended')
         active = "const w = workspace.activeWindow; tell(w ? w.caption : null)"
-        check('of two that run, the one that the bar leaves is suspended', beats('other')
+        wait(frame, lambda _: session.kwin(active) == OTHER_NAME, 'the other one is in front')
+        check('of two that run, the one that the bar leaves is suspended', comes_back('other')
               and session.kwin(active) == OTHER_NAME, (session.kwin(active), launch.suspended()))
         launch.ferestre('suspend', 'local-other')
         launch.ferestre('resume', 'local-standin')
@@ -530,8 +627,8 @@ def run(check, session, binaries, shots, Launch):
         launch.ferestre('resume', 'local-standin')
         choose(NAME, OTHER_NAME)
         wait(frame, lambda _: 'could not be opened' in notified.read_text(), 'why nothing starts')
-        check('without a window for the next game, the first one goes on', beats('standin') and launch.window()['active']
-              and f'{NAME} goes on' in notified.read_text(), notified.read_text())
+        check('without a window for the next game, the first one goes on', comes_back('standin')
+              and is_in_front() and f'{NAME} goes on' in notified.read_text(), notified.read_text())
         broken.unlink()
         (beside / 'gone').rename(beside / 'ferestre')
         (tools / 'wine').write_text(f'#!/bin/sh\nkill $(cat {out("standin", "pid")})\n')
@@ -540,19 +637,21 @@ def run(check, session, binaries, shots, Launch):
         wait(frame, lambda _: session.active() == 'Ferestre', 'the window after a stop')
         check('and so does its Stop', launch.gone())
 
-        # Too little memory is free once its memory is out.
+        # Another program has come up in its prefix.
         time.sleep(2)
         for folder in ('standin', 'other'):
             for file in ('beat', 'pid'):
                 out(folder, file).unlink(missing_ok=True)
-        launch.begin(FERESTRE_SUSPEND_KEEP_FREE_MB=str(1 << 30))
+        launch.begin()
+        stranger = launch.stranger()
+        stranger.__enter__()
         notified.write_text('')
         choose(NAME, OTHER_NAME)
-        wait(frame, lambda _: 'was not started' in notified.read_text(), 'why nothing starts')
+        wait(frame, lambda _: 'was not started' in notified.read_text(), 'why nothing starts', limit=40)
         time.sleep(3)
-        check('a game that is not suspended after all goes on, and the other never starts', beats('standin')
+        check('a game that is not suspended after all goes on, and the other never starts', comes_back('standin')
               and not out('other', 'beat').exists() and not button(frame, 'Play Other Game anyway')
-              and launch.window()['active'], notified.read_text())
+              and is_in_front(), notified.read_text())
         subprocess.Popen([launch.cli, 'run', OTHER], env=session.env, start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wait(frame, lambda _: out('other', 'beat').exists() and beats('other'), 'the other game')
@@ -560,9 +659,11 @@ def run(check, session, binaries, shots, Launch):
         time.sleep(2)
         choose(NAME, OTHER_NAME)
         wait(frame, lambda _: 'is not suspended' in notified.read_text(), 'why it is not suspended')
+        wait(frame, lambda _: session.kwin(active) == OTHER_NAME, 'the other one is in front')
         time.sleep(1)
-        check('where the other one runs already, both do, with that one in front', beats('standin') and beats('other')
-              and session.kwin(active) == OTHER_NAME, session.kwin(active))
+        check('where the other one runs already, both do, with that one in front', comes_back('standin')
+              and comes_back('other') and session.kwin(active) == OTHER_NAME, session.kwin(active))
+        stranger.__exit__(None, None, None)
         for slug in ('local-standin', 'local-other'):
             launch.ferestre('end', '--without-saving', slug)
 
@@ -619,7 +720,7 @@ def run(check, session, binaries, shots, Launch):
             window.wait(10)
         for slug in ('local-standin', 'local-other'):
             launch.ferestre('end', '--without-saving', slug)
-        env.update({'FERESTRE_SUSPEND_KEEP_FREE_MB': '1', 'FERESTRE_SUSPEND_FREE_TO_PLAY_MB': '1', **changed})
+        env.update({'FERESTRE_SUSPEND_FREE_TO_PLAY_MB': '1', **changed})
         frame = opened()
         s.select_in_list(frame, 'My Library')
         time.sleep(2)       # The cards are drawn anew once the account is known.
@@ -640,13 +741,14 @@ def run(check, session, binaries, shots, Launch):
         time.sleep(1.5)     # The window looks once a second.
 
     def one_change_at_a_time():
-        def slowly(seconds):
+        def slowly(seconds, then=lambda _: None):
             """The memory of the first game takes this long to move."""
             seen = []
 
-            def work(_):
+            def work(group):
                 time.sleep(seconds)
                 seen.append((beats('standin'), out('other', 'beat').exists()))
+                then(group)
             return meanwhile(work), seen
 
         # Another suspend is under way when Play is pressed.
@@ -661,30 +763,48 @@ def run(check, session, binaries, shots, Launch):
         suspends.join()
         check('another game waits until the memory of the first is out', done.is_set() and seen == [(False, False)]
               and not beats('standin'), seen)
-        fresh(FERESTRE_SUSPEND_KEEP_FREE_MB=str(1 << 30))
+        fresh()
         play_first()
         details()
-        done, seen = slowly(4)
+        stranger = launch.stranger()
+
+        def goes_on(group):
+            stranger.__enter__()        # It cannot be suspended again.
+            (group / 'cgroup.freeze').write_text('0')
+        done, seen = slowly(4, goes_on)
         press('Suspend Stand-in Game')
         wait(frame, lambda root: button(root, 'Stand-in Game · Resume'), 'its card says so')
         press('Other Game · Play')
         wait(frame, text('Other Game was not started'), 'why it does not start')
         time.sleep(2)
-        check('and does not start if the first one goes on', done.is_set() and beats('standin')
+        check('and does not start if the first one goes on', done.is_set() and comes_back('standin')
               and not out('other', 'beat').exists(), seen)
+        stranger.__exit__(None, None, None)
 
         # The start takes a while, and the player wants the first one after all.
         fresh()
         play_first()
         late = session.root / 'bin/systemd-run'
-        late.write_text('#!/bin/sh\ncase "$*" in *ferestre-game-*) sleep 3;; esac\nexec /usr/bin/systemd-run "$@"\n')
+        starts = session.root / 'starts'
+        late.write_text('#!/bin/sh\ncase "$*" in *ferestre-game-*) n=0\n'
+                        f'while [ ! -e {starts} ] && [ $n -lt 100 ]; do sleep .1; n=$((n + 1)); done;; esac\n'
+                        'exec /usr/bin/systemd-run "$@"\n')
         late.chmod(0o755)
         press('Other Game · Play')
         press_soon = lambda root: button(root, 'Stand-in Game · Resume')
         wait(frame, press_soon, 'the first one is suspended')
         time.sleep(1)
-        press('Stand-in Game · Resume')
-        wait(frame, text('Another game is about to start'), 'why not')
+        for left in (2, 1, 0):      # Its card may be drawn anew as it is pressed.
+            press('Stand-in Game · Resume')
+            try:
+                wait(frame, text('Another game is about to start'), 'why not', limit=2.5 if left else 10)
+                break
+            except s.Failure:
+                if not left:
+                    raise
+                print('   pressed once more', flush=True)
+        check('a change of mind has to wait for the game that starts', not out('other', 'beat').exists())
+        starts.touch()
         wait(frame, lambda _: out('other', 'beat').exists(), 'the other game')
         late.unlink()
         check('a change of mind waits until the other game runs', not beats('standin'))
@@ -703,8 +823,8 @@ def run(check, session, binaries, shots, Launch):
         close()
         wait(frame, text('Stand-in Game is still running'), 'the question')
         time.sleep(2)
-        check('a close stops a change of games, and then says what is there', done.is_set() and beats('standin')
-              and not s.find_all(frame, name_contains='is suspended. Closing') and not out('other', 'beat').exists())
+        check('a close stops a change of games, and then says what is there', done.is_set() and comes_back('standin')
+              and not s.find_all(frame, name_contains='is suspended. If you') and not out('other', 'beat').exists())
         shot('15-close-in-a-change')
         press('Keep Open')
         time.sleep(1)
@@ -726,9 +846,9 @@ def run(check, session, binaries, shots, Launch):
         close()
         wait(frame, text('Stand-in Game is still running'), 'the question')
         launch.ferestre('suspend', 'local-standin')
-        wait(frame, text('Stand-in Game is suspended. Closing Ferestre ends it'), 'the new question')
+        wait(frame, text('Stand-in Game is suspended. If you keep it suspended'), 'the new question')
         check('the question follows the games', not s.find_all(frame, name_contains='is still running'))
-        press('Keep Open')
+        press('Cancel')
         launch.ferestre('resume', 'local-standin')
         in_front('Ferestre')
         wait(frame, lambda root: button(root, 'Stand-in Game · Return to game'), 'its card')
@@ -742,11 +862,11 @@ def run(check, session, binaries, shots, Launch):
         while not button(answers, 'Close'):
             answers = answers.get_parent()
         s.click(button(answers, 'Close'))
-        wait(frame, lambda root: button(root, 'End Game and Close'), 'the new question')
+        wait(frame, lambda root: button(root, 'Close game'), 'the new question')
         suspends.join()
         check('a game that is suspended meanwhile is asked about before it ends', window.poll() is None
               and not launch.gone())
-        press('End Game and Close')
+        press('Close game')
         window.wait(20)
         check('and ends with the window', launch.gone() and not out('standin', 'saved').exists())
 
@@ -824,7 +944,7 @@ def run(check, session, binaries, shots, Launch):
     five_and_another()
     fresh()
 
-    # Closing the window ends what is suspended, once that is confirmed.
+    # Closing the window ends what is suspended, if that is chosen. For the rest see suspend_close.py.
     in_front('Ferestre')
     s.select_in_list(frame, 'My Library')
     wait(frame, lambda root: button(root, 'Other Game · Play'), 'its card')
@@ -841,15 +961,15 @@ def run(check, session, binaries, shots, Launch):
     assert len(groups) == 2, groups
 
     close()
-    wait(frame, text('are suspended. Closing Ferestre ends them'), 'the warning')
+    wait(frame, text('are suspended. If you keep them suspended'), 'the warning')
     shot('14-close')
-    press('Keep Open')
+    press('Cancel')
     time.sleep(1)
     check('a window kept open leaves the suspended games as they are', window.poll() is None
           and all(group.exists() for group in groups) and button(frame, 'Other Game · Resume'))
     close()
-    wait(frame, text('are suspended. Closing Ferestre ends them'), 'the warning')
-    press('End Games and Close')
+    wait(frame, text('are suspended. If you keep them suspended'), 'the warning')
+    press('Close games')
     window.wait(20)
     check('closing the window ends both suspended games', not any(
         group.exists() and (group / 'cgroup.procs').read_text() for group in groups))

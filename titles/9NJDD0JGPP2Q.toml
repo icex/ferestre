@@ -1,0 +1,36 @@
+# Age of Empires II: Definitive Edition -- Game Pass
+#
+# At its start the title asks Windows.ApplicationModel.Package for its own
+# package and what it depends on, and Windows.Services.Store.StoreContext for
+# its licence. When one of them is not implemented, the menu says "Tampering
+# detected" and most of it stays grey, or the title ends while it loads.
+
+schema = 1
+
+[title]
+product-id = "9NJDD0JGPP2Q"
+name = "Age of Empires II: Definitive Edition"
+slug = "age-of-empires-ii-definitive-edition"
+publisher = "Xbox Game Studios"
+package-identity = "Microsoft.MSPhoenix"
+
+[launch]
+executable = 'Game\AoE2DE.exe'
+
+[runtime]
+requires = [
+    "loader.memfd-main-image",
+    "appmodel.package-identity",
+    "xgameruntime.user",
+]
+
+[status]
+state = "playable"
+summary = "Signs in, and a skirmish against the computer starts and can be saved. Long matches, campaigns and multiplayer were not checked."
+last-verified = 2026-12-29
+verified-with = "Game Pass package 101.103.57257.0 on an AMD card in a headless Gamescope: three starts in a row with a full menu, one skirmish against the computer, one save"
+
+[[issues]]
+symptom = "The menu says \"Tampering detected. Please restart the application.\", and Single Player and Multiplayer are grey"
+cause = "The runtime does not answer Windows.ApplicationModel.Package (dependencies, signature kind) or Windows.Services.Store.StoreContext."
+fix = "Use a runtime that has both. The same message can come from a DNS server that blocks hosts of the title."

@@ -61,6 +61,7 @@ on:
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
       - 'tests/gui_in_game_bar.py'
+      - 'tests/gui_suspend_place.py'
       - 'tests/gui_friends.py'
       - 'tests/fake_shortcuts_portal.py'
       - 'tests/gui_client_deps.py'
@@ -71,6 +72,7 @@ on:
       - 'tests/gui_launch.py'
       - 'tests/gui_running.py'
       - 'tests/gui_already_running.py'
+      - 'tests/gui_wine_tools.py'
       - 'tests/gui_notifications.py'
       - 'tests/gui_controller_install.py'
       - 'tests/gui_accounts_controller.py'
@@ -81,7 +83,11 @@ on:
       - 'tests/gui_library_error.py'
       - 'tests/gui_controller_focus.py'
       - 'tests/gui_window_controls.py'
+      - 'tests/gui_sidebar.py'
       - 'tests/gui_move.py'
+      - 'tests/gui_memory.py'
+      - 'tests/gui_trailers.py'
+      - 'tests/fake_store.py'
       - 'tests/run_gui_ci.py'
       - 'tests/gui_ci.json'
       - 'tests/controller_driver.py'
@@ -150,6 +156,7 @@ on:
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
       - 'tests/gui_in_game_bar.py'
+      - 'tests/gui_suspend_place.py'
       - 'tests/gui_friends.py'
       - 'tests/fake_shortcuts_portal.py'
       - 'tests/gui_client_deps.py'
@@ -160,6 +167,7 @@ on:
       - 'tests/gui_launch.py'
       - 'tests/gui_running.py'
       - 'tests/gui_already_running.py'
+      - 'tests/gui_wine_tools.py'
       - 'tests/gui_notifications.py'
       - 'tests/gui_controller_install.py'
       - 'tests/gui_accounts_controller.py'
@@ -170,7 +178,11 @@ on:
       - 'tests/gui_library_error.py'
       - 'tests/gui_controller_focus.py'
       - 'tests/gui_window_controls.py'
+      - 'tests/gui_sidebar.py'
       - 'tests/gui_move.py'
+      - 'tests/gui_memory.py'
+      - 'tests/gui_trailers.py'
+      - 'tests/fake_store.py'
       - 'tests/run_gui_ci.py'
       - 'tests/gui_ci.json'
       - 'tests/controller_driver.py'
@@ -631,6 +643,11 @@ jobs:
       - name: Layer-shell libraries
         run: packaging/layer-shell/build.sh build/layer-shell
 
+      - name: CRIU
+        run: |
+          packaging/criu/build.sh build/criu
+          build/criu/criu --version
+
   # The window, built once for the four GUI shards. A pull request that
   # touches neither the crates nor the window's tests, fixtures or recipes
   # skips it (.github/scripts/ci-changes.sh). Hosted.
@@ -705,7 +722,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-4-dev libadwaita-1-dev \
-            at-spi2-core gir1.2-atspi-2.0 python3-gi openbox \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool \
+            gstreamer1.0-plugins-good gstreamer1.0-libav \
             xvfb dbus-x11
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

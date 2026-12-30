@@ -83,13 +83,23 @@ pub fn watch(
     pgid: u32,
     tag: String,
     executable: String,
+    may_be_native: bool,
     finished: Arc<AtomicBool>,
 ) {
     let ui = ui.clone();
     let key = key.to_string();
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || {
+            let (marker, mut round) = (format!("{TAG}={tag}"), 0u32);
             while !finished.load(Ordering::Acquire) {
+                round += 1;
+                // Every two seconds: that looks at everything that runs.
+                if may_be_native
+                    && round % 8 == 0
+                    && ferestre_core::bar::native::has_begun(Path::new("/proc"), &marker)
+                {
+                    return true;
+                }
                 if observed(
                     Path::new("/proc"),
                     unsafe { libc::getuid() },

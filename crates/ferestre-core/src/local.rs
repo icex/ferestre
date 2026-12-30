@@ -263,6 +263,7 @@ pub fn forget(paths: &Paths, product_id: &str) -> anyhow::Result<Forgotten> {
     }
     let recipe_file = files.into_iter().next();
     crate::runtime::set_selected(paths.config_dir(), &id, None)?;
+    crate::taskbar::forget(paths, &id);
     if let Some(art) = paths.local_art_dir(&id) {
         match std::fs::remove_dir_all(&art) {
             Ok(()) => {}

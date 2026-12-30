@@ -33,8 +33,10 @@ const STEP: i32 = 24;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadSupport {
     Yes,
-    /// The game would see it too.
-    Refused,
+    /// The game would see it too. Whether it is Wine that reads it so.
+    Refused {
+        wine: bool,
+    },
     /// SDL is not there.
     NoLibrary,
 }
@@ -1161,7 +1163,11 @@ impl Ui {
                     PadSupport::Yes => {
                         "The game does not see the controller while the bar is open."
                     }
-                    PadSupport::Refused => {
+                    PadSupport::Refused { wine: false } => {
+                        "This game reads the controller in a way that the bar can't hold back, so \
+                         the bar is for the keyboard and mouse here."
+                    }
+                    PadSupport::Refused { wine: true } => {
                         "This game's Proton reads the controller in a way that the bar can't hold \
                          back, so the bar is for the keyboard and mouse here."
                     }
@@ -2151,8 +2157,11 @@ impl Ui {
         }
         if self.pads.get() != PadSupport::Yes && self.hand.get() == Hand::Keyboard {
             let text = match self.pads.get() {
-                PadSupport::Refused => {
+                PadSupport::Refused { wine: true } => {
                     "This controller can't be used in the bar with this game's Proton"
+                }
+                PadSupport::Refused { wine: false } => {
+                    "This controller can't be used in the bar with this game"
                 }
                 _ => "Controllers need SDL",
             };

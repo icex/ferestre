@@ -47,6 +47,8 @@ pub struct Game {
     /// See [`Launch::can_suspend`].
     pub can_suspend: bool,
     pub suspend_refusal: Option<String>,
+    /// See [`Launch::native`].
+    pub native: bool,
 }
 
 /// Where a launch's game runs, for asking it to close.
@@ -73,12 +75,29 @@ impl Folder {
     /// Make one in this login's `XDG_RUNTIME_DIR`, with its two files, and
     /// clear away what killed launches left.
     pub fn create(runtime_dir: &Path) -> std::io::Result<Folder> {
+        Folder::create_as(runtime_dir, new_id()?)
+    }
+
+    /// Make the one again that a game knows from before a restart.
+    pub fn again(runtime_dir: &Path, was: &Path) -> std::io::Result<Folder> {
+        let id = was.file_name().and_then(|name| name.to_str());
+        let id = id.filter(|id| valid_id(id));
+        let is_there = private_root(runtime_dir)?;
+        if was.parent() != Some(&is_there) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Folder::create_as(
+            runtime_dir,
+            id.ok_or(std::io::ErrorKind::InvalidInput)?.into(),
+        )
+    }
+
+    fn create_as(runtime_dir: &Path, id: String) -> std::io::Result<Folder> {
         let root = private_root(runtime_dir)?;
         // Held while folders are made and cleared: a new one is not locked
         // yet, and would look like a leftover.
         let _making = lock_within(&root.join(LAUNCHES_LOCK), LOCK_WAIT)?;
         clear_leftovers(&root);
-        let id = new_id()?;
         let path = root.join(&id);
         make_private(&path)?;
         let filled = (|| {
@@ -120,10 +139,11 @@ impl Folder {
             title_id: game.title_id,
             player: game.player,
             capabilities: game.capabilities,
-            can_stop: closing::wine_beside(&prefix.wineserver).is_some(),
+            can_stop: game.native || closing::wine_beside(&prefix.wineserver).is_some(),
             can_suspend: game.can_suspend,
             suspend_refusal: game.suspend_refusal,
             away: 0,
+            native: game.native,
         }
         .cleaned();
         let shared = Arc::new(Shared {
@@ -172,6 +192,13 @@ impl Session {
             .suspend
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(suspend));
+    }
+
+    /// How many pictures the game has drawn, if that is counted.
+    pub fn frames(&self) -> Option<u64> {
+        crate::frames::Reader::open(self.folder.path())
+            .and_then(|reader| reader.total())
+            .ok()
     }
 
     /// The game was suspended: the overlay has no entry for it until

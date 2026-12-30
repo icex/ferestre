@@ -17,6 +17,8 @@ pub(crate) struct Bus {
     name: String,
     /// Calls to us that came while an answer was waited for.
     calls: Vec<(String, String)>,
+    /// The same of signals.
+    signals: Vec<Message>,
 }
 
 struct Message {
@@ -38,6 +40,7 @@ impl Bus {
             serial: 0,
             name: String::new(),
             calls: Vec::new(),
+            signals: Vec::new(),
         };
         let hello = bus.call(
             "org.freedesktop.DBus",
@@ -64,20 +67,38 @@ impl Bus {
         member: &str,
         args: &[&str],
     ) -> std::io::Result<Vec<u8>> {
+        let mut body = Vec::new();
+        for arg in args {
+            put_string(&mut body, arg);
+        }
+        let signature = "s".repeat(args.len());
+        self.send(destination, path, interface, member, (&signature, &body))
+    }
+
+    /// [`Bus::call`] with arguments that are laid out already, after their signature.
+    pub(crate) fn send(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        (signature, body): (&str, &[u8]),
+    ) -> std::io::Result<Vec<u8>> {
         self.serial += 1;
-        self.stream.write_all(&message(
+        self.stream.write_all(&message_of(
             self.serial,
             destination,
             path,
             interface,
             member,
-            args,
+            (signature, body),
         ))?;
         let deadline = Instant::now() + ANSWER;
         loop {
             let answer = self.next(deadline)?;
             match answer.kind {
                 1 => self.keep(answer),
+                4 => self.signals.push(answer),
                 2 | 3 if answer.header.reply_to == Some(self.serial) => {
                     if answer.kind == 2 {
                         return Ok(answer.body);
@@ -105,6 +126,26 @@ impl Bus {
             let message = self.next(deadline)?;
             if message.kind == 1 {
                 self.keep(message);
+            }
+        }
+    }
+
+    /// The next signal that was asked for with `AddMatch`: its name and body.
+    pub(crate) fn wait_for_signal(
+        &mut self,
+        limit: Duration,
+    ) -> std::io::Result<(String, Vec<u8>)> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if !self.signals.is_empty() {
+                let signal = self.signals.remove(0);
+                return Ok((signal.header.member.unwrap_or_default(), signal.body));
+            }
+            let message = self.next(deadline)?;
+            match message.kind {
+                1 => self.keep(message),
+                4 => self.signals.push(message),
+                _ => {}
             }
         }
     }
@@ -149,7 +190,7 @@ impl Bus {
 }
 
 /// The string a body starts with, if it does.
-fn first_string(body: &[u8]) -> Option<String> {
+pub(crate) fn first_string(body: &[u8]) -> Option<String> {
     let len = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
     let text = body.get(4..4usize.checked_add(len)?)?;
     Some(std::str::from_utf8(text).ok()?.to_string())
@@ -182,9 +223,10 @@ fn unescape(value: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
-                out.push(b);
+        if let Some(&[b'%', high, low]) = bytes.get(i..i + 3) {
+            let digit = |b: u8| char::from(b).to_digit(16);
+            if let (Some(high), Some(low)) = (digit(high), digit(low)) {
+                out.push((high * 16 + low) as u8);
                 i += 3;
                 continue;
             }
@@ -221,21 +263,15 @@ fn read_line(bus: &mut UnixStream) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&line).trim_end().to_string())
 }
 
-/// A method call, little-endian, with string arguments only.
-fn message(
+/// A method call, little-endian.
+fn message_of(
     serial: u32,
     destination: &str,
     path: &str,
     interface: &str,
     member: &str,
-    args: &[&str],
+    (signature, body): (&str, &[u8]),
 ) -> Vec<u8> {
-    let mut body = Vec::new();
-    for arg in args {
-        put_string(&mut body, arg);
-    }
-    let signature: String = "s".repeat(args.len());
-
     // Header fields: an array of (code, variant).
     let mut fields = Vec::new();
     let field = |out: &mut Vec<u8>, code: u8, type_code: u8, value: &str| {
@@ -258,7 +294,7 @@ fn message(
     field(&mut at16, 3, b's', member);
     field(&mut at16, 6, b's', destination);
     if !signature.is_empty() {
-        field(&mut at16, 8, b'g', &signature);
+        field(&mut at16, 8, b'g', signature);
     }
     fields.extend_from_slice(&at16[16..]);
 
@@ -269,18 +305,18 @@ fn message(
     out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
     out.extend_from_slice(&fields);
     pad(&mut out, 8);
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     out
 }
 
-fn put_string(out: &mut Vec<u8>, value: &str) {
+pub(crate) fn put_string(out: &mut Vec<u8>, value: &str) {
     pad(out, 4);
     out.extend_from_slice(&(value.len() as u32).to_le_bytes());
     out.extend_from_slice(value.as_bytes());
     out.push(0);
 }
 
-fn pad(out: &mut Vec<u8>, to: usize) {
+pub(crate) fn pad(out: &mut Vec<u8>, to: usize) {
     while !out.len().is_multiple_of(to) {
         out.push(0);
     }
@@ -346,6 +382,21 @@ fn read_header(fields: &[u8], header: &mut Header) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With string arguments only.
+    fn message(
+        serial: u32,
+        to: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        args: &[&str],
+    ) -> Vec<u8> {
+        let mut body = Vec::new();
+        args.iter().for_each(|arg| put_string(&mut body, arg));
+        let signature = "s".repeat(args.len());
+        message_of(serial, to, path, interface, member, (&signature, &body))
+    }
 
     #[test]
     fn a_method_call_is_laid_out_as_the_spec_says() {
@@ -414,5 +465,10 @@ mod tests {
     fn bus_addresses_are_read_as_dbus_writes_them() {
         assert_eq!(unescape("/run/user/1000/bus"), "/run/user/1000/bus");
         assert_eq!(unescape("/tmp/a%20b"), "/tmp/a b");
+        assert_eq!(unescape("/tmp/a%e2%82%AC"), "/tmp/a€");
+        // Not an escape: kept as it is, also where a letter has more bytes.
+        for as_is in ["/tmp/a%€b", "/tmp/a%2€", "/tmp/a%+5", "/tmp/a%2", "%"] {
+            assert_eq!(unescape(as_is), as_is);
+        }
     }
 }

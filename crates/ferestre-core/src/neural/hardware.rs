@@ -8,9 +8,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const AMD: u16 = 0x1002;
-const NVIDIA: u16 = 0x10de;
-const INTEL: u16 = 0x8086;
+pub const AMD: u16 = 0x1002;
+pub const NVIDIA: u16 = 0x10de;
+pub const INTEL: u16 = 0x8086;
 /// The `/sys/class/drm`-shaped directory to read GPUs from instead of the
 /// real one; for tests on machines without an RDNA4 card.
 pub const DRM_ENV: &str = "FERESTRE_DRM_DIR";

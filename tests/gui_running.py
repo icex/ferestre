@@ -14,7 +14,7 @@ from controller_driver import Driver,focus,start_window_manager
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--binary',default='target/debug/ferestre-gui');args=parser.parse_args()
-    s.Atspi.init();process=None;app=None
+    s.Atspi.init();process=None;app=None;elsewhere=None
     with tempfile.TemporaryDirectory(prefix='ferestre-running-ui-') as tmp:
         home=Path(tmp);ids,_,pad,env=prepare(home,args.binary)
         (home/'real-game-window').touch()
@@ -49,6 +49,11 @@ def main():
                 driver.press(0,lambda _:active_pid()==game_pids[0],label+' Return to game activates the selected existing game')
                 s.check((home/('launch-'+ids[0])).read_text()==launch_pids[0],label+' Return to game never launches a second copy')
                 s.check(Path('/proc',str(game_pids[1])).exists(),'another game remains running')
+            driver.press(5,lambda _:active_pid()==process.pid,'Home before the sidebar')
+            recent=wait(lambda root:next((n for n in s.find_all(root,role='button',name='Launch Game 0') if (n.get_description() or '').startswith('Return to game')),None),'the running game in the sidebar')
+            s.press(recent,process.pid)
+            wait(lambda _:active_pid()==game_pids[0],'pressing a running game in the sidebar brings it to the front')
+            s.check((home/('launch-'+ids[0])).read_text()==launch_pids[0],'and starts no second copy')
             driver.press(5,lambda _:active_pid()==process.pid,'Home returns for Stop')
             driver.seek('Launch Game 0 · Stop')
             driver.press(0,lambda root:s.find_all(root,role='button',name='Stop Game'),'Stop opens an in-app confirmation')
@@ -65,6 +70,16 @@ def main():
                 driver.seek('Stop Game')
                 driver.press(0,lambda root:s.row_button(root,f'Launch Game {n}','Play'),'confirmed controller Stop closes only this game')
                 if n==0:s.check(Path('/proc',str(game_pids[1])).exists(),'stopping one game preserves the other')
+            # As Steam or an earlier window starts it: this one knows it only by its prefix.
+            window="import gi;gi.require_version('Gtk','4.0');from gi.repository import Gtk;app=Gtk.Application(application_id='io.github.icex.ferestre.ElsewhereFixture');app.connect('activate',lambda a:Gtk.ApplicationWindow(application=a,title='Started elsewhere',default_width=350,default_height=180).present());app.run()"
+            elsewhere=subprocess.Popen(['C:\\Game\\Elsewhere.exe','-c',window],executable='/usr/bin/python3',env={**env,'WINEPREFIX':str(home/'games/launch-1-proton/pfx')})
+            wait(lambda _:active_pid()==elsewhere.pid,'a game started elsewhere has the focus')
+            driver.press(5,lambda _:active_pid()==process.pid,'Home beside a game started elsewhere')
+            driver.seek('Launch Game 1 · Play')
+            driver.press(0,lambda root:s.find_all(root,role='button',name='Return to Game'),'Play finds the copy that runs')
+            driver.press(0,lambda _:active_pid()==elsewhere.pid,'A on the first choice returns to it')
+            elsewhere.terminate();elsewhere.wait(timeout=5);elsewhere=None
+            wait(lambda _:active_pid()==process.pid,'Ferestre has the focus again')
             s.click_named(frame,'Close');s.check(process.wait(timeout=10)==0,'running-game fixture exits cleanly')
             print('all controller Home/Resume/Stop/Cancel checks passed',flush=True)
         except Exception:
@@ -73,6 +88,7 @@ def main():
             raise
         finally:
             pad()
+            if elsewhere is not None:elsewhere.kill();elsewhere.wait()
             if wm is not None:
                 wm.terminate();wm.wait(timeout=5)
             if process is not None and process.poll() is None:process.terminate();process.wait(timeout=5)
