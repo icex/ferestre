@@ -130,6 +130,8 @@ on:
       - 'tests/test_build_dlssnr.py'
       - 'tests/test_ci_changes.py'
       - 'tests/test_runtime_inputs.py'
+      - 'tests/test_runtime_media.py'
+      - 'tests/check_runtime_media.py'
       - 'tests/fixtures/runtime-inputs/**'
       # The native harnesses and fixtures: the shell syntax step and the
       # `sources` job check these.
@@ -217,6 +219,8 @@ on:
       - 'tests/test_build_dlssnr.py'
       - 'tests/test_ci_changes.py'
       - 'tests/test_runtime_inputs.py'
+      - 'tests/test_runtime_media.py'
+      - 'tests/check_runtime_media.py'
       - 'tests/fixtures/runtime-inputs/**'
       # The native harnesses and fixtures: the shell syntax step and the
       # `sources` job check these.
@@ -411,6 +415,7 @@ jobs:
           python3 tests/test_build_dlssnr.py
           python3 tests/test_runtime_staging.py
           python3 tests/test_runtime_inputs.py
+          python3 tests/test_runtime_media.py
           python3 tests/test_release_signing.py
           python3 tests/test_build_appimage.py
           python3 tests/test_preview_runtime.py

@@ -225,6 +225,14 @@ pub const OPTIONS: &[LaunchOption] = &[
         capability: None,
     },
     LaunchOption {
+        key: "SteamDeck",
+        section: Section::Compatibility,
+        title: "Act as a Steam Deck",
+        help: "Tell the game that it runs on a Steam Deck. Some games then pick other settings.",
+        kind: SWITCH_ON,
+        capability: None,
+    },
+    LaunchOption {
         key: "FERESTRE_EAC_LINUX_LIBRARY",
         section: Section::AntiCheat,
         title: "Easy Anti-Cheat Linux library",
@@ -526,6 +534,23 @@ mod tests {
                 split.other
             );
         }
+    }
+
+    /// Steam's own variable, so its name is not in capitals. Only `1` means a
+    /// Steam Deck; off leaves it out, as on any other computer.
+    #[test]
+    fn a_game_can_be_told_that_it_runs_on_a_steam_deck() {
+        let option = find("SteamDeck").expect("it has a control");
+        assert_eq!(option.kind, SWITCH_ON);
+        assert!(!option.is_proton_flag(), "the game reads it, not Proton");
+
+        let on = split(&env(&[("SteamDeck", "1")]));
+        assert_eq!(on.chosen.get("SteamDeck").map(String::as_str), Some("1"));
+        assert!(on.other.is_empty());
+
+        let typed = split(&env(&[("SteamDeck", "0"), ("STEAMDECK", "1")]));
+        assert!(typed.chosen.is_empty(), "another value or name stays typed");
+        assert_eq!(typed.other.len(), 2);
     }
 
     /// Every capability an option names exists, so the editor's "needs a

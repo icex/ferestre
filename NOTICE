@@ -45,6 +45,15 @@ BSD-3-Clause (Valve)
   A modification to Proton's top-level `proton` script, which is covered by
   Valve's licence (see LICENSE.proton in the Proton tree).
 
+Codec libraries in the runtime (built by Proton-UWP, not in this tree)
+----------------------------------------------------------------------
+  https://www.webmproject.org/code/                  BSD-3-Clause
+  https://sourceware.org/bzip2/                      bzip2 licence (BSD-style)
+
+  The runtime has libvpx and libbz2, unmodified, as the Steam Runtime SDK that
+  it is built in has them. Their licence texts are in the runtime's folder, as
+  LICENSE.LIBVPX (with the WebM Project's patent grant) and LICENSE.BZIP2.
+
 What this means for a launcher built on this
 --------------------------------------------
 Xodus is GPL-3.0, and it is what signs in, fetches a licence and downloads and

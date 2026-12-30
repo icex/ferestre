@@ -81,6 +81,14 @@ class Recipes(unittest.TestCase):
             _, problems = check(launch=f"normal-exit-codes = {codes}")
             self.assertTrue(any("normal-exit-codes" in p for p in problems), (codes, problems))
 
+    def test_environment_names_are_in_capitals_but_for_steams_own(self):
+        for key in ("PROTON_LOG", "SteamDeck"):
+            _, problems = check(launch=f'env = {{ {key} = "1" }}')
+            self.assertEqual(problems, [], key)
+        for key in ("steamdeck", "STEAMDeck", "SteamDeck2", "Proton_Log"):
+            _, problems = check(launch=f'env = {{ {key} = "1" }}')
+            self.assertEqual(len(problems), 1, key)
+
     def test_the_launchers_own_variables_are_refused(self):
         for name in ("XODUS_GAMES_DIR", "XDG_RUNTIME_DIR", "HOME", "FERESTRE_TITLES",
                      "STEAM_COMPAT_DATA_PATH", "WINEPREFIX", "PROTON_DIR", "TMPDIR"):

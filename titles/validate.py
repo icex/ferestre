@@ -279,7 +279,8 @@ def check_recipe(path, known):
     if "env" in launch and "environment" in launch:
         err("[launch]: use env or environment, not both")
     for key, value in launch.get("env", launch.get("environment", {})).items():
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+        # SteamDeck is Steam's own name, and the only one that is not in capitals.
+        if key != "SteamDeck" and not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
             err(f"[launch.env]: '{key}' is not an environment variable name")
         if not isinstance(value, str):
             err(f"[launch.env].{key}: expected a string")
