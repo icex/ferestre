@@ -5,7 +5,7 @@ Three release trains, all driven by tags and nothing else:
 | Tag | Workflow | Publishes |
 |---|---|---|
 | `v<version>`, e.g. `v0.1.14` | `.github/workflows/release.yml` | the launcher: `ferestre-<version>-x86_64.tar.zst`, `ferestre-<version>-x86_64.AppImage`, `SHA256SUMS` |
-| `runtime-<version>`, e.g. `runtime-11.0.20260907` | `.github/workflows/runtime.yml` | the patched Proton: `ferestre-runtime-<version>.tar.xz`, `SHA256SUMS` |
+| `runtime-<version>`, e.g. `runtime-11.0.20260907` | `.github/workflows/runtime.yml` | the patched Proton: `ferestre-runtime-<version>.tar.xz`, `SHA256SUMS`; never marked latest |
 | `dlssnr-<version>`, e.g. `dlssnr-0.0.9.1` | `.github/workflows/dlssnr.yml` | the DLSSNR-AMD Linux package: `ferestre-dlssnr-<version>-x86_64.tar.gz`, `ferestre-dlssnr-<version>-i686.tar.gz`, `SOURCES.txt`, `SHA256SUMS`; never marked latest |
 
 Every published file has a minisign signature beside it, `<file>.minisig`. The
@@ -188,6 +188,28 @@ test it.
 
 To see whether a release would build without publishing anything, start the
 workflow by hand with *Run workflow*. The result is unsigned.
+
+### A runtime and a launcher together
+
+The runtime goes first: the launcher's notes and docs link to it, and its
+checksum exists only once it is published.
+
+1. Merge the new pins to `main` and wait for its *Runtime* run. Its `package`
+   job stops if the bar's drivers or native Wayland are missing.
+2. Tag `runtime-<version>` and approve `publish`.
+3. On `main`, set the launcher's version, write `docs/RELEASE-<version>.md`, and
+   name the new runtime in:
+   - `README.md`, "Current releases" (a link, which is dead before step 2)
+   - `docs/COMPATIBILITY.md`, "Current launcher"
+   - `packaging/aur/ferestre-runtime-bin/PKGBUILD` and its `.SRCINFO`, with the
+     published checksum ([packaging/aur/README.md](../packaging/aur/README.md))
+4. Tag `v<version>` and approve `publish`.
+
+Say in the notes that a runtime somebody has chosen, as the default or for a
+game, stays chosen: they get the new one only after going back to the default.
+
+A runtime is published with `--latest=false`, so the README's "latest release"
+link stays on the launcher.
 
 ### Bumping DLSSNR-AMD
 

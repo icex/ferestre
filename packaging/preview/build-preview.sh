@@ -3,38 +3,35 @@
 # its client, and a TEST runtime to go with it. Installs nothing, signs nothing
 # and publishes nothing. packaging/preview/README.md has more.
 #
-#   packaging/preview/build-preview.sh --out DIR [options]
+#   packaging/preview/build-preview.sh --out DIR --run ID [options]
 #
 #   --out DIR         a new or empty folder. It gets the AppImage, the archive
 #                     of the test runtime, SHA256SUMS, and INSTALL.md with the
 #                     commands that install the two and undo that
+#   --run ID          the run of the Runtime workflow on GitHub that built the
+#                     runtime from this checkout's pins. It is downloaded with gh,
+#                     750 MB, and checked before anything of it is used
 #   --client DIR      checkout of the Xodus client   (default third_party/xodus-cli)
-#   --wine DIR        checkout of Wine               (default third_party/xodus-proton/wine)
-#   --runtime FILE    the published runtime's archive, instead of downloading it
 #   --version V       default: <workspace version>-bar.<date>.g<commit>
 #   --work DIR        sources, downloads and build folders, kept for the next
-#                     run; about 7 GB                (default build/preview)
+#                     run; about 8 GB                (default build/preview)
 #   --remote HOST:DIR build on another machine over ssh, with DIR as its work
-#                     folder. Here only git, ssh and tar are used then
+#                     folder. Here only git, ssh, tar, python3 and gh are
+#                     used then
 #   --jobs N          processors to use              (default 4)
 #
-# Everything is built from commits: what is not committed is left out, and said.
-# The machine that builds needs bash, git, python3 and a local Docker, with 13 GB
-# for the two images that things are built in. All building happens in
-# containers, named and tagged after FERESTRE_PREVIEW_PREFIX (default
-# ferestre-preview), as this user, with only the work folder mounted.
+# The programs are built from commits: what is not committed is left out, and
+# said. gh has to be signed in to GitHub (gh auth login). The machine that builds
+# needs bash, git, python3 and a local Docker, with 3 GB for the image that things
+# are built in. All building happens in containers, named and tagged after
+# FERESTRE_PREVIEW_PREFIX (default ferestre-preview), as this user, with only the
+# work folder mounted.
 set -euo pipefail
-
-# The release that the test runtime starts from. sources.lock.json at its tag,
-# runtime-<version>, pins the Proton whose build wine-drivers.sh repeats for two drivers.
-RUNTIME_VERSION=11.0.20261223.1
-RUNTIME_SHA256=58b8252df7417301028459d6d22eefba45c1727907ff68e4e3dfa384a3ada6f2
-RUNTIME_URL=https://github.com/icex/ferestre/releases/download/runtime-$RUNTIME_VERSION/ferestre-runtime-$RUNTIME_VERSION.tar.xz
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 PREFIX=${FERESTRE_PREVIEW_PREFIX:-ferestre-preview}
-OUT='' CLIENT='' WINE='' RUNTIME='' VERSION='' WORK='' REMOTE='' JOBS=4 COLLECTED=0
+OUT='' CLIENT='' RUN='' VERSION='' WORK='' REMOTE='' JOBS=4 COLLECTED=0
 
 step() { echo ":: $*"; }
 warn() { echo "-- $*" >&2; }
@@ -45,19 +42,19 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out)     OUT=${2:?--out needs a folder}; shift 2 ;;
         --client)  CLIENT=${2:?--client needs a folder}; shift 2 ;;
-        --wine)    WINE=${2:?--wine needs a folder}; shift 2 ;;
-        --runtime) RUNTIME=${2:?--runtime needs a file}; shift 2 ;;
+        --run)     RUN=${2:?--run needs a number}; shift 2 ;;
         --version) VERSION=${2:?--version needs a value}; shift 2 ;;
         --work)    WORK=${2:?--work needs a folder}; shift 2 ;;
         --remote)  REMOTE=${2:?--remote needs HOST:DIR}; shift 2 ;;
         --jobs)    JOBS=${2:?--jobs needs a number}; shift 2 ;;
-        # What --remote runs over there: the sources are in the work folder.
+        # What --remote runs over there: the sources and the runtime are in the work folder.
         --collected) COLLECTED=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
 [ -n "$OUT" ] || die "say where the preview goes: --out DIR"
+[[ $COLLECTED = 1 || $RUN =~ ^[1-9][0-9]*$ ]] || die "say which run of the Runtime workflow built the runtime: --run ID"
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--jobs needs a number, not $JOBS"
 [[ -z $VERSION || $VERSION =~ ^[0-9][A-Za-z0-9.+-]*$ ]] || die "not a version: $VERSION"
 [[ -z $REMOTE || $REMOTE == ?*:/* ]] || die "--remote needs HOST:/a/folder"
@@ -76,6 +73,7 @@ WORK=${WORK:-$REPO/build/preview}
 own_folder "$WORK"
 WORK=$(cd "$WORK" && pwd)
 SOURCES=$WORK/sources
+RECEIVED=$WORK/received
 
 commit_of() { sed -n "s/^$1 //p" "$SOURCES/COMMITS"; }
 
@@ -87,7 +85,7 @@ need_docker() {
         grep -q '^unix:' || die "this Docker is on another machine; use --remote, or a local one"
 }
 
-# --- the sources: what is committed in the three checkouts -------------------
+# --- the sources: what is committed in the two checkouts ---------------------
 # Files get the time of unpacking. git gives them their commit's, and cargo
 # goes by time: after a newer commit it would take an older one's for built.
 unpack() { tar -xmf - -C "$1"; }
@@ -108,21 +106,14 @@ export_commit() { # NAME CHECKOUT
 }
 
 collect() {
-    local commit nested=$WORK/xgameruntime repository
     rm -rf "$SOURCES"
     mkdir "$SOURCES"
     export_commit ferestre "$REPO"
     export_commit client "${CLIENT:-$REPO/third_party/xodus-cli}"
-    WINE=${WINE:-$REPO/third_party/xodus-proton/wine}
-    export_commit wine "$WINE"
-    # Wine does not configure without its xgameruntime, a submodule.
-    commit=$(git -C "$WINE" rev-parse HEAD:dlls/xgameruntime)
-    if ! git -C "$nested" cat-file -e "$commit^{commit}" 2>/dev/null; then
-        repository=$(python3 "$REPO/scripts/source-pins.py" get xgameruntime repository)
-        git init --quiet "$nested"
-        git -C "$nested" fetch --quiet --depth 1 "$repository" "$commit"
-    fi
-    git -C "$nested" archive "$commit" | unpack "$SOURCES/wine/dlls/xgameruntime"
+    step "fetching and checking the runtime of run $RUN"
+    rm -rf "$RECEIVED"
+    python3 -I "$SOURCES/ferestre/packaging/preview/fetch-runtime.py" fetch --run "$RUN" \
+        --sources "$SOURCES/ferestre" --downloads "$WORK/downloads" --into "$RECEIVED"
 }
 
 # --- on another machine ------------------------------------------------------
@@ -132,14 +123,10 @@ build_there() {
     dir=${dir%/}
     there() { ssh "$host" "$(printf '%q ' "$@")"; }
     prepare='mkdir -p "$1" && cd "$1" && { [ -e .ferestre-preview ] || [ -z "$(ls -A)" ]; }'
-    prepare+=' && touch .ferestre-preview && rm -rf sources result'
+    prepare+=' && touch .ferestre-preview && rm -rf sources result received'
     there bash -c "$prepare" - "$dir" || die "$REMOTE has other files in it, or cannot be used"
-    step "copying the sources to $host"
-    tar -C "$WORK" -cf - sources | there tar -xmf - -C "$dir"
-    if [ -n "$RUNTIME" ]; then
-        there tee "$dir/runtime.tar.xz" <"$RUNTIME" >/dev/null
-        options+=(--runtime "$dir/runtime.tar.xz")
-    fi
+    step "copying the sources and the runtime to $host"
+    tar -C "$WORK" -cf - sources received | there tar -xmf - -C "$dir"
     there env "FERESTRE_PREVIEW_PREFIX=$PREFIX" \
         "$dir/sources/ferestre/packaging/preview/build-preview.sh" \
         --work "$dir" --out "$dir/result" "${options[@]}"
@@ -189,62 +176,24 @@ build_appimage() {
             --client "$WORK/build/client/release/xodus-cli" --version "$VERSION" --out "$WORK/out"'
 }
 
-# The image Proton's own build runs in, made as .github/workflows/runtime.yml
-# makes it. Its tag is a hash of its Dockerfile.
-sdk_image() {
-    local proton repository dir=$WORK/proton-sdk
-    proton=$(python3 "$SOURCES/ferestre/scripts/source-pins.py" get proton commit)
-    repository=$(python3 "$SOURCES/ferestre/scripts/source-pins.py" get proton repository)
-    if [ "$(cat "$dir/commit" 2>/dev/null)" != "$proton" ]; then
-        rm -rf "$dir"
-        git init --quiet "$dir"
-        git -C "$dir" fetch --quiet --depth 1 --filter=blob:none "$repository" "$proton"
-        git -C "$dir" checkout --quiet FETCH_HEAD -- Makefile.in contrib/ferestre
-        echo "$proton" >"$dir/commit"
-    fi
-    SDK=ferestre-proton-sdk:$(sha256sum "$dir/contrib/ferestre/Dockerfile.sdk" | cut -c1-16)
-    docker image inspect "$SDK" >/dev/null 2>&1 && return
-    step "making Proton's build image, $SDK (about 10 GB)"
-    run sdk-base "$IMAGE" none make --silent --no-print-directory -C "$dir" SRCDIR=. \
-        --file Makefile.in TARGET_ARCH=x86_64 get-steamrt-image
-    docker build --quiet --build-arg "BASE_IMAGE=$(tail -n 1 "$WORK/logs/sdk-base.log")" \
-        -f "$dir/contrib/ferestre/Dockerfile.sdk" -t "$SDK" "$dir/contrib/ferestre" >/dev/null
-}
-
 build_test_runtime() {
-    local wine archive=$WORK/download/ferestre-runtime-$RUNTIME_VERSION.tar.xz
-    wine=$(commit_of wine)
-    sdk_image
-    step "building the drivers"
-    # A folder for each commit: wine-drivers.sh goes on with what it finds in one.
-    find "$WORK" -maxdepth 1 -name 'drivers-*' ! -name "drivers-$wine" -exec rm -rf {} +
-    run drivers "$SDK" none packaging/preview/wine-drivers.sh ../wine "$WORK/drivers-$wine" "$WORK/build/drivers"
-
-    mkdir -p "$WORK/download"
-    if [ -n "$RUNTIME" ]; then
-        cp --reflink=auto "$RUNTIME" "$archive"
-    elif ! echo "$RUNTIME_SHA256  $archive" | sha256sum --status -c 2>/dev/null; then
-        step "downloading runtime $RUNTIME_VERSION"
-        run download "$IMAGE" bridge curl -fsSL --retry 3 -o "$archive" "$RUNTIME_URL"
-    fi
-    echo "$RUNTIME_SHA256  $archive" | sha256sum --quiet -c ||
-        die "$archive is not the published runtime $RUNTIME_VERSION"
-
-    step "putting the drivers into a copy of runtime $RUNTIME_VERSION"
+    local archive
+    # Again where it was copied to.
+    (cd "$RECEIVED" && sha256sum --quiet -c SHA256SUMS) || die "the copy of the runtime is damaged"
+    archive=$(echo "$RECEIVED"/ferestre-runtime-*.tar.xz)
+    step "making the test runtime from ${archive##*/}"
     rm -rf "$WORK/runtime"
-    mkdir "$WORK/runtime"
+    python3 -I "$SOURCES/ferestre/packaging/preview/fetch-runtime.py" unpack "$archive" "$WORK/runtime"
     run test-runtime "$IMAGE" none bash -euc '
-        tar -xf "$1" -C "$WORK/runtime"
-        packaging/preview/test-runtime.sh "$WORK/runtime/ferestre-runtime-$2" "$WORK/build/drivers" "$3"
+        packaging/preview/test-runtime.sh "$WORK/runtime/$1" "$WORK/received/manifest.json"
         cd "$WORK/runtime"
         tar --sort=name --owner=0 --group=0 --numeric-owner -cf - * |
-            xz -T"$JOBS" -2 >"$WORK/out/ferestre-TEST-bar-input-runtime.tar.xz"' \
-        - "$archive" "$RUNTIME_VERSION" "Wine commit $wine"
+            xz -T"$JOBS" -2 >"$WORK/out/ferestre-TEST-bar-input-runtime.tar.xz"' - "$(basename "$archive" .tar.xz)"
     rm -rf "$WORK/runtime"
 }
 
 build_here() {
-    [ -e "$SOURCES/COMMITS" ] || die "there are no sources in $WORK"
+    [ -e "$SOURCES/COMMITS" ] && [ -e "$RECEIVED/SHA256SUMS" ] || die "there are no sources or no runtime in $WORK"
     mkdir -p "$WORK/logs" "$WORK/build" "$WORK/cargo" "$WORK/cache"
     rm -rf "$WORK/out"
     mkdir "$WORK/out"
@@ -253,14 +202,14 @@ build_here() {
     docker build --cpu-shares 64 -t "$IMAGE" "$SOURCES/ferestre/packaging/preview" >"$WORK/logs/image.log" 2>&1 ||
         { tail -n 40 "$WORK/logs/image.log" >&2; die "the build image failed; see $WORK/logs/image.log"; }
 
+    # First, as it is quick to say what is wrong with the runtime.
+    build_test_runtime
     build_programs
     build_appimage
-    build_test_runtime
 
-    sed -e "s|@VERSION@|$VERSION|g" -e "s|@BASE@|${VERSION%%[-+]*}|g" -e "s|@RUNTIME@|$RUNTIME_VERSION|g" \
-        -e "s|@FERESTRE@|$(commit_of ferestre)|" -e "s|@CLIENT@|$(commit_of client)|" \
-        -e "s|@WINE@|$(commit_of wine)|" \
-        "$SOURCES/ferestre/packaging/preview/INSTALL.md.in" >"$WORK/out/INSTALL.md"
+    python3 -I "$SOURCES/ferestre/packaging/preview/install-md.py" \
+        "$SOURCES/ferestre/packaging/preview/INSTALL.md.in" "$RECEIVED/manifest.json" \
+        "$VERSION" "$(commit_of ferestre)" "$(commit_of client)" >"$WORK/out/INSTALL.md"
     (cd "$WORK/out" && sha256sum -- * >"$WORK/SHA256SUMS" && mv "$WORK/SHA256SUMS" .)
     cp "$WORK/out"/* "$OUT/"
 }

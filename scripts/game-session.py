@@ -141,6 +141,34 @@ def scaled_resolution(env, screen):
         return None
     if 2 * screen['width'] > 3 * width or 2 * screen['height'] > 3 * height:
         return width, height
+    # Of another shape than the screen, and not too large for it: 2560x1440 on
+    # 3440x1440 or 3840x1600. There is little to scale, but Gamescope keeps the
+    # shape of the picture, with black bars, for any runtime. Up to 2 % the
+    # runtime fills the screen, too. 1280x720 is what recipes set for readable
+    # controls: a screen that is hardly larger does not need that.
+    across, down = screen['width'] * height, screen['height'] * width
+    if (width <= screen['width'] and height <= screen['height']
+            and 50 * abs(across - down) > max(across, down)
+            and ((width, height) != (1280, 720) or env.get('FERESTRE_GAMESCOPE') == '1')):
+        return width, height
+    return None
+
+
+def unused_resolution(env, screen, gamescope_available, native):
+    """Why the size under Fullscreen scaling is not used, for the launch log."""
+    if env.get('GAMESCOPE_WAYLAND_DISPLAY'):
+        return 'the game already runs in a Gamescope session'
+    if env.get('FERESTRE_GAMESCOPE') == '0':
+        return 'Gamescope is set to "Never use Gamescope"'
+    if screen is None:
+        return 'the size of the screen is not known'
+    if scaled_resolution(env, screen) is None:
+        return (f"it has to fit the screen ({screen['width']}x{screen['height']}) and be of another shape, "
+                'or be less than two thirds as wide or high')
+    if not gamescope_available:
+        return 'Gamescope is not installed'
+    if native:
+        return 'Native Wayland is on; choose "Use Gamescope" as well, or turn Native Wayland off'
     return None
 
 
@@ -227,6 +255,10 @@ def selection(env, runtime, screen, gamescope_available):
         native = False
     already_nested = bool(env.get('GAMESCOPE_WAYLAND_DISPLAY'))
     scaled = scaled_resolution(env, screen) if env.get('FERESTRE_GAMESCOPE') != '0' else None
+    # Native Wayland can come from the recipe. Gamescope and a size for it are
+    # the player's own choice: no recipe sets FERESTRE_GAMESCOPE=1.
+    if scaled is not None and env.get('FERESTRE_GAMESCOPE') == '1' and gamescope_available and not already_nested:
+        native = False
     use_gamescope = (not native and gamescope_available and not already_nested
                      and (scaled is not None or (hdr and env.get('FERESTRE_GAMESCOPE') == '1')))
     if already_nested:
@@ -280,7 +312,7 @@ def selection(env, runtime, screen, gamescope_available):
                         if name not in specified]
             result['WINEDLLOVERRIDES'] = ';'.join(filter(None, [overrides, *defaults]))
             result.pop('DISPLAY', None)
-    if hdr and ((use_gamescope and scaled is None) or (native and native_hdr(driver))):
+    if hdr and ((use_gamescope and env.get('FERESTRE_GAMESCOPE') == '1') or (native and native_hdr(driver))):
         for key in ('PROTON_ENABLE_HDR', 'DXVK_HDR'):
             if key not in policy:
                 result[key] = '1'
@@ -372,19 +404,28 @@ class GamescopeHold:
                 listener.listen(1)
                 listener.settimeout(8)
                 resolution = scaled_resolution(env, screen)
-                if resolution is not None:
-                    width, height = resolution
-                    backend = 'wayland' if env.get('WAYLAND_DISPLAY') else 'sdl'
-                    args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
-                            '-S', 'fit', '-F', 'linear', '--force-windows-fullscreen']
-                else:
+                width, height = resolution or (screen['width'], screen['height'])
+                # A game that changes the resolution keeps its shape, with
+                # black bars. Not with --force-windows-fullscreen: that makes
+                # its window as large as the screen of Gamescope, which
+                # stretches an 800x600 picture or leaves it in a corner.
+                # Gamescope enlarges a smaller window without it, too.
+                scaler = ['-S', 'stretch' if enabled(env.get('FERESTRE_STRETCH', '')) else 'fit']
+                hdr = (resolution is None
+                       or (screen['hdr'] and env.get('FERESTRE_GAMESCOPE') == '1'
+                           and env.get('DXVK_HDR') == '1'))
+                if hdr:
                     # Without -f the desktop shows Gamescope's own window, and
                     # the game's fullscreen setting only fills that. On a scaled
                     # desktop the window is larger than the screen, too.
                     args = ['gamescope', '--backend', 'wayland', '-f', '--hdr-enabled',
                             '-W', str(screen['width']), '-H', str(screen['height']),
-                            '-w', str(screen['width']), '-h', str(screen['height']),
+                            '-w', str(width), '-h', str(height), *scaler,
                             '-r', str(round(screen['refresh']))]
+                else:
+                    backend = 'wayland' if env.get('WAYLAND_DISPLAY') else 'sdl'
+                    args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
+                            *scaler, '-F', 'linear']
                 args += ['--', sys.executable, '-I', str(Path(__file__).resolve()), '--report-display', address]
                 # Gamescope presents through Vulkan too, a window larger than
                 # the game's: with the frame counter layer in it, the in-game
@@ -545,8 +586,14 @@ def run(command, env, screen, performance_only=False):
                 screen = xrandr_display(result.stdout)
         except (OSError, subprocess.SubprocessError):
             pass
+    available = bool(shutil.which('gamescope'))
     selected, use_gamescope, native = (dict(env), False, False) if performance_only else (
-        selection(env, runtime, screen, bool(shutil.which('gamescope'))))
+        selection(env, runtime, screen, available))
+    size = env.get('FERESTRE_GAMESCOPE_RESOLUTION')
+    if size and not use_gamescope and not performance_only:
+        reason = unused_resolution(env, screen, available, native)
+        if reason:
+            print(f'-- the size under Fullscreen scaling ({size}) is not used: {reason}', file=sys.stderr)
     hold, compositor = PerformanceHold(), GamescopeHold()
     child = None
     pending = []

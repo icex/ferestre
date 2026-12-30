@@ -80,6 +80,7 @@ on:
       - 'titles/capabilities.toml'
       - 'tests/runtime-display-modes.c'
       - 'tests/check-runtime-modes.sh'
+      - 'tests/check_runtime_media.py'
       - '.github/workflows/runtime.yml'
   workflow_dispatch:
     inputs:
@@ -417,6 +418,11 @@ jobs:
           test -s share/default_pfx/drive_c/windows/system32/winewayland.drv
           test -s share/default_pfx/drive_c/windows/syswow64/winewayland.drv
 
+      # A game has only the runtime's libraries and the system's, not the
+      # SDK's: a decoder that needs one the runtime lacks is no decoder.
+      - name: Verify the libraries of the video and audio decoders
+        run: python3 ferestre/tests/check_runtime_media.py tree/dist
+
       # The SDK image the dist was built in is a local extension of the
       # pinned Steam Runtime SDK (Proton's contrib/ferestre/Dockerfile.sdk:
       # xkbregistry, and weston for the check below), made by configure.sh
@@ -465,8 +471,10 @@ jobs:
           cd ferestre
           XODUS_PROTON_DIR="$GITHUB_WORKSPACE/tree/dist" scripts/write-capabilities.sh
           cat "$GITHUB_WORKSPACE/tree/dist/files/share/ferestre/capabilities.json"
-          python3 -c 'import json, sys; assert "graphics.native-wayland" in json.load(open(sys.argv[1]))["capabilities"], "built runtime lacks native Wayland capability"' \
-              "$GITHUB_WORKSPACE/tree/dist/files/share/ferestre/capabilities.json"
+          for name in graphics.native-wayland input.bar-suppress; do
+              python3 -c 'import json, sys; assert sys.argv[2] in json.load(open(sys.argv[1]))["capabilities"], f"built runtime lacks {sys.argv[2]}"' \
+                  "$GITHUB_WORKSPACE/tree/dist/files/share/ferestre/capabilities.json" "$name"
+          done
 
       - name: Version
         id: version
@@ -608,7 +616,9 @@ jobs:
           DIGEST: ${{ needs.package.outputs.digest }}
         run: |
           set -euo pipefail
+          # The README's "latest release" link is for the launcher.
           gh release create "$GITHUB_REF_NAME" out/* \
+            --latest=false \
             --title "runtime $VERSION" \
             --notes "
           The patched Proton runtime: Wine, the from-scratch Xbox GDK runtime

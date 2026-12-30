@@ -177,6 +177,13 @@ class WorkflowTests(unittest.TestCase):
         # The notes name what is inside from the build's own list.
         self.assertIn('out/SOURCES.txt)', publish)
 
+    def test_a_runtime_has_the_bars_drivers_and_never_becomes_latest(self):
+        jobs = load(REPO / '.github/workflows/runtime.yml')['jobs']
+        manifest = next(t for t in runs(jobs['package']) if 'write-capabilities.sh' in t)
+        self.assertIn('for name in graphics.native-wayland input.bar-suppress; do', manifest)
+        publish = next(t for t in runs(jobs['publish']) if 'gh release create' in t)
+        self.assertRegex(publish, r'gh release create \S+ out/\* +--latest=false ')
+
     def test_the_dlssnr_build_sums_every_file_it_writes(self):
         text = (REPO / 'scripts/build-dlssnr.sh').read_text()
         sums = [i for i, l in enumerate(text.splitlines()) if 'SHA256SUMS' in l and 'sha256sum' in l]

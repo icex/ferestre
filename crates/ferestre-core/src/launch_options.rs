@@ -134,8 +134,22 @@ pub const OPTIONS: &[LaunchOption] = &[
         key: "FERESTRE_GAMESCOPE_RESOLUTION",
         section: Section::Display,
         title: "Fullscreen scaling",
-        help: "Keep game controls readable on larger displays by scaling up with Gamescope.",
-        kind: Kind::Choice(&[(None, "Default render size"), (Some("1280x720"), "1280×720")]),
+        help: "Give the game a screen of this size and enlarge it with Gamescope, with black bars where the shape differs. The size has to fit your screen and have another shape, or be much smaller. With Native Wayland, choose Use Gamescope as well.",
+        kind: Kind::Choice(&[
+            (None, "Default render size"),
+            (Some("1280x720"), "1280×720"),
+            (Some("1920x1080"), "1920×1080"),
+            (Some("2560x1440"), "2560×1440"),
+            (Some("3840x2160"), "3840×2160"),
+        ]),
+        capability: None,
+    },
+    LaunchOption {
+        key: "FERESTRE_STRETCH",
+        section: Section::Display,
+        title: "Stretch to the whole screen",
+        help: "Let a resolution of another shape fill the screen, distorted. Only the Ferestre runtime adds black bars instead; with other runtimes, use Fullscreen scaling for them.",
+        kind: SWITCH_ON,
         capability: None,
     },
     LaunchOption {
@@ -208,6 +222,14 @@ pub const OPTIONS: &[LaunchOption] = &[
         title: "Game files at their real paths",
         help: "Show the licensed game files at their installed paths in a private view, for anti-cheat that checks where the game is.",
         kind: Kind::Choice(&[(None, "Automatic"), (Some("real-path"), "Always")]),
+        capability: None,
+    },
+    LaunchOption {
+        key: "SteamDeck",
+        section: Section::Compatibility,
+        title: "Act as a Steam Deck",
+        help: "Tell the game that it runs on a Steam Deck. Some games then pick other settings.",
+        kind: SWITCH_ON,
         capability: None,
     },
     LaunchOption {
@@ -512,6 +534,23 @@ mod tests {
                 split.other
             );
         }
+    }
+
+    /// Steam's own variable, so its name is not in capitals. Only `1` means a
+    /// Steam Deck; off leaves it out, as on any other computer.
+    #[test]
+    fn a_game_can_be_told_that_it_runs_on_a_steam_deck() {
+        let option = find("SteamDeck").expect("it has a control");
+        assert_eq!(option.kind, SWITCH_ON);
+        assert!(!option.is_proton_flag(), "the game reads it, not Proton");
+
+        let on = split(&env(&[("SteamDeck", "1")]));
+        assert_eq!(on.chosen.get("SteamDeck").map(String::as_str), Some("1"));
+        assert!(on.other.is_empty());
+
+        let typed = split(&env(&[("SteamDeck", "0"), ("STEAMDECK", "1")]));
+        assert!(typed.chosen.is_empty(), "another value or name stays typed");
+        assert_eq!(typed.other.len(), 2);
     }
 
     /// Every capability an option names exists, so the editor's "needs a

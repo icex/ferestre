@@ -123,6 +123,12 @@ def main():
     preview.paste(runtime)
     check('the test runtime is beside the other', (test / 'files/bin/wine').exists()
           and sorted(runtimes.iterdir()) == sorted([released, test]))
+    commits = re.findall(r'\b(?:Proton|Wine) ([0-9a-f]{40})\b', preview.text)
+    note = (test / f'{TEST_RUNTIME}.txt').read_text()
+    check('it says that it is no release, and names the commits that INSTALL.md names',
+          len(commits) == 2 and 'not a release' in note and all(commit in note for commit in commits))
+    check('it keeps controllers and the mouse from the game',
+          '"input.bar-suppress"' in (test / 'files/share/ferestre/capabilities.json').read_text())
     (test / 'untouched').touch()
     check('a second time it says so and changes nothing',
           preview.paste(runtime) == ['There is one already.'] and (test / 'untouched').exists())

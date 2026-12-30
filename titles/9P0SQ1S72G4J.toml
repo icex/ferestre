@@ -1,0 +1,37 @@
+# NINJA GAIDEN 4 -- Microsoft Store / Xbox PC
+#
+# Rests on one player's report (#89); nobody here has run it. The identity and
+# the title id are from the Store's public catalogue, the executable from the
+# report.
+schema = 1
+
+[title]
+product-id = "9P0SQ1S72G4J"
+name = "NINJA GAIDEN 4"
+slug = "ninja-gaiden-4"
+publisher = "Xbox Game Studios"
+package-identity = "Microsoft.TOROretail"
+title-id = "77B92827"
+
+[launch]
+executable = "NINJAGAIDEN4-WinGDK.exe"
+env = { SteamDeck = "1" }
+
+[runtime]
+requires = ["loader.memfd-main-image"]
+
+[status]
+state = "playable-with-issues"
+summary = "Community report: playable. The game's VP9 videos need a runtime newer than 11.0.20261223.1; not yet tried with one."
+last-verified = 2026-12-28
+verified-with = "Issue #89: Ferestre 0.1.37, runtime 11.0.20261223.1 with the libraries linked in by hand and SteamDeck=1, Bazzite with kernel 7.3.9 on a Radeon RX 9070 series card. Not repeated by us."
+
+[[issues]]
+symptom = "\"Failed to Play VP9\", then a crash with runtime error R6025"
+cause = "The runtime's GStreamer plugins for video, libgstvpx.so and libgstlibav.so, need libvpx.so.9 and the FFmpeg 4 libraries. Runtime 11.0.20261223.1 brings neither, and many distributions no longer have these versions."
+fix = "Use a newer runtime: it has LICENSE.LIBVPX in its folder and brings libvpx.so.9 and libbz2.so.1.0. FFmpeg 4 comes from Steam or a package such as compat-ffmpeg4, and may still be needed if the videos have AAC sound (docs/DEPENDENCIES.md, Video playback)."
+
+[[issues]]
+symptom = "The game freezes while playing, or shows a black screen in Steam's Game Mode"
+cause = "Not established. The player who reported it no longer had either with SteamDeck=1 set."
+fix = "This recipe sets SteamDeck=1. If you have edited the launch settings, keep Act as a Steam Deck on."

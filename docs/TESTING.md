@@ -76,9 +76,10 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_game_session.py` | display path, HDR and performance-profile selection, and what the in-game bar is told about the game's window |
 | `test_build_dlssnr.py` | `scripts/build-dlssnr.sh`: the pinned DLSSNR-AMD commit, OptiScaler and ReShade and nothing else in their place, the packaged layout, and no NVIDIA model in it |
 | `test_workflows.py`, `test_source_pins.py`, `test_runtime_staging.py`, `test_release_signing.py`, `test_build_appimage.py` | CI/release invariants, source pins (and that `NOTICE` and the docs name the pinned versions, also in the `guards` workflow), signing, the AppImage build. The last one also packs the in-game bar's parts as stand-ins: each lands where it is looked for, each may be missing, and a chat built with pretend devices or the made-up site is refused; and no client is packed without its licence and its source |
-| `test_preview_runtime.py` | `packaging/preview/test-runtime.sh`: the test runtime of a preview differs from the release only in Wine's drivers for controllers and for X11, says that it is no release, has no number for Ferestre to take it for the newest, and is not made from anything but an unpacked release |
+| `test_preview_runtime.py` | `packaging/preview`: the runtime of a preview comes only from a run of our own Runtime workflow that succeeded and built these pins, with the SHA-256 that GitHub recorded, against answers recorded in `tests/fixtures/runtime-inputs/preview.json`; it is unpacked into its own folder only; what `INSTALL.md` is filled with. And `test-runtime.sh`: the test runtime is all of the one that GitHub built, says that it is no release and which commits it is from, has no number for Ferestre to take it for the newest, and is not made from anything but an unsigned runtime of the pinned Proton with `input.bar-suppress` |
 | `test_ci_changes.py` | which Rust CI jobs a pull request runs: every file the `sources` and `gui` jobs name, and every test in the GUI shard manifest, switches that job on (`.github/scripts/ci-changes.sh`) |
 | `test_runtime_inputs.py` | `scripts/runtime-inputs.py`: the runtime inputs digest, and every rule for promoting a `main` runtime build to a tag, against API responses recorded in `tests/fixtures/runtime-inputs/` (docs/RELEASING.md, "Runtime promotion") |
+| `test_runtime_media.py` | `check_runtime_media.py`, against made-up runtimes of tiny libraries (needs a C compiler that can make 32-bit objects) |
 | `tools/test_readme_check.py` | `tools/readme_check.py`, and with it that the README and its pictures hold nothing about a real person, neither in their texts nor beside the pixels |
 | `tools/test_tool_hygiene.py`, `tools/test_xsts_probe.py` | the developer tools below (`python3 -m unittest discover -s tools -p 'test_*.py'`) |
 
@@ -610,6 +611,7 @@ cross-compiler.
 | `run-gameinput-tests.sh` | gameinput (`GAMEINPUT_ARCH=i386` for 32-bit) |
 | `run-ntdll-tests.sh`, `run-appmodel-tests.sh`, `run-concrt-tests.sh` | ntdll, kernelbase package identity, concrt140 |
 | `check-runtime-modes.sh` | display modes, inside the SDK with its own headless compositor |
+| `check_runtime_media.py` | that a built runtime has every library its VP8, VP9, Opus and Vorbis plugins need, except the ones every desktop has, with the licences, and no FFmpeg. It reads files and runs nothing, so it needs neither the build tree nor Docker |
 
 Most suites accept `REBUILD=1` to rebuild the DLL first, plus overrides for
 testing a DLL from elsewhere: `BUILD_DIR`, `TOOL_DIR` (a runtime to copy

@@ -225,8 +225,9 @@ publishing the package.
 
 ## What is not done here
 
-- Runtime releases exist and `ferestre-runtime-bin` names the current release
-  with its measured checksum. A full Arch chroot build remains unqualified.
+- Runtime releases exist and `ferestre-runtime-bin` names a published one with
+  its measured checksum, not always the newest. A full Arch chroot build remains
+  unqualified.
 - **No complete client package build in an Arch chroot.** The patched release
   CLI/service build and focused tests pass on the development system.
 - **No `namcap` run.** It is not installed on the development machine.
