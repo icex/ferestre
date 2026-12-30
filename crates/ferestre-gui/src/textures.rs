@@ -11,7 +11,9 @@
 //! Entries are keyed by path and size and checked against the file's
 //! modification time and length, so a cover the artwork worker rewrites is
 //! decoded again. The cache is bounded by bytes and evicts the least recently
-//! used entry first.
+//! used entry first. On a very wide window that can be one that is on screen, so
+//! a texture that something still shows is found too, though it was evicted:
+//! a page that is made anew does not go black there.
 use super::*;
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
@@ -197,6 +199,8 @@ struct Cache {
     /// `None` is a file that could not be used: unreadable, or too small for
     /// the size asked for. Remembered so it is not decoded on every redraw.
     textures: Lru<Option<gdk::Texture>>,
+    /// Every texture that is still in use somewhere.
+    shown: HashMap<Key, (Stamp, glib::WeakRef<gdk::Texture>)>,
     waiting: HashMap<Key, Vec<Target>>,
     queue: VecDeque<Key>,
     active: usize,
@@ -205,6 +209,7 @@ struct Cache {
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache {
         textures: Lru::new(CACHE_BYTES),
+        shown: HashMap::new(),
         waiting: HashMap::new(),
         queue: VecDeque::new(),
         active: 0,
@@ -229,12 +234,39 @@ pub(crate) fn set_avatar(avatar: &adw::Avatar, path: &Path, size: Size) {
     request(path, size, Target::Avatar(avatar.downgrade()), || {});
 }
 
+fn bytes(texture: &gdk::Texture) -> usize {
+    texture.width() as usize * texture.height() as usize * 4
+}
+
+impl Cache {
+    fn get(&mut self, key: &Key, current: Stamp) -> Option<Option<gdk::Texture>> {
+        if let Some(texture) = self.textures.get(key, current) {
+            return Some(texture);
+        }
+        let (stamp, texture) = self.shown.get(key)?;
+        let texture = texture.upgrade().filter(|_| *stamp == current)?;
+        let size = bytes(&texture);
+        self.textures
+            .insert(key.clone(), current, Some(texture.clone()), size);
+        Some(Some(texture))
+    }
+
+    fn insert(&mut self, key: Key, stamp: Stamp, texture: Option<gdk::Texture>) {
+        self.shown.retain(|_, (_, shown)| shown.upgrade().is_some());
+        if let Some(texture) = &texture {
+            self.shown.insert(key.clone(), (stamp, texture.downgrade()));
+        }
+        let size = texture.as_ref().map_or(0, bytes);
+        self.textures.insert(key, stamp, texture, size);
+    }
+}
+
 fn request(path: &Path, size: Size, target: Target, pending: impl FnOnce()) {
     let Some(stamp) = stamp(path) else {
         return;
     };
     let key = (path.to_path_buf(), size);
-    let hit = CACHE.with(|c| c.borrow_mut().textures.get(&key, stamp));
+    let hit = CACHE.with(|c| c.borrow_mut().get(&key, stamp));
     if let Some(texture) = hit {
         target.deliver(texture.as_ref());
         return;
@@ -289,12 +321,7 @@ fn pump() {
                 let mut cache = c.borrow_mut();
                 cache.active -= 1;
                 if let Some((stamp, texture)) = &decoded {
-                    let bytes = texture
-                        .as_ref()
-                        .map_or(0, |t| (t.width() * t.height() * 4) as usize);
-                    cache
-                        .textures
-                        .insert(key.clone(), *stamp, texture.clone(), bytes);
+                    cache.insert(key.clone(), *stamp, texture.clone());
                 }
                 cache.waiting.remove(&key).unwrap_or_default()
             });
@@ -307,6 +334,10 @@ fn pump() {
     }
 }
 
+/// The longest side of a picture that is read, in pixels, as in the in-game
+/// bar. A file of 1 MB can hold a picture that takes 1 GB to read.
+const MOST: u32 = 4096;
+
 /// Runs on a worker thread. `gdk::Texture` is `Send`, so the texture is built
 /// here and only handed to the main loop. `None` is a file that could not be
 /// read at all; `Some((stamp, None))` one that is not usable at this size.
@@ -317,7 +348,7 @@ fn decode(path: &Path, size: Size) -> Option<(Stamp, Option<gdk::Texture>)> {
         return Some((stamp, None));
     };
     let (width, height) = (width.max(0) as u32, height.max(0) as u32);
-    if width < size.min_source_width() {
+    if width < size.min_source_width() || width > MOST || height > MOST {
         return Some((stamp, None));
     }
     let (w, h) = cover_scale((width, height), size.bounds());
@@ -449,6 +480,31 @@ mod tests {
         assert_eq!(lru.get(&key("big"), at(1)), Some('B'));
     }
 
+    /// A memory texture needs no display.
+    #[test]
+    fn one_that_is_shown_is_found_though_it_was_evicted() {
+        let texture = || {
+            let pixel = glib::Bytes::from_static(&[1, 2, 3, 4]);
+            gdk::MemoryTexture::new(1, 1, gdk::MemoryFormat::R8g8b8a8, &pixel, 4).upcast()
+        };
+        let mut cache = Cache {
+            textures: Lru::new(4),
+            shown: HashMap::new(),
+            waiting: HashMap::new(),
+            queue: VecDeque::new(),
+            active: 0,
+        };
+        let shown: gdk::Texture = texture();
+        cache.insert(key("a"), at(1), Some(shown.clone()));
+        cache.insert(key("b"), at(1), Some(texture()));
+        assert_eq!(cache.textures.entries.len(), 1);
+        assert_eq!(cache.get(&key("a"), at(1)), Some(Some(shown)));
+        assert_eq!(cache.get(&key("a"), at(2)), None, "the file is another now");
+        assert_eq!(cache.get(&key("b"), at(1)), None, "nothing shows it");
+        cache.insert(key("c"), at(1), Some(texture()));
+        assert!(!cache.shown.contains_key(&key("b")));
+    }
+
     #[test]
     fn a_rewritten_file_is_a_miss() {
         let mut lru = Lru::new(1000);
@@ -463,6 +519,24 @@ mod tests {
         assert_eq!(lru.get(&key("a"), at(2)), Some('A'));
         // The same path at another size is another entry.
         assert_eq!(lru.get(&(PathBuf::from("a"), Size::Icon), at(2)), None);
+    }
+
+    #[test]
+    fn a_picture_of_giant_size_is_not_read() {
+        use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+        let dir = std::env::temp_dir().join(format!("ferestre-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |width: u32, height: u32| {
+            let file = dir.join(format!("{width}x{height}.png"));
+            let picture =
+                Pixbuf::new(Colorspace::Rgb, false, 8, width as i32, height as i32).unwrap();
+            picture.fill(0);
+            picture.savev(&file, "png", &[]).unwrap();
+            decode(&file, Size::Hero).unwrap().1.is_some()
+        };
+        let got = [(MOST, 16), (16, MOST), (MOST + 1, 16), (16, MOST + 1)].map(|(w, h)| read(w, h));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, [true, true, false, false]);
     }
 
     #[test]

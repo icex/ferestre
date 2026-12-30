@@ -281,7 +281,8 @@ summary = "Private fixture"
             "id": launch["id"], "pid": run.pid, "start_time": start_time(run.pid),
             "name": NAME, "product_id": PRODUCT, "title_id": None, "player": None,
             "capabilities": ["input.bar-suppress"], "can_stop": True,
-            "can_suspend": False, "suspend_refusal": None, "away": 0}})
+            "can_suspend": False, "suspend_refusal": None, "away": 0,
+            "native": False}})
         self.assertEqual(overlay.peer, (run.pid, os.getuid(), os.getgid()))
         overlay.send(type="registered", version=1)
 
@@ -298,6 +299,22 @@ summary = "Private fixture"
         self.assertIsNone(overlay.read(), "the entry did not end with the game")
         run.wait(25)
         self.assertEqual(self.folders(), [], "the folder was left behind")
+
+    def test_the_overlay_is_told_where_the_game_may_be_a_linux_program(self):
+        overlay = self.overlay()
+        wrapper = self.home / "wrapper"
+        self.script(wrapper, '#!/bin/sh\nexec "$@"\n')
+        for launch, start in ((f'wrapper = ["{wrapper}"]', b"MZ"), ("", b"\x7fELF"), ("", b"#!/bin/sh\n")):
+            with self.subTest(launch=launch, start=start):
+                self.recipe(launch)
+                (self.game_dir / "FakeGame.exe").write_bytes(start)
+                run = self.launch()
+                self.assertIs(overlay.accept()["launch"]["native"], True)
+                overlay.send(type="registered", version=1)
+                self.seen(run)
+                self.end_game()
+                run.wait(25)
+                overlay.hang_up()
 
     def test_a_stop_asks_once_and_the_game_that_closes_ends_the_launch(self):
         overlay = self.overlay()

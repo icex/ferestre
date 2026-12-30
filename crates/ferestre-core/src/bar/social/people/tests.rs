@@ -957,9 +957,13 @@ fn saved_lists_come_at_once_and_chats_are_not_saved() {
                 .chat
                 .as_ref()
                 .is_some_and(|c| c.messages.items.len() == 3)
+            // Looked up for the chats, and kept as well.
+            && view.name(&id(GLASS)) == "River Glass"
     });
     session.finish();
-    assert_eq!(client.saved(ANNA).len(), 2);
+    let files = client.saved(ANNA);
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(files.contains(&"people-names.json".into()), "{files:?}");
     for private in ["Ready in five", "Up for a round", "stranger", "0a1b2c3d"] {
         assert!(!files_with(&client.path("cache"), private), "{private}");
     }

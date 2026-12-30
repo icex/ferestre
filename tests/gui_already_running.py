@@ -45,7 +45,7 @@ from gui_launch import prepare
 from gui_updater import write, deadline
 
 FAKE_IMAGE = "FakeGame.exe"
-RESPONSES = ("Leave It Running", "Close It", "Close and Start Again")
+RESPONSES = ("Return to Game", "Leave It Running", "Close It", "Close and Start Again")
 
 
 def start_fake_game(home, prefix, games):

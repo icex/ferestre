@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 
 use gtk::glib::translate::ToGlibPtr;
+use gtk::prelude::*;
 use gtk::{ffi, gdk};
 
 const LIBRARY: &str = "libgtk4-layer-shell.so.0";
@@ -153,6 +154,32 @@ impl LayerShell {
             }
             (self.set_exclusive_zone)(window, -1);
             (self.set_keyboard_mode)(window, KEYBOARD_NONE);
+        }
+    }
+
+    /// Makes the window cover this monitor, over everything, with the keyboard if it
+    /// `holds` that.
+    pub fn prepare_cover(&self, window: &gtk::Window, monitor: &gdk::Monitor, holds: bool) {
+        let of: Window = window.to_glib_none().0;
+        unsafe {
+            (self.init_for_window)(of);
+            // By this name KWin takes it for a window that comes up without an effect.
+            (self.set_namespace)(of, c"on-screen-display".as_ptr());
+            (self.set_layer)(of, LAYER_OVERLAY);
+            for edge in 0..4 {
+                (self.set_anchor)(of, edge, 1);
+            }
+            (self.set_exclusive_zone)(of, -1);
+        }
+        self.hold_keyboard(window, holds);
+        self.set_monitor(window, monitor);
+    }
+
+    /// Leaves the keyboard and the mouse to what is behind the window.
+    pub fn let_through(&self, window: &gtk::Window) {
+        self.hold_keyboard(window, false);
+        if let Some(surface) = window.surface() {
+            surface.set_input_region(&gtk::cairo::Region::create());
         }
     }
 

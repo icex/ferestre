@@ -1,0 +1,772 @@
+diff --git a/compel/src/lib/infect.c b/compel/src/lib/infect.c
+index f2be3f7..f8babad 100644
+--- a/compel/src/lib/infect.c
++++ b/compel/src/lib/infect.c
+@@ -1,6 +1,8 @@
+ #include <inttypes.h>
+ #include <sys/wait.h>
+ #include <sys/types.h>
++#include <sys/uio.h>
++#include <sys/syscall.h>
+ #include <unistd.h>
+ #include <errno.h>
+ #include <signal.h>
+@@ -227,7 +229,7 @@ int compel_wait_task(int pid, int ppid, int (*get_status)(int pid, struct seize_
+ {
+ 	siginfo_t si;
+ 	int status, nr_stopsig;
+-	int ret = 0, ret2, wait_errno = 0;
++	int ret = 0, ret2, wait_errno = 0, out_of_32bit = 0;
+ 
+ 	/*
+ 	 * It's ugly, but the ptrace API doesn't allow to distinguish
+@@ -302,6 +304,9 @@ try_again:
+ 		 * handle one and repeat.
+ 		 */
+ 
++		if (out_of_32bit && si.si_signo == SIGUSR1)
++			ptrace(PTRACE_INTERRUPT, pid, NULL, NULL); /* at the handler's first instruction */
++
+ 		if (ptrace(PTRACE_CONT, pid, NULL, (void *)(unsigned long)si.si_signo)) {
+ 			pr_perror("Can't continue signal handling, aborting");
+ 			goto err;
+@@ -312,6 +317,28 @@ try_again:
+ 		goto try_again;
+ 	}
+ 
++	/*
++	 * A thread of a 64-bit process that is in 32-bit code (Wine's WoW64) cannot run the
++	 * parasite, and its segments would be lost. Wine takes SIGUSR1 at any time, on a
++	 * 64-bit stack, and knows how to go back. So stop it in there.
++	 */
++	if (out_of_32bit < 5 && getenv("CRIU_WINE_WOW64")) {
++		char regs[512];
++		struct iovec v = { regs, sizeof(regs) };
++
++		if (!ptrace(PTRACE_GETREGSET, pid, 1 /* NT_PRSTATUS */, &v) && v.iov_len < 100) {
++			out_of_32bit++;
++			pr_info("%d is in 32-bit code\n", pid);
++			if (syscall(SYS_tkill, pid, SIGUSR1) || ptrace(PTRACE_CONT, pid, NULL, NULL)) {
++				pr_perror("Can't get %d out of 32-bit code", pid);
++				goto err;
++			}
++			if (free_status)
++				free_status(pid, ss, data);
++			goto try_again;
++		}
++	}
++
+ 	if (ptrace(PTRACE_SETOPTIONS, pid, NULL, COMPEL_PTRACE_OPTIONS)) {
+ 		pr_perror("Unable to set ptrace options for %d", pid);
+ 		return -1;
+@@ -1335,7 +1362,8 @@ static unsigned long find_executable_area(int pid)
+ 		if (f[3] == 'x') {
+ 			BUG_ON(end - start < PARASITE_START_AREA_MIN);
+ 			ret = start;
+-			break;
++			if (start >= 0x700100000000UL)
++				break;
+ 		}
+ 	}
+ 
+diff --git a/compel/src/lib/ptrace.c b/compel/src/lib/ptrace.c
+index b33ab30..5642866 100644
+--- a/compel/src/lib/ptrace.c
++++ b/compel/src/lib/ptrace.c
+@@ -24,6 +24,10 @@
+ int ptrace_suspend_seccomp(pid_t pid)
+ {
+ 	if (ptrace(PTRACE_SETOPTIONS, pid, NULL, PTRACE_O_SUSPEND_SECCOMP | COMPEL_PTRACE_OPTIONS) < 0) {
++		/* Not without rights over the whole system. Wine's filter lets everything
++		 * through that is called from above 0x700100000000, and so are we. */
++		if (errno == EPERM && !ptrace(PTRACE_SETOPTIONS, pid, NULL, COMPEL_PTRACE_OPTIONS))
++			return 0;
+ 		pr_perror("suspending seccomp failed");
+ 		return -1;
+ 	}
+diff --git a/criu/Makefile b/criu/Makefile
+index 792afcf..4283f7e 100644
+--- a/criu/Makefile
++++ b/criu/Makefile
+@@ -85,7 +85,7 @@ $(obj)/%: pie
+ 
+ $(obj)/criu: $(PROGRAM-BUILTINS)
+ 	$(call msg-link, $@)
+-	$(Q) $(CC) $(CFLAGS) $^ $(LDFLAGS) $(LIBS) $(WRAPFLAGS) $(GMONLDOPT) -rdynamic -o $@
++	$(Q) $(CC) $(CFLAGS) $^ -static $(LDFLAGS) $(LIBS) $(WRAPFLAGS) $(GMONLDOPT) -rdynamic -o $@
+ 
+ UNIT-BUILTINS		+= $(obj)/util.o
+ UNIT-BUILTINS		+= $(obj)/bfd.o
+diff --git a/criu/Makefile.crtools b/criu/Makefile.crtools
+index a8efc57..87904be 100644
+--- a/criu/Makefile.crtools
++++ b/criu/Makefile.crtools
+@@ -94,6 +94,7 @@ obj-y			+= config.o
+ obj-y			+= servicefd.o
+ obj-y			+= pie-util-vdso.o
+ obj-y			+= vdso.o
++obj-y			+= wine.o
+ obj-y			+= timens.o
+ obj-y			+= timer.o
+ obj-y			+= sigact.o
+diff --git a/criu/cr-restore.c b/criu/cr-restore.c
+index 63a9a4b..5e4270e 100644
+--- a/criu/cr-restore.c
++++ b/criu/cr-restore.c
+@@ -1669,6 +1669,10 @@ static int __restore_task_with_children(void *_arg)
+ 	if (open_transport_socket())
+ 		goto err;
+ 
++	/* Tasks that are in another one's session are left behind by a helper, and belong to the tree's root at once. */
++	if (current->parent == NULL && ca->core->tc->child_subreaper && prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0))
++		pr_perror("Can't collect tasks that are left behind");
++
+ 	timing_start(TIME_FORK);
+ 
+ 	if (create_children_and_session())
+@@ -2343,8 +2347,10 @@ skip_ns_bouncing:
+ 	}
+ 
+ 	ret = run_scripts(ACT_PRE_RESUME);
+-	if (ret)
++	if (ret) {
+ 		pr_err("Pre-resume script ret code %d\n", ret);
++		goto out_kill_network_unlocked;
++	}
+ 
+ 	if (restore_freezer_state())
+ 		pr_err("Unable to restore freezer state\n");
+@@ -3349,7 +3355,9 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
+ 	 * or inited from scratch).
+ 	 */
+ 
+-	mem = (void *)restorer_get_vma_hint(&vmas->h, &self_vmas.h,
++	mem = (void *)restorer_get_vma_hint(&vmas->h, &self_vmas.h, 0x700100000000UL, task_args->bootstrap_len);
++	if (mem == (void *)-1)
++		mem = (void *)restorer_get_vma_hint(&vmas->h, &self_vmas.h,
+ 					    shstk_min_mmap_addr(&task_args->shstk, kdat.mmap_min_addr),
+ 					    task_args->bootstrap_len);
+ 	if (mem == (void *)-1) {
+diff --git a/criu/include/pagemap-cache.h b/criu/include/pagemap-cache.h
+index 875e69e..3e0cbaf 100644
+--- a/criu/include/pagemap-cache.h
++++ b/criu/include/pagemap-cache.h
+@@ -26,6 +26,7 @@ typedef struct {
+ 	size_t regs_len;	  /* actual length of regs */
+ 	size_t regs_max_len;	  /* maximum length of regs */
+ 	size_t regs_idx;	  /* current index in the regs array */
++	bool files;		  /* also pages that are still the file's */
+ } pmc_t;
+ 
+ #define PMC_INIT \
+diff --git a/criu/include/vma.h b/criu/include/vma.h
+index b8ddfc1..438b4cc 100644
+--- a/criu/include/vma.h
++++ b/criu/include/vma.h
+@@ -46,6 +46,7 @@ struct vma_area {
+ 			 * and the vmst points to the head's stat buf.
+ 			 */
+ 			bool file_borrowed;
++			bool is_card;
+ 			struct stat *vmst;
+ 			int mnt_id;
+ 		};
+diff --git a/criu/mem.c b/criu/mem.c
+index 745235f..7128cb4 100644
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -127,6 +127,11 @@ int should_dump_page(pmc_t *pmc, VmaEntry *vmae, u64 vaddr, struct page_info *pa
+ 	if (!page_info)
+ 		goto err;
+ 
++	if (pmc->files == vma_entry_is(vmae, VMA_FILE_PRIVATE)) {
++		pmc->files = !pmc->files;
++		pmc->end = 0;
++	}
++
+ 	if (vaddr >= pmc->end && pmc_fill(pmc, vaddr, vmae->end))
+ 		goto err;
+ 
+@@ -328,7 +333,7 @@ prep_dump_pages_args(struct parasite_ctl *ctl, struct vm_area_list *vma_area_lis
+ 	args->nr_vmas = 0;
+ 
+ 	list_for_each_entry(vma, &vma_area_list->h, list) {
+-		if (!vma_area_is_private(vma, kdat.task_size))
++		if (!vma_area_is_private(vma, kdat.task_size) || vma->is_card)
+ 			continue;
+ 		/*
+ 		 * Kernel write to aio ring is not soft-dirty tracked,
+@@ -448,6 +453,8 @@ static int generate_vma_iovs(struct pstree_item *item, struct vma_area *vma, str
+ 	u64 vaddr;
+ 	int ret;
+ 
++	if (vma->is_card)
++		return 0;
+ 	if (!vma_area_is_private(vma, kdat.task_size) && !vma_area_is(vma, VMA_ANON_SHARED))
+ 		return 0;
+ 	/*
+diff --git a/criu/namespaces.c b/criu/namespaces.c
+index f93ef4f..7c483b3 100644
+--- a/criu/namespaces.c
++++ b/criu/namespaces.c
+@@ -1708,7 +1708,8 @@ int collect_namespaces(bool for_dump)
+ 
+ int prepare_userns_creds(void)
+ {
+-	if (!opts.unprivileged || has_cap_setuid(opts.cap_eff)) {
++	/* A user namespace of an ordinary user may have no uid 0 at all: stay who we are. */
++	if (!opts.unprivileged) {
+ 		/* UID and GID must be set after restoring /proc/PID/{uid,gid}_maps */
+ 		if (setuid(0) || setgid(0) || setgroups(0, NULL)) {
+ 			pr_perror("Unable to initialize id-s");
+diff --git a/criu/net.c b/criu/net.c
+index d10f320..2407f05 100644
+--- a/criu/net.c
++++ b/criu/net.c
+@@ -3690,7 +3690,8 @@ int network_lock(void)
+ 	if (!(root_ns_mask & CLONE_NEWNET)) {
+ 		if (opts.network_lock_method == NETWORK_LOCK_NFTABLES)
+ 			nftables_init_connection_lock();
+-		return 0;
++		/* All stands still now, and nothing has been written yet: the one moment to say no. */
++		return run_scripts(ACT_NET_LOCK);
+ 	}
+ 
+ 	if (run_scripts(ACT_NET_LOCK))
+diff --git a/criu/pagemap-cache.c b/criu/pagemap-cache.c
+index 5819153..654c059 100644
+--- a/criu/pagemap-cache.c
++++ b/criu/pagemap-cache.c
+@@ -197,6 +197,8 @@ int pmc_fill(pmc_t *pmc, u64 start, u64 end)
+ 		};
+ 		long ret;
+ 
++		if (pmc->files)
++			args.category_inverted = args.category_mask = PAGE_IS_PFNZERO;
+ 		if (kdat.has_pagemap_scan_guard_pages)
+ 			args.return_mask |= PAGE_IS_GUARD;
+ 
+diff --git a/criu/parasite-syscall.c b/criu/parasite-syscall.c
+index 1d8a388..4ae61da 100644
+--- a/criu/parasite-syscall.c
++++ b/criu/parasite-syscall.c
+@@ -46,6 +46,7 @@
+ unsigned long get_exec_start(struct vm_area_list *vmas)
+ {
+ 	struct vma_area *vma_area;
++	unsigned long low = 0;
+ 
+ 	list_for_each_entry(vma_area, &vmas->h, list) {
+ 		unsigned long len;
+@@ -61,8 +62,12 @@ unsigned long get_exec_start(struct vm_area_list *vmas)
+ 			continue;
+ 		}
+ 
+-		return vma_area->e->start;
++		low = vma_area->e->start;
++		if (low >= 0x700100000000UL)
++			break;
+ 	}
++	if (low)
++		return low;
+ 
+ 	return 0;
+ }
+diff --git a/criu/plugin.c b/criu/plugin.c
+index a56b50b..d0abd36 100644
+--- a/criu/plugin.c
++++ b/criu/plugin.c
+@@ -25,165 +25,27 @@ static void __attribute__((constructor)) cr_plugin_ctl_init(void)
+ 		INIT_LIST_HEAD(&cr_plugin_ctl.hook_chain[i]);
+ }
+ 
+-/*
+- * If we met old version of a plugin, selfgenerate a plugin descriptor for it.
+- */
+-static cr_plugin_desc_t *cr_gen_plugin_desc(void *h, char *path)
+-{
+-	cr_plugin_desc_t *d;
+-
+-	d = xzalloc(sizeof(*d));
+-	if (!d)
+-		return NULL;
+-
+-	d->name = xstrdup(path);
+-	d->max_hooks = CR_PLUGIN_HOOK__MAX;
+-	d->version = CRIU_PLUGIN_VERSION_OLD;
+-
+-	pr_warn("Generating dynamic descriptor for plugin `%s'."
+-		"Won't work in next version of the program."
+-		"Please update your plugin.\n",
+-		path);
+-
+-#define __assign_hook(__hook, __name)                              \
+-	do {                                                       \
+-		void *name;                                        \
+-		name = dlsym(h, __name);                           \
+-		if (name)                                          \
+-			d->hooks[CR_PLUGIN_HOOK__##__hook] = name; \
+-	} while (0)
+-
+-	__assign_hook(DUMP_UNIX_SK, "cr_plugin_dump_unix_sk");
+-	__assign_hook(RESTORE_UNIX_SK, "cr_plugin_restore_unix_sk");
+-	__assign_hook(DUMP_EXT_FILE, "cr_plugin_dump_file");
+-	__assign_hook(RESTORE_EXT_FILE, "cr_plugin_restore_file");
+-	__assign_hook(DUMP_EXT_MOUNT, "cr_plugin_dump_ext_mount");
+-	__assign_hook(RESTORE_EXT_MOUNT, "cr_plugin_restore_ext_mount");
+-	__assign_hook(DUMP_EXT_LINK, "cr_plugin_dump_ext_link");
+-	__assign_hook(HANDLE_DEVICE_VMA, "cr_plugin_handle_device_vma");
+-	__assign_hook(UPDATE_VMA_MAP, "cr_plugin_update_vma_map");
+-	__assign_hook(RESUME_DEVICES_LATE, "cr_plugin_resume_devices_late");
+-	__assign_hook(PAUSE_DEVICES, "cr_plugin_pause_devices");
+-	__assign_hook(CHECKPOINT_DEVICES, "cr_plugin_checkpoint_devices");
+-	__assign_hook(POST_FORKING, "cr_plugin_post_forking");
+-	__assign_hook(RESTORE_INIT, "cr_plugin_restore_init");
+-	__assign_hook(DUMP_DEVICES_LATE, "cr_plugin_dump_devices_late");
+-	__assign_hook(UPDATE_INETSK, "cr_plugin_update_inetsk");
+-
+-#undef __assign_hook
+-
+-	d->init = dlsym(h, "cr_plugin_init");
+-	d->exit = dlsym(h, "cr_plugin_fini");
+-
+-	return d;
+-}
+-
+-static void show_plugin_desc(cr_plugin_desc_t *d)
+-{
+-	size_t i;
+-
+-	pr_debug("Plugin \"%s\" (version %u hooks %u)\n", d->name, d->version, d->max_hooks);
+-	for (i = 0; i < d->max_hooks; i++) {
+-		if (d->hooks[i])
+-			pr_debug("\t%4zu -> %p\n", i, d->hooks[i]);
+-	}
+-}
+-
+-static int verify_plugin(cr_plugin_desc_t *d)
+-{
+-	if (d->version > CRIU_PLUGIN_VERSION) {
+-		pr_debug("Plugin %s has version %x while max %x supported\n", d->name, d->version, CRIU_PLUGIN_VERSION);
+-		return -1;
+-	}
+-
+-	if (d->max_hooks > CR_PLUGIN_HOOK__MAX) {
+-		pr_debug("Plugin %s has %u assigned while max %u supported\n", d->name, d->max_hooks,
+-			 CR_PLUGIN_HOOK__MAX);
+-		return -1;
+-	}
+-
+-	return 0;
+-}
+-
+ int criu_get_image_dir(void)
+ {
+ 	return get_service_fd(IMG_FD_OFF);
+ }
+ 
+-static int cr_lib_load(int stage, char *path)
++/* The one that is built in: wine.c. */
++static int add_own_plugin(int stage)
+ {
+-	cr_plugin_desc_t *d;
+-	plugin_desc_t *this;
++	plugin_desc_t *this = xzalloc(sizeof(*this));
+ 	size_t i;
+-	void *h;
+-	bool allocated = false;
+-
+-	h = dlopen(path, RTLD_LAZY);
+-	if (h == NULL) {
+-		pr_err("Unable to load %s: %s\n", path, dlerror());
+-		return -1;
+-	}
+-
+-	/*
+-	 * Load plugin descriptor. If plugin is too old -- create
+-	 * dynamic plugin descriptor. In most cases this won't
+-	 * be a common operation and plugins are not supposed to
+-	 * be changing own format frequently.
+-	 */
+-	d = dlsym(h, "CR_PLUGIN_DESC");
+-	if (!d) {
+-		d = cr_gen_plugin_desc(h, path);
+-		if (!d) {
+-			pr_err("Can't load plugin %s\n", path);
+-			goto error_close;
+-		}
+-		allocated = true;
+-	}
+ 
+-	this = xzalloc(sizeof(*this));
+ 	if (!this)
+-		goto error_close;
+-
+-	if (verify_plugin(d)) {
+-		pr_err("Corrupted plugin %s\n", path);
+-		goto error_free;
+-	}
+-
+-	this->d = d;
+-	this->dlhandle = h;
+-	INIT_LIST_HEAD(&this->list);
+-
+-	for (i = 0; i < d->max_hooks; i++)
+-		INIT_LIST_HEAD(&this->link[i]);
+-
++		return -1;
++	this->d = &CR_PLUGIN_DESC;
+ 	list_add_tail(&this->list, &cr_plugin_ctl.head);
+-	show_plugin_desc(d);
+-
+-	if (d->init && d->init(stage)) {
+-		pr_err("Failed in init(%d) of \"%s\"\n", stage, d->name);
+-		list_del(&this->list);
+-		goto error_free;
+-	}
+-
+-	/*
+-	 * Chain hooks into appropriate places for
+-	 * fast handler access.
+-	 */
+-	for (i = 0; i < d->max_hooks; i++) {
+-		if (!d->hooks[i])
+-			continue;
+-		list_add_tail(&this->link[i], &cr_plugin_ctl.hook_chain[i]);
++	for (i = 0; i < this->d->max_hooks; i++) {
++		INIT_LIST_HEAD(&this->link[i]);
++		if (this->d->hooks[i])
++			list_add_tail(&this->link[i], &cr_plugin_ctl.hook_chain[i]);
+ 	}
+-
+-	return 0;
+-
+-error_free:
+-	xfree(this);
+-error_close:
+-	dlclose(h);
+-	if (allocated)
+-		xfree(d);
+-	return -1;
++	return this->d->init(stage);
+ }
+ 
+ void cr_plugin_fini(int stage, int ret)
+@@ -191,7 +53,6 @@ void cr_plugin_fini(int stage, int ret)
+ 	plugin_desc_t *this, *tmp;
+ 
+ 	list_for_each_entry_safe(this, tmp, &cr_plugin_ctl.head, list) {
+-		void *h = this->dlhandle;
+ 		size_t i;
+ 
+ 		list_del(&this->list);
+@@ -203,63 +64,16 @@ void cr_plugin_fini(int stage, int ret)
+ 				list_del(&this->link[i]);
+ 		}
+ 
+-		if (this->d->version == CRIU_PLUGIN_VERSION_OLD)
+-			xfree(this->d);
+-		dlclose(h);
+ 	}
+ }
+ 
++/* Linked statically, so nothing is loaded. */
+ int cr_plugin_init(int stage)
+ {
+ 	int exit_code = -1;
+-	char *path;
+-	DIR *d;
+-
+-	if (opts.libdir == NULL) {
+-		path = getenv("CRIU_LIBS_DIR");
+-		if (path)
+-			SET_CHAR_OPTS(libdir, path);
+-		else {
+-			if (access(CR_PLUGIN_DEFAULT, F_OK))
+-				return 0;
+-
+-			SET_CHAR_OPTS(libdir, CR_PLUGIN_DEFAULT);
+-		}
+-	}
+-
+-	d = opendir(opts.libdir);
+-	if (d == NULL) {
+-		pr_perror("Unable to open directory %s", opts.libdir);
+-		return -1;
+-	}
+-
+-	while (1) {
+-		char path[PATH_MAX];
+-		struct dirent *de;
+-		int len;
+-
+-		errno = 0;
+-		de = readdir(d);
+-		if (de == NULL) {
+-			if (errno == 0)
+-				break;
+-			pr_perror("Unable to read the libraries directory");
+-			goto err;
+-		}
+-
+-		len = strlen(de->d_name);
+-
+-		if (len < 3 || strncmp(de->d_name + len - 3, ".so", 3))
+-			continue;
+-
+-		if (snprintf(path, sizeof(path), "%s/%s", opts.libdir, de->d_name) >= sizeof(path)) {
+-			pr_err("Unable to build plugin path\n");
+-			goto err;
+-		}
+ 
+-		if (cr_lib_load(stage, path))
+-			goto err;
+-	}
++	if (add_own_plugin(stage))
++		goto err;
+ 
+ 	if (stage == CR_PLUGIN_STAGE__RESTORE) {
+ 		int ret;
+@@ -274,7 +88,6 @@ int cr_plugin_init(int stage)
+ 
+ 	exit_code = 0;
+ err:
+-	closedir(d);
+ 
+ 	if (exit_code)
+ 		cr_plugin_fini(stage, exit_code);
+diff --git a/criu/proc_parse.c b/criu/proc_parse.c
+index 2e030f0..1c7872f 100644
+--- a/criu/proc_parse.c
++++ b/criu/proc_parse.c
+@@ -217,7 +217,7 @@ static void parse_vma_vmflags(char *buf, struct vma_area *vma_area)
+ 	 * The uprobes vma is also mapped by the kernel with VM_IO, among other flags
+ 	 */
+ 	if (io_pf && !vma_area_is(vma_area, VMA_AREA_VVAR) && !vma_entry_is(vma_area->e, VMA_FILE_SHARED)
+-		  && !vma_area_is(vma_area, VMA_AREA_UPROBES))
++		  && !vma_area_is(vma_area, VMA_AREA_UPROBES) && !vma_area->is_card)
+ 		vma_area->e->status |= VMA_UNSUPP;
+ 
+ 	if (vma_area->e->madv)
+@@ -316,6 +316,33 @@ static int vma_stat(struct vma_area *vma, int fd)
+ 	return 0;
+ }
+ 
++/* A mapped file without a name: somebody of the tree, for Wine the wineserver, still has it open. */
++static int find_open_file(struct vma_file_info *vfi)
++{
++	struct dirent *p, *f;
++	int fd = -1;
++	DIR *proc = opendir("/proc"), *fds;
++
++	while (proc && fd < 0 && (p = readdir(proc))) {
++		if (p->d_name[0] < '1' || p->d_name[0] > '9')
++			continue;
++		fds = opendir_proc(atoi(p->d_name), "fd");
++		while (fds && fd < 0 && (f = readdir(fds))) {
++			struct stat st;
++
++			if (fstatat(dirfd(fds), f->d_name, &st, 0) || !S_ISREG(st.st_mode) || st.st_ino != vfi->ino ||
++			    st.st_dev != makedev(vfi->dev_maj, vfi->dev_min))
++				continue;
++			fd = openat(dirfd(fds), f->d_name, O_RDONLY);
++		}
++		if (fds)
++			closedir(fds);
++	}
++	if (proc)
++		closedir(proc);
++	return fd;
++}
++
+ static int vma_get_mapfile_user(const char *fname, struct vma_area *vma, struct vma_file_info *vfi, int *vm_file_fd,
+ 				const char *path)
+ {
+@@ -358,6 +385,35 @@ static int vma_get_mapfile_user(const char *fname, struct vma_area *vma, struct
+ 
+ 	vfi_dev = makedev(vfi->dev_maj, vfi->dev_min);
+ 
++	/*
++	 * A system's library, which an update may replace: kept as the memory that it is.
++	 * The same for a file that is gone (below).
++	 */
++	if ((vma->e->flags & MAP_PRIVATE) && getenv("CRIU_LIBS_AS_MEMORY") &&
++	    (!strncmp(fname, "/usr/", 5) || !strncmp(fname, "/etc/", 5) || !strncmp(fname, "/lib", 4))) {
++		vma->e->status |= VMA_AREA_REGULAR | VMA_ANON_PRIVATE;
++		vma->e->flags |= MAP_ANONYMOUS;
++		return 0;
++	}
++
++	if (strstr(fname, " (deleted)") && strncmp(fname, "/dev/zero", 9)) {
++		fd = find_open_file(vfi);
++		if (fd >= 0) {
++			pr_info("Found an open descriptor for %s\n", fname);
++			if (vma_stat(vma, fd)) {
++				close(fd);
++				return -1;
++			}
++			*vm_file_fd = fd;
++			return 0;
++		}
++		if (vma->e->flags & MAP_PRIVATE) {
++			vma->e->status |= VMA_AREA_REGULAR | VMA_ANON_PRIVATE;
++			vma->e->flags |= MAP_ANONYMOUS;
++			return 0;
++		}
++	}
++
+ 	if (is_hugetlb_dev(vfi_dev, &hugetlb_flag) || is_anon_shmem_map(vfi_dev)) {
+ 		vma->e->status |= VMA_AREA_REGULAR;
+ 		if (!(vma->e->flags & MAP_SHARED))
+@@ -433,6 +489,20 @@ static int vma_get_mapfile(const char *fname, struct vma_area *vma, DIR *mfd, st
+ 	char path[32];
+ 	int flags;
+ 
++	/*
++	 * Memory of a graphics card: whoever keeps that puts it back later. Its place is
++	 * kept with memory that nobody may touch.
++	 */
++	if (!strncmp(fname, "/dev/dri/", 9)) {
++		close_safe(vm_file_fd);
++		vma->is_card = true;
++		vma->e->status |= VMA_AREA_REGULAR | VMA_ANON_PRIVATE;
++		vma->e->flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
++		vma->e->prot = PROT_NONE;
++		vma->e->pgoff = 0;
++		return 0;
++	}
++
+ 	/* Figure out if it's file mapping */
+ 	snprintf(path, sizeof(path), "%" PRIx64 "-%" PRIx64, vma->e->start, vma->e->end);
+ 
+@@ -814,6 +884,19 @@ static int task_size_check(pid_t pid, VmaEntry *entry)
+ #endif
+ }
+ 
++/* Pages of a file that become plain memory have to be there to be saved. */
++static void fault_in(pid_t pid, struct vma_area *vma)
++{
++	unsigned long p;
++	int fd = open_proc(pid, "mem");
++	char c;
++
++	for (p = vma->e->start; fd >= 0 && p < vma->e->end; p += PAGE_SIZE)
++		if (pread(fd, &c, 1, p) != 1)
++			break;
++	close_safe(&fd);
++}
++
+ int parse_smaps(pid_t pid, struct vm_area_list *vma_area_list, dump_filemap_t dump_filemap)
+ {
+ 	struct vma_area *vma_area = NULL, *prev_vma_area = NULL;
+@@ -919,6 +1002,9 @@ int parse_smaps(pid_t pid, struct vm_area_list *vma_area_list, dump_filemap_t du
+ 		if (handle_vma(pid, vma_area, str + path_off, map_files_dir, &vfi, &prev_vfi, &vm_file_fd))
+ 			goto err;
+ 
++		if (str[path_off] == '/' && vma_entry_is(vma_area->e, VMA_ANON_PRIVATE) && vma_area->e->prot)
++			fault_in(pid, vma_area);
++
+ 		if (vma_entry_is(vma_area->e, VMA_FILE_PRIVATE) || vma_entry_is(vma_area->e, VMA_FILE_SHARED)) {
+ 			if (dump_filemap && dump_filemap(vma_area, vm_file_fd))
+ 				goto err;
+diff --git a/criu/seccomp.c b/criu/seccomp.c
+index 917f694..d9d40bd 100644
+--- a/criu/seccomp.c
++++ b/criu/seccomp.c
+@@ -129,6 +129,22 @@ int seccomp_dump_thread(pid_t tid_real, ThreadCoreEntry *thread_core)
+ 	return 0;
+ }
+ 
++/* Only root may read a filter. This is the one that Proton's ntdll sets (install_bpf). */
++static struct sock_filter wine_filter[] = {
++	BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 12),
++	BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, 0x7000, 0, 1),
++	BPF_STMT(BPF_RET | BPF_K, 0x7fff0000),
++	BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 4),
++	BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xc000003e, 1, 0),
++	BPF_STMT(BPF_RET | BPF_K, 0x7fff0000),
++	BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 8),
++	BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x7d400000, 1, 0),
++	BPF_STMT(BPF_RET | BPF_K, 0x00030000),
++	BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x7d402000, 0, 1),
++	BPF_STMT(BPF_RET | BPF_K, 0x00030000),
++	BPF_STMT(BPF_RET | BPF_K, 0x7fff0000),
++};
++
+ static int collect_filter(struct seccomp_entry *entry)
+ {
+ 	seccomp_metadata_t meta_buf, *meta = &meta_buf;
+@@ -145,6 +161,18 @@ static int collect_filter(struct seccomp_entry *entry)
+ 		if (len < 0) {
+ 			if (errno == ENOENT) {
+ 				break;
++			} else if (errno == EACCES && i == 0) {
++				entry->chain = xzalloc(sizeof(*chain));
++				if (!entry->chain)
++					return -1;
++				seccomp_filter__init(&entry->chain->filter);
++				entry->chain->filter.has_flags = true;
++				entry->chain->filter.flags = 4;
++				entry->chain->filter.filter.len = sizeof(wine_filter);
++				entry->chain->filter.filter.data = xmalloc(sizeof(wine_filter));
++				memcpy(entry->chain->filter.filter.data, wine_filter, sizeof(wine_filter));
++				entry->nr_chains = 1;
++				return 0;
+ 			} else {
+ 				pr_perror("Can't fetch filter on tid_real %d i %zu", entry->tid_real, i);
+ 				return -1;
+diff --git a/criu/sk-queue.c b/criu/sk-queue.c
+index f18ee91..39b10fa 100644
+--- a/criu/sk-queue.c
++++ b/criu/sk-queue.c
+@@ -93,6 +93,11 @@ static int dump_scm_rights(struct cmsghdr *ch, SkPacketEntry *pe)
+ 	ScmEntry *scme;
+ 
+ 	pr_info("Dumping scm rights (nested fds) id_for 0x%x\n", pe->id_for);
++	/* Seen to come back wrong with Wine. They are on their way for microseconds: let the game run on and try again. */
++	if (getenv("CRIU_NO_RIGHTS_ON_THE_WAY")) {
++		pr_err("Rights on the way, try again\n");
++		return -1;
++	}
+ 
+ 	nr_fds = (ch->cmsg_len - sizeof(*ch)) / sizeof(int);
+ 	fds = (int *)CMSG_DATA(ch);
+diff --git a/criu/sk-unix.c b/criu/sk-unix.c
+index bd21ae6..7a5f38b 100644
+--- a/criu/sk-unix.c
++++ b/criu/sk-unix.c
+@@ -323,6 +323,20 @@ err:
+ 	return -ENOENT;
+ }
+ 
++/*
++ * Whether the other end is held by a program outside of the game's PID namespace: sound,
++ * D-Bus, the desktop. It is not there after a reboot. The game is to find the connection
++ * ended then, while the game that is saved keeps it.
++ */
++static bool ends_outside(int lfd, const struct unix_sk_desc *sk)
++{
++	struct ucred cred;
++	socklen_t len = sizeof(cred);
++
++	return getenv("CRIU_ENDS_OUTSIDE") && sk->type != SOCK_DGRAM && sk->state == TCP_ESTABLISHED &&
++	       !getsockopt(lfd, SOL_SOCKET, SO_PEERCRED, &cred, &len) && cred.pid == 0;
++}
++
+ static int dump_one_unix_fd(int lfd, uint32_t id, const struct fd_parms *p)
+ {
+ 	struct unix_sk_desc *sk, *peer;
+@@ -401,6 +415,13 @@ static int dump_one_unix_fd(int lfd, uint32_t id, const struct fd_parms *p)
+ 
+ 	sk_encode_shutdown(ue, sk->shutdown);
+ 
++	if (ends_outside(lfd, sk)) {
++		pr_info("Socket %u leads outside, and will have ended\n", ue->ino);
++		ue->peer = 0;
++		sk_encode_shutdown(ue, SHUT_RDWR + 1);
++		goto dump;
++	}
++
+ 	/*
+ 	 * If a stream/seqpacket listening socket has non-zero rqueue,
+ 	 * this means there are in-flight connections waiting to get

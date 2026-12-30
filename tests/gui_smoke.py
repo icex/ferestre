@@ -373,6 +373,18 @@ def click_named(root, name, what=None):
 
 
 def select_in_list(root, name, what=None):
+    """Select a row by name, and once more if the window is drawn anew meanwhile."""
+    until = time.monotonic() + TIMEOUT
+    while True:
+        try:
+            return select_once(root, name, what)
+        except GLib.GError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(POLL)
+
+
+def select_once(root, name, what=None):
     """Select a row by name through the Selection interface.
 
     A `GtkListBoxRow` exposes no action at all -- what it exposes is being

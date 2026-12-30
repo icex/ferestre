@@ -24,9 +24,11 @@
 mod bar;
 mod cancel;
 mod desktop;
+mod launch_log;
 mod presence;
 mod self_update;
 mod suspend;
+mod wine_tools;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, IsTerminal, Write};
@@ -52,7 +54,9 @@ use ferestre_core::paths::Paths;
 use ferestre_core::recipe::Recipe;
 use ferestre_core::running;
 use ferestre_core::runtime::{self, Assessment, InstalledRuntime, Registry};
+use ferestre_core::wine_tools::Tool;
 use ferestre_core::winrt;
+use launch_log::{LaunchLog, UpTo};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -82,7 +86,12 @@ const APP_ID: &str = "io.github.icex.ferestre";
     long_about = "Downloads and runs the Microsoft Store / Xbox GDK titles you own, through \
                   the Xodus client and a patched Proton runtime.\n\n\
                   Paths come from XODUS_* environment variables; `ferestre env` shows what they \
-                  resolve to. Product ids are the 12-character code in a Store URL."
+                  resolve to. Product ids are the 12-character code in a Store URL.",
+    after_help = "The window: ferestre.AppImage alone opens it, and so do --fullscreen, --windowed, \
+                  --maximized, --page <PAGE> and --play <ID> (ferestre-gui, if Ferestre came as a \
+                  package). Full screen, windowed and maximized count for that time only. Pages: \
+                  home, game-pass, library, installed, beyond-xbox, updates, downloads, friends, \
+                  settings."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -261,18 +270,22 @@ enum Cmd {
     /// Suspend a running game: it stands still, its memory is moved out of the
     /// way, and `resume` lets it go on where it was. Needs "Suspend games" in
     /// the settings, turned on before the game was started. Like Quick Resume,
-    /// but a suspended game is lost at a restart, shutdown or sign-out, and when
-    /// Ferestre's window is closed.
+    /// but a suspended game is lost at a restart, shutdown or sign-out, unless it
+    /// could be kept on the disk. Ferestre's window can be closed meanwhile.
     Suspend {
         /// Product id, or a recipe's slug.
         #[arg(value_name = "TITLE")]
         title: String,
     },
 
-    /// Let a suspended game go on.
+    /// Let a suspended game go on. One that cannot is started again.
     Resume {
         #[arg(value_name = "TITLE")]
         title: String,
+        /// Drop what was saved of it, and start it again at once. Progress since its
+        /// last save is lost.
+        #[arg(long)]
+        start_again: bool,
     },
 
     /// Close a game that can be suspended. A suspended one goes on first, so
@@ -287,6 +300,34 @@ enum Cmd {
 
     /// List the suspended games.
     Suspended,
+
+    /// Show or choose where suspended games go. It counts from the next suspend.
+    #[command(name = "suspend-to")]
+    SuspendTo {
+        /// `ram` writes nothing to a disk, `disk` does, `default` leaves it to
+        /// Ferestre, and a folder is where to write.
+        #[arg(value_name = "ram|disk|default|FOLDER")]
+        to: Option<String>,
+    },
+
+    /// Open Wine's settings (winecfg) for a game's Wine prefix, with the game's
+    /// runtime. Makes the prefix first if there is none.
+    WineConfig {
+        /// Product id or slug, as `ferestre titles` lists them.
+        #[arg(value_name = "TITLE")]
+        title: String,
+    },
+
+    /// Open winetricks for a game's Wine prefix, with the game's runtime.
+    /// Makes the prefix first if there is none.
+    Winetricks {
+        #[arg(value_name = "TITLE")]
+        title: String,
+        /// What to install or set, without winetricks' window: `corefonts`,
+        /// or an option such as `--force`.
+        #[arg(last = true, value_name = "VERB")]
+        verbs: Vec<String>,
+    },
 
     /// Keep the screen on and the machine awake while a game another
     /// launcher started runs in `prefix`: what `run` leaves behind for a game
@@ -305,6 +346,11 @@ enum Cmd {
     /// started it: what the desktop starts at login.
     #[command(hide = true)]
     KeepAwakeWatch,
+
+    /// Warn before a shutdown, restart or sign-out for as long as any game is
+    /// suspended: what a launch starts when its game is.
+    #[command(hide = true)]
+    ShutdownGuard,
 
     /// The in-game bar.
     #[command(hide = true)]
@@ -573,17 +619,21 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
         Cmd::ImportSteam { dry_run, user } => cmd_import_steam(cli, *dry_run, user.as_deref()),
         Cmd::ImportEpic { dry_run } => cmd_import_epic(cli, *dry_run),
         Cmd::Suspend { title } => suspend::cmd_suspend(cli, title),
-        Cmd::Resume { title } => suspend::cmd_resume(cli, title),
+        Cmd::Resume { title, start_again } => suspend::cmd_resume(cli, title, *start_again),
         Cmd::End {
             title,
             without_saving,
         } => suspend::cmd_end(cli, title, *without_saving),
         Cmd::Suspended => suspend::cmd_suspended(cli),
+        Cmd::SuspendTo { to } => suspend::cmd_suspend_to(cli, to.as_deref()),
+        Cmd::WineConfig { title } => wine_tools::cmd(cli, title, Tool::WineConfiguration, &[]),
+        Cmd::Winetricks { title, verbs } => wine_tools::cmd(cli, title, Tool::Winetricks, verbs),
         Cmd::KeepAwake { name, prefix } => cmd_keep_awake(name, prefix),
         Cmd::KeepAwakeWatch => {
             ferestre_core::game_watch::run_in_background()?;
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::ShutdownGuard => suspend::cmd_shutdown_guard(),
         Cmd::Bar { command } => match command {
             BarCmd::Toggle => bar::cmd_toggle(),
             BarCmd::Overlay { file } => bar::cmd_overlay(file.clone()),
@@ -1474,7 +1524,10 @@ fn cmd_run(
         force,
         steam,
     };
+    suspend::take_told();
     run_title(cli, &paths, title, request, args)
+        // Everything that was held for the game has been let go of by now.
+        .or_else(suspend::start_again)
 }
 
 /// `run` against these paths.
@@ -1962,6 +2015,10 @@ fn prepare_launch(
             let message = running::refusal_suspended(&recipe.title.name, &recipe.title.product_id);
             return Err(already_running(paths, &recipe, message));
         }
+        if let Some(tool) = ferestre_core::wine_tools::open_in(&prefix) {
+            let message = ferestre_core::wine_tools::launch_refusal(&tool, &recipe.title.name);
+            return Err(already_running(paths, &recipe, message));
+        }
         suspend::warn_of_little_room(&games, &recipe.title.name);
         let images = running::running_in(&prefix.join("pfx"));
         if !images.is_empty() {
@@ -2112,6 +2169,8 @@ fn launch_prepared_with(
     // Held while the title runs: an install, update or removal of it waits
     // for this, and this does not start while one of those is under way.
     let _lock = TitleLock::take(paths, &recipe.title.product_id, LockMode::Run)?;
+    // Before anything is started for it.
+    suspend::leave_the_window(paths);
     // Controller play is not activity to the desktop, which would dim, lock
     // and blank the screen, then suspend, mid-game. Held until the title
     // has ended, as this function waits for it.
@@ -2182,6 +2241,7 @@ fn launch_prepared_with(
         );
     }
     let prefix = launch::prefix_dir(&recipe, &dirs, &options);
+    suspend::check_prefix(paths, &recipe, &prefix)?;
     std::fs::create_dir_all(&prefix).context("creating the Wine prefix directory")?;
     // Held until the title ends, from before anything in the prefix changes.
     // The scan in `prepare_launch` cannot see a launch still starting -- only
@@ -2192,11 +2252,12 @@ fn launch_prepared_with(
     let _prefix_claim = match running::claim_prefix(&prefix) {
         Ok(Some(claim)) => Some(claim),
         Ok(None) => {
-            return Err(already_running(
-                paths,
-                &recipe,
-                running::refusal_starting(&recipe.title.name),
-            ))
+            let name = &recipe.title.name;
+            let message = match ferestre_core::wine_tools::open_in(&prefix) {
+                Some(tool) => ferestre_core::wine_tools::launch_refusal(&tool, name),
+                None => running::refusal_starting(name),
+            };
+            return Err(already_running(paths, &recipe, message));
         }
         Err(error) => {
             eprintln!(
@@ -2217,33 +2278,38 @@ fn launch_prepared_with(
     }
     // Before anything runs Wine in the prefix: the first process of a session
     // decides which folder its input driver watches.
-    let bar = bar::prepare(paths, &options, &runtime, || {
+    // A game that comes back finds everything as it was. Nothing is to touch it first.
+    let by_steam = options.steam_integration;
+    let back = suspend::back(paths, &recipe, &prefix, &game_dir, by_steam)?;
+    let bar = bar::prepare(paths, &options, &runtime, back.as_ref(), || {
         session_ended(&prefix.join("pfx"), LEFTOVER_WAIT)
     });
     let bar_dir = bar.as_ref().map(|bar| bar.path().to_path_buf());
-    if let Some(registry) = registry.as_ref().filter(|_| !local) {
+    if let Some(registry) = registry.as_ref().filter(|_| !local && back.is_none()) {
         register_winrt_classes(&prefix, registry, &runtime, bar_dir.as_deref());
     }
-    run_setup(
-        &recipe,
-        "every-launch",
-        &dirs.scripts_dir,
-        &game_dir,
-        Some(&prefix),
-        bar_dir.as_deref(),
-    )?;
-    // After the game's own setup, before anything starts: re-check the
-    // anti-cheat gate and the install, and only then add the launch env.
-    neural_before_launch(
-        &mut plan,
-        neural,
-        &recipe.title.product_id,
-        &game_dir,
-        &recipe.launch.executable,
-    )?;
+    if back.is_none() {
+        run_setup(
+            &recipe,
+            "every-launch",
+            &dirs.scripts_dir,
+            &game_dir,
+            Some(&prefix),
+            bar_dir.as_deref(),
+        )?;
+        // After the game's own setup, before anything starts: re-check the
+        // anti-cheat gate and the install, and only then add the launch env.
+        neural_before_launch(
+            &mut plan,
+            neural,
+            &recipe.title.product_id,
+            &game_dir,
+            &recipe.launch.executable,
+        )?;
+    }
     let cpus = dense_cpu_layout(&mut plan);
     let sync_note = keep_off_fsync(&mut plan);
-    if !local && runtime.provides("xgameruntime.playfab-file-saves") {
+    if !local && back.is_none() && runtime.provides("xgameruntime.playfab-file-saves") {
         if let Some(identity) = install::package_identity(&game_dir) {
             let backups = paths
                 .state_dir()
@@ -2261,7 +2327,8 @@ fn launch_prepared_with(
     // claim on the service, released only by finishing.
     let forwarding = Forwarding::install()?;
     let stops = PrefixSession::for_runtime(&runtime.path, &prefix, &recipe.launch.executable);
-    forwarding.set_session(Some(Arc::new(stops)));
+    let stops = Arc::new(stops);
+    forwarding.set_session(Some(Arc::clone(&stops)));
     // Before the service is looked for: a launch finishing now must not stop a
     // service this one is about to reuse.
     let _service_use = if local {
@@ -2311,16 +2378,22 @@ fn launch_prepared_with(
     let player = (!local)
         .then(|| bar::player(roles.as_ref(), profiles.as_ref()))
         .flatten();
+    let was = back.as_ref().map(|back| back.was.clone());
     // The game is put in its scope by the script.
-    let suspendable = session
-        .is_file()
-        .then(|| {
-            let player = player.clone();
-            suspend::begin(
-                &mut plan, paths, &options, &recipe, &prefix, &game_dir, player,
-            )
-        })
-        .flatten();
+    let suspendable = match session.is_file() || was.is_some() {
+        true => suspend::begin(
+            &mut plan,
+            paths,
+            &options,
+            &recipe,
+            &prefix,
+            &game_dir,
+            player.clone(),
+            &runtime.path,
+            back,
+        )?,
+        false => None,
+    };
     if let Some(launch) = &suspendable {
         let stops = PrefixSession::for_runtime(&runtime.path, &prefix, &recipe.launch.executable);
         forwarding.set_session(Some(Arc::new(stops.of_launch(Arc::clone(launch)))));
@@ -2344,6 +2417,13 @@ fn launch_prepared_with(
         },
         bar,
     );
+    if let Some((dir, launch)) = bar
+        .as_ref()
+        .and(bar_dir.as_deref())
+        .zip(suspendable.as_ref())
+    {
+        launch.has_bar(dir);
+    }
     if let Some((bar, launch)) = bar.as_ref().zip(suspendable.as_ref()) {
         let launch = Arc::downgrade(launch);
         bar.on_suspend(move || {
@@ -2352,6 +2432,8 @@ fn launch_prepared_with(
             }
         });
     }
+    // Dropped when this returns: the game's entry for the taskbar is put away.
+    let _taskbar = ferestre_core::taskbar::begin(&mut plan, paths, &recipe);
     let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
     if let Some(cpus) = cpus {
         use std::os::unix::process::CommandExt;
@@ -2366,7 +2448,9 @@ fn launch_prepared_with(
         why: &why,
         presence: presence.as_ref(),
         bar: bar.as_ref(),
+        close: &|| stops.request_close(),
     };
+    suspend::tell_of_start(suspendable.as_deref());
     let code = holds.during(suspendable.as_deref(), || {
         run_teed(
             command,
@@ -2376,7 +2460,18 @@ fn launch_prepared_with(
             &recipe.launch.normal_exit_codes,
         )
     });
-    let how = suspendable.map(|launch| launch.finish());
+    let is_crash = |code: &ExitCode| {
+        let mut crashes = ferestre_core::suspend::CRASHES.into_iter();
+        crashes.any(|it| *code == ExitCode::from(it))
+    };
+    let has_crashed = code.as_ref().is_ok_and(is_crash);
+    let is_stopped = forwarding.received().is_some();
+    let came_back = match suspendable.as_deref().zip(was) {
+        Some((launch, was)) => suspend::came_back(launch, &was, is_stopped),
+        None => Ok(()),
+    };
+    let how = suspendable.map(|launch| launch.finish(has_crashed, is_stopped));
+    came_back?;
     suspend::told(how, &recipe.title.name, code?)
 }
 
@@ -3057,6 +3152,7 @@ fn uninstall_title(
     }
 
     install::forget(paths.state_dir(), &product_id)?;
+    ferestre_core::taskbar::forget(paths, &product_id);
     eprintln!("-- forgot the install record for {product_id}");
     // The mod went with the files.
     if !removal.keep_files {
@@ -4023,7 +4119,16 @@ fn session_ended(wine_prefix: &Path, limit: std::time::Duration) -> bool {
 fn wineserver_running(prefix: &Path) -> Option<bool> {
     // Safety: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
-    wineserver_running_in(Path::new(&format!("/tmp/.wine-{uid}")), prefix)
+    let own = format!("/tmp/.wine-{uid}");
+    match wineserver_running_in(Path::new(&own), prefix) {
+        Some(false) => {}
+        found => return found,
+    }
+    // A game in a room has its own `/tmp`.
+    match ferestre_core::rooms::beside(prefix) {
+        Some(there) => wineserver_running_in(&ferestre_core::rooms::seen(there, &own), prefix),
+        None => Some(false),
+    }
 }
 
 fn wineserver_running_in(base: &Path, prefix: &Path) -> Option<bool> {
@@ -4701,15 +4806,15 @@ fn run_teed(
     notes: &[String],
     normal: &[u8],
 ) -> Result<ExitCode> {
-    if let Some(parent) = log.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
+    let file = LaunchLog::open(log, launch_log::MOST)
         .with_context(|| format!("opening {}", log.display()))?;
     let file = Arc::new(Mutex::new(file));
+    // The window keeps a file of its own, for what the launcher says. The
+    // title is copied there too, but not without end.
+    let copied = match std::env::var_os(WINDOW_LAUNCH_TAG) {
+        Some(_) => launch_log::MOST,
+        None => u64::MAX,
+    };
     {
         let mut f = file.lock().expect("log mutex");
         let _ = writeln!(f, "=== launch (unix {}) ===", unix_seconds());
@@ -4724,8 +4829,8 @@ fn run_teed(
         .with_context(|| format!("running {:?}", command.get_program()))?;
     let out = child.stdout.take().expect("piped stdout");
     let err = child.stderr.take().expect("piped stderr");
-    let t_out = tee(out, Arc::clone(&file), std::io::stdout());
-    let t_err = tee(err, Arc::clone(&file), std::io::stderr());
+    let t_out = tee(out, Arc::clone(&file), UpTo::new(std::io::stdout(), copied));
+    let t_err = tee(err, Arc::clone(&file), UpTo::new(std::io::stderr(), copied));
 
     let status = forwarding
         .wait(&mut child)
@@ -4772,7 +4877,7 @@ const AFTER_KILL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How long a stopped title gets to close by itself, and how long a finished
 /// launch waits for the rest of its Wine session.
-const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+const SESSION_WAIT: std::time::Duration = ferestre_core::closing::CLOSES_WITHIN;
 
 /// Copy a child's output to `terminal` and the log as it arrives.
 ///
@@ -4782,9 +4887,10 @@ const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// away -- the window closed while the game ran -- is ignored rather than
 /// fatal, and the log keeps being written: the pipe is drained to the end
 /// either way, so nothing in the title blocks or dies writing to it.
-fn tee<R, W>(reader: R, log: Arc<Mutex<std::fs::File>>, terminal: W) -> std::thread::JoinHandle<()>
+fn tee<R, L, W>(reader: R, log: Arc<Mutex<L>>, terminal: W) -> std::thread::JoinHandle<()>
 where
     R: std::io::Read + Send + 'static,
+    L: Write + Send + 'static,
     W: Write + Send + 'static,
 {
     std::thread::spawn(move || {
@@ -4841,6 +4947,17 @@ extern "C" fn on_launch_signal(signal: libc::c_int) {
     }
 }
 
+/// From here on a signal ends this process at once: nothing is held any more. Returns the
+/// last one that came before that.
+fn take_no_more_signals() -> Option<i32> {
+    for signal in LAUNCH_SIGNALS {
+        // Safety: it only puts the default back.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    let last = SIGNAL_RECEIVED.load(std::sync::atomic::Ordering::SeqCst);
+    Some(last).filter(|signal| *signal != 0)
+}
+
 /// The Wine side of a running title, for ending it.
 ///
 /// Stopping the launch does not stop the game by itself: Wine starts a game in
@@ -4856,12 +4973,19 @@ struct PrefixSession {
     executable: String,
     grace: std::time::Duration,
     running: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether anything of the launch that can be suspended is there.
+    left: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether that is a Linux program, going by what is there now.
+    is_native: Box<dyn Fn() -> bool + Send + Sync>,
     /// The launch, if its game can be suspended.
     launch: Option<Arc<ferestre_core::suspend::Launch>>,
 }
 
 impl PrefixSession {
     fn of_launch(mut self, launch: Arc<ferestre_core::suspend::Launch>) -> Self {
+        let (left, native) = (Arc::clone(&launch), Arc::clone(&launch));
+        self.left = Box::new(move || left.is_there(&[]));
+        self.is_native = Box::new(move || native.runs_native());
         self.launch = Some(launch);
         self
     }
@@ -4888,12 +5012,15 @@ impl PrefixSession {
             wine_prefix,
             grace: SESSION_WAIT,
             running: Box::new(move || wineserver_running(&probe) == Some(true)),
+            left: Box::new(|| false),
+            is_native: Box::new(|| false),
             launch: None,
         }
     }
 
     fn command(&self, program: &Path) -> Command {
-        let mut command = Command::new(program);
+        let there = ferestre_core::rooms::beside(&self.wine_prefix);
+        let mut command = ferestre_core::rooms::command(program, there);
         command
             .env("WINEPREFIX", &self.wine_prefix)
             .stdin(Stdio::null())
@@ -4913,6 +5040,25 @@ impl PrefixSession {
         let session = Arc::clone(self);
         let wine = move || (session.running)().then(|| session.command(&session.wine));
         Asking::begin(&[&self.executable], true, wine)
+    }
+
+    /// The launch, while its game is a Linux program: that has no Wine session.
+    fn native(&self) -> Option<&ferestre_core::suspend::Launch> {
+        self.launch.as_deref().filter(|_| (self.is_native)())
+    }
+
+    /// Have the game close, whose Wine server cannot be found: a wrapper can hide that.
+    /// Whether it was asked.
+    fn close_without_wine(&self) -> bool {
+        let launch = self.launch.as_ref();
+        launch.is_some_and(|launch| launch.close_windows_programs())
+    }
+
+    /// End what is left of the launch, of which no Wine runs.
+    fn end_rest(&self) {
+        if let Some(launch) = &self.launch {
+            launch.end_rest(std::time::Duration::ZERO);
+        }
     }
 
     /// End every process in the prefix.
@@ -4960,16 +5106,19 @@ impl Shared {
     fn deliver(self: &Arc<Self>, signal: i32) {
         // Before the signal, and not with the lock held: it takes a moment.
         let session = self.lock().session.clone();
+        let mut is_native = false;
         if let Some(session) = session {
             session.wake();
+            is_native = (session.is_native)();
         }
         let mut state = self.lock();
         state.signals += 1;
         state.last = signal;
         // Kept across the kill: `wait` clears the pid under the same lock
         // before it reaps the title, so the pid cannot be reaped and reused in
-        // between.
-        if let Some(pid) = state.title {
+        // between. A signal would end the wrapper of a Linux game, and the game with it
+        // before it can save: `stop` asks that one first.
+        if let Some(pid) = state.title.filter(|_| !is_native) {
             // Safety: an unreaped child of ours while the lock is held.
             unsafe { libc::kill(pid, signal) };
         }
@@ -4981,7 +5130,9 @@ impl Shared {
             if let Some(session) = state.session.clone() {
                 let shared = Arc::clone(self);
                 let start = state.signals;
-                state.stopper = Some(std::thread::spawn(move || shared.stop(&session, start)));
+                state.stopper = Some(std::thread::spawn(move || {
+                    shared.stop(&session, start, is_native)
+                }));
             }
         }
         drop(state);
@@ -4991,14 +5142,80 @@ impl Shared {
     /// Ask the title to close, give it its grace period, then end the prefix.
     /// Cut short by any signal after the one numbered `start`.
     ///
-    /// Nothing is done when the prefix has no Wine session: a signal that came
+    /// Nothing is started when the prefix has no Wine session: a signal that came
     /// before Wine was up, or while Proton was still making the prefix, would
     /// otherwise start a session of its own there, outside Proton, and then
-    /// wait the whole grace period for it.
-    fn stop(&self, session: &Arc<PrefixSession>, start: u32) -> bool {
-        if !(session.running)() {
-            return false;
+    /// wait the whole grace period for it. But a wrapper that ends of the signal leaves
+    /// what it has started, which is given the same time, and ended.
+    ///
+    /// A game that is a Linux program is asked through its window, and what is left of its
+    /// scope is ended, but not a browser or another program with a window.
+    ///
+    /// The title still has to be signalled if that `is_withheld`: a Windows game in a wrapper
+    /// is taken for a Linux program until Wine runs, which can be just now.
+    fn stop(&self, session: &Arc<PrefixSession>, start: u32, is_withheld: bool) -> bool {
+        if let Some(launch) = session.native() {
+            let (is_asked, beside) = launch.close_native();
+            let mut state = self.lock();
+            if let Some(pid) = state.title.filter(|_| !is_asked) {
+                // Safety: an unreaped child of ours while the lock is held.
+                unsafe { libc::kill(pid, state.last) };
+            }
+            let deadline = std::time::Instant::now() + session.grace;
+            while state.signals <= start
+                && launch.is_there(&beside)
+                && std::time::Instant::now() < deadline
+            {
+                state = self
+                    .changed
+                    .wait_timeout(state, std::time::Duration::from_millis(100))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            drop(state);
+            launch.end_native(beside);
+            return true;
         }
+        let mut begun = std::time::Instant::now();
+        let soon = session.grace.min(AFTER_KILL);
+        let (mut is_tried, mut is_asked) = (false, false);
+        let mut state = self.lock();
+        if let Some(pid) = state.title.filter(|_| is_withheld) {
+            // Safety: an unreaped child of ours while the lock is held.
+            unsafe { libc::kill(pid, state.last) };
+        }
+        while !(session.running)() {
+            if !(session.left)() {
+                return false;
+            }
+            // Wine's server would have been seen by now.
+            if state.signals <= start && !is_tried && begun.elapsed() >= soon {
+                drop(state);
+                is_tried = true;
+                is_asked = session.close_without_wine();
+                if is_asked {
+                    begun = std::time::Instant::now();
+                }
+                state = self.lock();
+                continue;
+            }
+            // Without the title, and nobody to ask, there is no game yet that could save.
+            let grace = match state.title {
+                None if !is_asked => soon,
+                _ => session.grace,
+            };
+            if state.signals > start || begun.elapsed() >= grace {
+                drop(state);
+                session.end_rest();
+                return true;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        drop(state);
         let deadline = std::time::Instant::now() + session.grace;
         let mut close = session.request_close();
         let mut state = self.lock();
@@ -7057,7 +7274,11 @@ fn already_running(paths: &Paths, recipe: &Recipe, message: String) -> anyhow::E
             );
         }
     }
-    if std::env::var_os(WINDOW_LAUNCH_TAG).is_none() && !std::io::stderr().is_terminal() {
+    // One that starts a game again says it itself.
+    if std::env::var_os(WINDOW_LAUNCH_TAG).is_none()
+        && !std::io::stderr().is_terminal()
+        && !suspend::is_again()
+    {
         notify::desktop(&format!("{} did not start", recipe.title.name), &message);
     }
     AlreadyRunning(message).into()
@@ -9358,7 +9579,7 @@ summary = "Runs."
             suspend_refusal: None,
         };
         let prepare = |paths: &Paths, wait: &dyn Fn() -> bool| {
-            bar::prepare(paths, &prepared.options, &prepared.runtime, wait)
+            bar::prepare(paths, &prepared.options, &prepared.runtime, None, wait)
         };
         let never = || panic!("waited for Wine without a bar");
         assert!(prepare(&without_a_display, &never).is_none());
@@ -9764,6 +9985,8 @@ summary = "Added by hand"
                 executable: "Game.exe".into(),
                 grace,
                 running: Box::new(move || running.load(std::sync::atomic::Ordering::SeqCst)),
+                left: Box::new(|| false),
+                is_native: Box::new(|| false),
                 launch: None,
             })
         }
@@ -9910,9 +10133,11 @@ esac
         wine.running
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let forwarding = wine.detached(std::time::Duration::from_millis(100));
-        assert!(!forwarding
-            .shared
-            .stop(&wine.session(std::time::Duration::from_millis(100)), 0));
+        assert!(!forwarding.shared.stop(
+            &wine.session(std::time::Duration::from_millis(100)),
+            0,
+            false
+        ));
         forwarding.shared.deliver(libc::SIGINT);
         forwarding.finish(std::time::Duration::from_millis(100));
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -9992,6 +10217,60 @@ esac
         forwarding.finish(std::time::Duration::from_secs(5));
         // No Wine session: nothing was started in the prefix.
         assert!(wine.calls().is_empty(), "{}", wine.calls());
+    }
+
+    /// A Windows game in a wrapper is taken for a Linux program until Wine runs, and that is
+    /// not signalled before it was asked to close. Wine can come up between the two.
+    #[test]
+    fn a_signal_that_waited_reaches_a_title_that_is_no_linux_program() {
+        let mut wine = FakeWine::new("stop-withheld");
+        wine.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut session = wine.session(std::time::Duration::from_secs(5));
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        Arc::get_mut(&mut session).unwrap().is_native =
+            Box::new(move || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0);
+        let forwarding = wine.detached(std::time::Duration::ZERO);
+        forwarding.set_session(Some(session));
+        let root = wine.scratch.root.clone();
+        let title = wine.scratch.stand_in("title", &root, false);
+        let child = &mut wine.scratch.children[title];
+        forwarding.shared.lock().title = Some(child.id() as i32);
+        forwarding.shared.deliver(libc::SIGTERM);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let signal = status.as_ref().and_then(signal_of);
+        assert_eq!(signal, Some(libc::SIGTERM), "the title was not told");
+    }
+
+    /// A wrapper that ends of the signal leaves what it has started. That may still bring
+    /// Wine up, and is ended as ever then.
+    #[test]
+    fn a_stop_waits_for_what_a_wrapper_has_left() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let wine = FakeWine::new("stop-left");
+        wine.running.store(false, SeqCst);
+        let left = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let is_left = Arc::clone(&left);
+        let mut session = wine.session(std::time::Duration::from_millis(600));
+        Arc::get_mut(&mut session).unwrap().left = Box::new(move || is_left.load(SeqCst));
+        let forwarding = wine.detached(std::time::Duration::ZERO);
+        forwarding.set_session(Some(session));
+        forwarding.shared.deliver(libc::SIGTERM);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        wine.running.store(true, SeqCst);
+        forwarding.finish(std::time::Duration::from_secs(5));
+        let calls = wine.calls();
+        assert!(calls.contains("taskkill"), "{calls}");
+        assert!(calls.contains("wineserver -k"), "{calls}");
     }
 
     // -- the runtime download -------------------------------------------------
@@ -10796,6 +11075,47 @@ fi
         assert!(launch_prepared_with(&paths, prepared, false, &ctx).is_err());
         assert!(dir.join(apply::INSTALL_MANIFEST).is_file());
         assert!(dir.join("dlssnr-amd").is_dir());
+    }
+
+    /// Started without its drive or its desktop, a kept game started anew and was lost.
+    #[test]
+    fn a_kept_game_that_cannot_come_back_yet_is_not_started_anew() {
+        let (home, ctx, _) = neural_xbox_home("kept-game");
+        let paths = home.paths();
+        let launch = || {
+            let request = LaunchRequest::default();
+            let prepared = prepare_launch(&cli(), &paths, "testgame", request).unwrap();
+            launch_prepared_with(&paths, prepared, false, &ctx).unwrap_err()
+        };
+        let prepared =
+            prepare_launch(&cli(), &paths, "testgame", LaunchRequest::default()).unwrap();
+        let prefix = launch::prefix_dir(&prepared.recipe, &prepared.dirs, &prepared.options);
+        drop(prepared);
+        let id = "0123456789abcdef";
+        let (place, scopes) = (
+            home.root().join("place"),
+            home.root().join("state/ferestre/game-scopes"),
+        );
+        std::fs::create_dir_all(place.join(id)).unwrap();
+        std::fs::create_dir_all(&scopes).unwrap();
+        let kept = serde_json::json!({
+            "id": id, "product-id": GAME, "name": "Test Game", "prefix": prefix.join("pfx"),
+            "boot": "another", "run": 1, "run-started": 1, "suspended-at": 5,
+            "room": {"state": scopes.join(format!("{id}.room")), "place": place, "game": "/g",
+                     "runtime": "/r"},
+            "kept": {"yes": {"bytes": 1}},
+        });
+        let file = scopes.join(format!("{id}.json"));
+        std::fs::write(&file, kept.to_string()).unwrap();
+
+        let error = launch().to_string();
+        assert!(error.contains("Is their drive connected?"), "{error}");
+        assert!(!prefix.exists(), "no new prefix in its place");
+        std::fs::create_dir_all(prefix.join("pfx")).unwrap();
+        let error = launch().to_string();
+        assert!(error.contains("a desktop with Wayland"), "{error}");
+        assert!(place.join(id).is_dir());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept.to_string());
     }
 
     #[test]

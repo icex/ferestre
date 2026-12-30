@@ -95,7 +95,9 @@ environment
   FERESTRE_CHAT_BIN          its chat              (default: autodetect in crates/ferestre-chat/target)
   FERESTRE_BAR_LAYER_DIR     its frame counter, from native/bar-layer/build.sh   (default: build/bar-layer, if there)
   FERESTRE_LAYER_SHELL_DIR   its libraries, from packaging/layer-shell/build.sh  (default: build/layer-shell, if there)
-                             "none" for one of these four leaves that part out
+  FERESTRE_ROOM_BIN          keeps suspended games over a restart  (default: autodetect in target)
+  FERESTRE_CRIU_DIR          CRIU for that, from packaging/criu/build.sh         (default: build/criu, if there)
+                             "none" for one of these six leaves that part out
   FERESTRE_CACHE_DIR         build-tool cache      (default \${XDG_CACHE_HOME:-\$HOME/.cache}/ferestre-appimage)
   FERESTRE_BUILD_DIR         AppDir staging        (default $REPO/build/appimage)
   FERESTRE_APPIMAGETOOL      a local appimagetool AppImage, instead of downloading
@@ -294,6 +296,8 @@ OVERLAY_BIN=$(bar_part "${FERESTRE_OVERLAY_BIN:-}" "$REPO"/target/{release,debug
 CHAT_BIN=$(bar_part "${FERESTRE_CHAT_BIN:-}" "$REPO"/crates/ferestre-chat/target/{release,debug}/ferestre-chat)
 BAR_LAYER=$(bar_part "${FERESTRE_BAR_LAYER_DIR:-}" "$REPO/build/bar-layer")
 LAYER_SHELL=$(bar_part "${FERESTRE_LAYER_SHELL_DIR:-}" "$REPO/build/layer-shell")
+ROOM_BIN=$(bar_part "${FERESTRE_ROOM_BIN:-}" "$REPO"/target/{release,debug}/ferestre-room)
+CRIU_DIR=$(bar_part "${FERESTRE_CRIU_DIR:-}" "$REPO/build/criu")
 if [ -n "$LAUNCHER_BIN" ]; then
     [ -x "$LAUNCHER_BIN" ] || die "not an executable: $LAUNCHER_BIN"
     say "launcher: $LAUNCHER_BIN"
@@ -371,6 +375,23 @@ if [ -n "$GUI_BIN" ]; then
     install -m 0755 "$GUI_BIN"      "$APPDIR/usr/bin/ferestre-gui"
 else
     warn "no window binary; this AppImage is command-line only"
+fi
+
+# --- suspended games over a restart ------------------------------------------
+# Either is of no use without the other.
+if [ -z "$ROOM_BIN" ] || [ -z "$CRIU_DIR" ]; then
+    warn "no ferestre-room or no CRIU; this AppImage keeps no suspended game over a restart"
+else
+    [ -x "$ROOM_BIN" ] || die "not an executable: $ROOM_BIN"
+    say "suspended games over a restart: $ROOM_BIN, $CRIU_DIR"
+    install -m 0755 "$ROOM_BIN" "$APPDIR/usr/bin/ferestre-room"
+    # CRIU is GPL-2.0: its licence, our changes and where its source is go with it.
+    install -D -m 0755 "$CRIU_DIR/criu" "$APPDIR/usr/lib/ferestre/criu/criu"
+    install -m 0644 "$CRIU_DIR"/{COPYING,SOURCES.txt,criu.patch,wine.c} \
+        "$APPDIR/usr/lib/ferestre/criu/" &&
+        grep -q 'GNU GENERAL PUBLIC LICENSE' "$APPDIR/usr/lib/ferestre/criu/COPYING" || die \
+        "CRIU goes out only with its licence and its sources" \
+        "build it with packaging/criu/build.sh"
 fi
 
 # --- the in-game bar ---------------------------------------------------------

@@ -23,6 +23,7 @@ mod editor;
 mod effects;
 mod endless;
 mod focus_return;
+mod fold;
 mod folder_picker;
 mod friends_ui;
 mod handheld;
@@ -39,17 +40,24 @@ mod packagekit;
 mod page_fit;
 mod play;
 mod presence_ui;
+mod press;
 mod progress;
 mod queue_ui;
+mod shutdown_guard;
 mod sidebar;
+mod start;
 mod state;
 mod stop;
 mod suspend_ui;
 mod text_input;
 mod textures;
+mod trailer_player;
+mod trailers_ui;
 mod window_activation;
 mod window_controls;
 mod window_size;
+mod wine_tools_ui;
+mod xsmp;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -80,6 +88,16 @@ const STYLE: &str = "
 window label.details-stars { color: #f5c211; letter-spacing: 2px; }
 .details-badge { background: alpha(white, .12); border-radius: 10px; padding: 10px 8px; font-size: 1.2em; font-weight: 800; }
 .details-stage { border-radius: 16px; }
+.trailer { background: black; }
+.trailer-foot { background: linear-gradient(to top, alpha(black, .8), alpha(black, 0)); padding: 34px 18px 14px; color: white; }
+window button.trailer-play.osd.circular { min-width: 76px; min-height: 76px; padding: 0; }
+window button.trailer-play:disabled { opacity: 1; filter: none; }
+.trailer-play image { -gtk-icon-size: 34px; }
+.trailer-play:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+.trailer-controls { background: alpha(black, .72); padding: 7px 9px; color: white; transition: opacity 200ms; }
+.trailer-controls label { color: white; }
+.trailer-still .trailer-controls { opacity: 0; }
+.trailer-message { background: alpha(black, .78); border-radius: 14px; padding: 16px 20px; color: white; }
 .skeleton { border-radius: 10px; background-color: alpha(white, 0.09); }
  
 .details-id .subtitle { font-family: monospace; }
@@ -228,14 +246,19 @@ window.fullscreen-browser button, window.fullscreen-browser menubutton > button 
 .ferestre-window .navigation-sidebar row:hover:not(:selected) { background-color: alpha(#ffffff, 0.05); }
 .ferestre-window button.current-page { background-color: #3a3e46; color: #ffffff; }
 .sidebar-heading { font-size: 12px; letter-spacing: 0.4px; }
-.sidebar-recents button { padding: 6px 8px; border-radius: 8px; min-height: 0; }
+.sidebar-recents button { padding: 5px; border-radius: 8px; min-height: 0; }
 .sidebar-recents button:hover { background-color: alpha(#ffffff, 0.06); }
-.sidebar-recents .sidebar-icon { border-radius: 6px; }
+/* In the corner of a suspended game's picture. The ring and the disc are seen on
+   a dark and on a light one. */
+.sidebar-paused {
+  -gtk-icon-size: 12px; min-width: 18px; min-height: 18px;
+  border: 2px solid #ffffff; border-radius: 999px; background-color: #111317; color: #ffffff;
+}
 .sidebar-title { font-size: 14px; font-weight: 600; }
 .sidebar-status { font-size: 12px; color: #a9adb5; }
 .sidebar-status.accent { color: #8bd77b; }
 .sidebar-status image { color: inherit; }
-.sidebar-footer button { border-radius: 8px; padding: 6px 10px; }
+.sidebar-footer button { border-radius: 8px; padding: 0 12px; }
 progressbar.sidebar-progress > trough { min-height: 3px; min-width: 22px; border-radius: 2px; background-color: alpha(#ffffff, 0.15); }
 progressbar.sidebar-progress > trough > progress { min-height: 3px; border-radius: 2px; background-color: #8bd77b; }
 button.bell { min-width: 40px; min-height: 40px; border-radius: 8px; }
@@ -336,32 +359,42 @@ window.reduced-motion button.game-tile, window.reduced-motion button.art-button,
 .gamepass-strip { border-radius: 14px; }
 .nav-count { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background-color: alpha(white, 0.12); color: alpha(white, 0.85); }
 statuspage.compact > scrolledwindow > viewport > box { margin: 24px 0; }
-.sidebar-body { margin-top: 18px; }
-.sidebar-navigation { min-height: 190px; }
-.sidebar-recents, .sidebar-footer { margin: 0 12px; }
-#navigation-account { margin: 0 6px 6px; }
-window.compact-sidebar .sidebar-body { margin-top: 6px; }
-window.compact-sidebar .sidebar-navigation { min-height: 0; }
-window.compact-sidebar .navigation-sidebar row { min-height: 44px; margin: 2px 5px; padding: 0; }
-window.compact-sidebar .nav-rail-count {
+.sidebar-body { margin-top: 4px; }
+/* The icons and pictures have their middle 32px from the sidebar's edge, which
+   is the middle of the rail, so nothing moves when it folds (fold.rs). */
+.sidebar-navigation { min-height: 96px; }
+.ferestre-window .navigation-sidebar row { padding: 0; }
+window.ferestre-window button#navigation-account { min-width: 28px; padding: 0 10px; border-radius: 8px; }
+window.ferestre-window button.bell { min-width: 44px; min-height: 36px; padding: 0; }
+/* Leave room for the controller's 4px outline and 3px offset within the scroller. */
+.sidebar-recents { margin: 0 7px; padding-bottom: 7px; }
+window.ferestre-window .sidebar-recents button { min-width: 40px; }
+.sidebar-footer { margin: 0 8px; }
+window.ferestre-window .sidebar-footer button { min-width: 24px; }
+.sidebar-art { background-color: #30343b; border-radius: 6px; }
+/* What the sidebar's two forms do not share. The words are gone before the
+   edge gets to them, and come once it has passed. */
+.sidebar-words { transition: opacity 100ms ease-out 150ms; }
+.sidebar-words .nav-count { transition: opacity 80ms ease-out 170ms; }
+window.compact-sidebar .sidebar-words { opacity: 0; transition: opacity 70ms ease-out; }
+window.compact-sidebar .sidebar-words .nav-count { opacity: 0; transition: opacity 45ms ease-out; }
+.nav-rail-count {
   margin: 2px 2px 0 0; padding: 0 3px; font-size: 10px;
   background-color: #484d56; color: #f4f4f5;
 }
-/* Leave room for the controller's 4px outline and 3px offset within the scroller. */
-window.compact-sidebar .sidebar-recents { margin: 0 7px; padding: 7px 0; }
-window.compact-sidebar .sidebar-footer { margin: 0 5px; }
-window.compact-sidebar #sidebar-top > button,
-window.compact-sidebar .sidebar-footer > button { min-height: 44px; padding: 0; border-radius: 8px; }
-window.compact-sidebar #sidebar-top > button { margin: 0 5px; }
-window.compact-sidebar .sidebar-recents > button { min-height: 48px; padding: 0; }
-.sidebar-rail-art { background-color: #30343b; border-radius: 5px; }
-window.compact-sidebar .sidebar-recents > button.running {
+.nav-rail-count, .rail-line { opacity: 0; transition: opacity 90ms ease-out; }
+window.compact-sidebar .nav-rail-count, window.compact-sidebar .rail-line { opacity: 1; transition: opacity 110ms ease-out 110ms; }
+.fold-arrow { transition: -gtk-icon-transform 220ms ease-in-out; }
+window.compact-sidebar .fold-arrow { -gtk-icon-transform: rotate(-180deg); }
+.sidebar-recents > button.running {
   background-image: linear-gradient(to bottom, #8bd77b, #8bd77b);
-  background-size: 3px 20px;
+  background-size: 3px 0;
   background-position: left center;
   background-repeat: no-repeat;
+  transition: background-size 220ms ease-in-out;
 }
-window.compact-sidebar .sidebar-recents > button.running:dir(rtl) { background-position: right center; }
+.sidebar-recents > button.running:dir(rtl) { background-position: right center; }
+window.compact-sidebar .sidebar-recents > button.running { background-size: 3px 20px; }
 .account-card { padding: 10px 12px 12px; margin-bottom: 4px; border-radius: 12px; background-image: linear-gradient(120deg, alpha(#8bd77b, 0.16), alpha(#5d8df0, 0.16)); }
 popover.account-menu button.flat { min-height: 40px; border-radius: 8px; padding: 0 12px; }
 popover.account-menu > contents { padding: 8px; min-width: 280px; }
@@ -602,6 +635,8 @@ struct Ui {
     /// landing in one main-loop turn become one [`render`].
     render_dirty: Rc<Cell<bool>>,
     render_pending: Rc<Cell<bool>>,
+    /// Since when a press has kept the page as it is ([`press`]).
+    page_held: Rc<Cell<Option<std::time::Instant>>>,
     counts_pending: Rc<Cell<bool>>,
     /// What each My Library tab holds, as last counted.
     tab_counts: Rc<RefCell<Vec<(Section, usize)>>>,
@@ -617,11 +652,12 @@ struct Ui {
     /// The section the content last showed, so only a page that replaced a
     /// different one animates in, never a redraw of the same page.
     last_section: Rc<Cell<Option<Section>>>,
-    /// The sidebar shows icons only (compact mode).
+    /// The sidebar is to show icons only (compact mode).
     compact: Rc<Cell<bool>>,
-    /// What the Installed list last drew, so a redraw that changes nothing
-    /// there leaves it alone.
-    recents_fingerprint: Rc<Cell<u64>>,
+    /// Whether it does, and how it gets there.
+    fold: Rc<fold::Fold>,
+    /// The buttons of Recently played, in order.
+    recent_lines: Rc<RefCell<Vec<sidebar::Line>>>,
     /// The downloading title's status line, updated in place.
     sidebar_progress: Rc<RefCell<Option<glib::WeakRef<gtk::Label>>>>,
     downloads_button: Rc<RefCell<Option<gtk::Button>>>,
@@ -631,6 +667,10 @@ struct Ui {
 
 fn main() -> glib::ExitCode {
     let args: Vec<_> = std::env::args().collect();
+    trailer_player::run(&args);
+    if args.get(1).map(String::as_str) == Some(shutdown_guard::ARGUMENT) {
+        return shutdown_guard::run();
+    }
     if args.get(1).is_some_and(|a| a == "--resume-x11") {
         let pids: Result<Vec<u32>, _> = args[2..].iter().map(|s| s.parse()).collect();
         return if pids.is_ok_and(|pids| !pids.is_empty() && window_activation::x11_resume(&pids)) {
@@ -653,19 +693,33 @@ fn main() -> glib::ExitCode {
         gtk::Window::set_default_icon_name(APP_ID);
     });
     play::offer(&app);
-    let Some(id) = play::wanted(&args) else {
-        app.connect_activate(build_ui);
-        return app.run();
+    start::offer(&app);
+    let wanted = match start::parse(&args[1..]) {
+        Ok(start::Wanted::Window(wanted)) => wanted,
+        Ok(start::Wanted::Help) => {
+            println!("{}", start::HELP);
+            return glib::ExitCode::SUCCESS;
+        }
+        Ok(start::Wanted::Version) => {
+            let packaged = std::env::var("FERESTRE_PACKAGE_VERSION").ok();
+            println!("{}", ferestre_core::package_version(packaged.as_deref()));
+            return glib::ExitCode::SUCCESS;
+        }
+        Err(why) => return start::refuse(&why),
     };
-    if let Some(code) = play::hand_over(&app, &id) {
+    if let Some(code) = wanted.hand_over(&app) {
         return code;
     }
-    let first = Cell::new(Some(id));
+    let first = Cell::new(Some(wanted));
     app.connect_activate(move |app| {
-        build_ui(app);
-        if let Some(id) = first.take() {
-            play::ask(app, &id);
+        // Started again: two windows would each act on every controller press.
+        if start::bring_open(app) {
+            return;
         }
+        let first = first.take().unwrap_or_default();
+        first.is_next();
+        build_ui(app);
+        first.ask_rest(app);
     });
     app.run_with_args(&args[..1])
 }
@@ -699,47 +753,17 @@ fn build_ui(app: &adw::Application) {
         .css_classes(["navigation-sidebar"])
         .build();
     for section in Section::NAV {
-        // An icon and a label, and the name set outright: in compact mode the
-        // label hides and the row is still "Home" to everyone.
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
-        let icon = gtk::Image::from_icon_name(section.icon());
-        content.append(&icon);
-        content.append(
-            &gtk::Label::builder()
-                .label(section.title())
-                .xalign(0.0)
-                .css_classes(["nav-label"])
-                .hexpand(true)
-                .build(),
-        );
-        // Its name is the section's alone; the count is its description.
-        content.append(&sidebar::count_badge(section, false));
-        let face = gtk::Overlay::new();
-        face.set_child(Some(&content));
-        face.add_overlay(&sidebar::count_badge(section, true));
-        let row = gtk::ListBoxRow::builder()
-            .child(&face)
-            .tooltip_text(section.title())
-            .build();
-        row.update_property(&[gtk::accessible::Property::Label(section.title())]);
-        row.set_widget_name(&format!("navigation-{}", section.title()));
-        sidebar.append(&row);
+        sidebar.append(&sidebar::navigation_row(section));
     }
     sidebar.select_row(sidebar.row_at_index(0).as_ref());
 
     let account_button = gtk::Button::builder().css_classes(["flat"]).build();
 
     account_button.set_widget_name("navigation-account");
-    account_button.set_hexpand(true);
     let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     sidebar_box.add_css_class("sidebar-body");
     // The account, and beside it the notification history.
-    let sidebar_top = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-    sidebar_top.set_widget_name("sidebar-top");
-    sidebar_top.set_margin_end(8);
-    sidebar_top.append(&account_button);
+    let sidebar_top = fold::Top::new(&account_button);
     sidebar_box.append(&sidebar_top);
     sidebar_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     sidebar_box.append(
@@ -769,24 +793,18 @@ fn build_ui(app: &adw::Application) {
         .margin_bottom(12)
         .css_classes(["sidebar-footer"])
         .build();
-    let settings_link = gtk::Button::builder()
-        .child(
-            &adw::ButtonContent::builder()
-                .icon_name("emblem-system-symbolic")
-                .label("Settings")
-                .build(),
-        )
-        .halign(gtk::Align::Fill)
-        .build();
+    let settings_link = sidebar::entry(
+        &gtk::Image::from_icon_name("emblem-system-symbolic"),
+        "Settings",
+    );
     settings_link.set_widget_name("navigation-settings");
-    settings_link.update_property(&[gtk::accessible::Property::Label("Settings")]);
     footer.append(&settings_link);
     sidebar_box.append(&footer);
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_css_class("ferestre-sidebar");
     let sidebar_header = adw::HeaderBar::new();
     sidebar_header.set_show_title(false);
-    sidebar_view.add_top_bar(&sidebar_header);
+    sidebar_view.add_top_bar(&fold::Words::new(&sidebar_header));
     sidebar_view.set_content(Some(&sidebar_box));
 
     // --- content ----------------------------------------------------------
@@ -881,7 +899,7 @@ fn build_ui(app: &adw::Application) {
         .build();
 
     let update_banner = adw::Banner::builder()
-        .button_label("Update")
+        .button_label("Update…")
         .use_markup(false)
         .revealed(false)
         .visible(false)
@@ -901,11 +919,11 @@ fn build_ui(app: &adw::Application) {
         .visible(false)
         .build();
     content_view.add_bottom_bar(&controller_hints);
+    let fold = Rc::new(fold::Fold::new());
+    footer.prepend(fold.toggle());
     content_view.set_content(Some(toasts.widget()));
 
     let split = adw::NavigationSplitView::builder()
-        .min_sidebar_width(250.0)
-        .max_sidebar_width(270.0)
         .sidebar(
             &adw::NavigationPage::builder()
                 .title("Ferestre")
@@ -988,6 +1006,7 @@ fn build_ui(app: &adw::Application) {
         queue_error: Rc::new(RefCell::new(queue_error)),
         render_dirty: Rc::new(Cell::new(false)),
         render_pending: Rc::default(),
+        page_held: Rc::default(),
         counts_pending: Rc::default(),
         tab_counts: Rc::default(),
         art_slots: Rc::new(RefCell::new(textures::Slots::default())),
@@ -995,7 +1014,8 @@ fn build_ui(app: &adw::Application) {
         names_requeued: Rc::new(Cell::new(false)),
         last_section: Rc::new(Cell::new(None)),
         compact: Rc::new(Cell::new(false)),
-        recents_fingerprint: Rc::new(Cell::new(0)),
+        fold,
+        recent_lines: Default::default(),
         sidebar_progress: Rc::new(RefCell::new(None)),
         downloads_button: Rc::new(RefCell::new(None)),
         hero_index: Rc::new(Cell::new(0)),
@@ -1056,7 +1076,7 @@ fn build_ui(app: &adw::Application) {
         presence: Rc::new(RefCell::new(Default::default())),
     };
 
-    sidebar_top.append(&notification_bell(&ui));
+    sidebar_top.add_bell(&notification_bell(&ui));
     endless::follow(&ui);
     // Games another launcher starts keep the screen on too, with this window
     // closed as well when Ferestre is installed.
@@ -1072,6 +1092,7 @@ fn build_ui(app: &adw::Application) {
         }
     });
     page_fit::follow_size(&ui);
+    fold::install(&ui);
     friends_ui::install(&ui);
     // The hero is sized to the window; follow a resize (maximise, a moved
     // window, a rotated handheld) once it settles.
@@ -1082,6 +1103,7 @@ fn build_ui(app: &adw::Application) {
         .connect_page_size_notify(move |adjustment| {
             let width = adjustment.page_size();
             if (width - last_width.replace(width)).abs() > 40.0
+                && !fold::is_made_for(&width_ui, width as i32)
                 && matches!(
                     width_ui.model.borrow().section,
                     Section::Home | Section::GamePass
@@ -1241,7 +1263,7 @@ fn build_ui(app: &adw::Application) {
     update_banner.connect_button_clicked(glib::clone!(
         #[strong]
         ui,
-        move |_| app_updates::update(&ui)
+        move |_| app_updates::offer(&ui)
     ));
 
     // Coming back from a terminal or a software centre is when the library
@@ -1280,12 +1302,14 @@ fn build_ui(app: &adw::Application) {
     window_size::install(&ui);
     handheld::install(&ui, &content_view, &content_header, &back, &fullscreen);
     if handheld::read_preference(&ui, "compact") == Some(true) {
-        sidebar::set_compact(&ui, true);
+        ui.compact.set(true);
+        fold::follow(&ui, false);
     }
     window.present();
     bar_ui::announce(&ui);
     suspend_ui::follow(&ui);
     play::install(&ui);
+    start::install(&ui);
     controller::install(&ui);
     app_updates::refresh(&ui, false);
     let update_checks = ui.clone();
@@ -1526,17 +1550,26 @@ fn render_soon(ui: &Ui) {
     }
 }
 
-/// Redraw if something still wants it. Not behind a dialog: nobody sees the
-/// page, and the dialog stutters while it is rebuilt. It is drawn when the
-/// dialog closes.
 fn render_when_idle(ui: &Ui) {
     let ui = ui.clone();
     glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
-        if ui.render_dirty.get() && !*ui.closing.borrow() && ui.window.visible_dialog().is_none() {
-            render(&ui);
-        }
+        render_if_wanted(&ui);
         glib::ControlFlow::Break
     });
+}
+
+/// Redraw if something still wants it. Not behind a dialog: nobody sees the
+/// page, and the dialog stutters while it is rebuilt. It is drawn when the
+/// dialog closes. Nor while the sidebar folds: the page would jump. It is drawn
+/// once that is done.
+fn render_if_wanted(ui: &Ui) {
+    if ui.render_dirty.get()
+        && !*ui.closing.borrow()
+        && ui.window.visible_dialog().is_none()
+        && !fold::moving()
+    {
+        render(ui);
+    }
 }
 
 /// Redraw in a while, once for everything that asks until then: names arrive
@@ -1552,8 +1585,15 @@ fn render_later(ui: &Ui) {
     });
 }
 
+/// Draw the page anew, or a moment later if it is pressed right now. Another
+/// page than the one that is there is drawn at once.
 fn render(ui: &Ui) {
+    let is_same = ui.last_section.get() == Some(ui.model.borrow().section);
+    if is_same && press::holds(ui) {
+        return;
+    }
     ui.render_dirty.set(false);
+    fold::made_page(ui);
     ui.art_slots.borrow_mut().prune();
     handheld::update(ui);
     app_updates::render(ui);
@@ -1876,8 +1916,8 @@ fn reset_account_roles(ui: &Ui) {
     }
 }
 
-/// Turn compact mode on or off from the account menu or Settings, and
-/// remember it.
+/// Turn compact mode on or off from the sidebar, the account menu or Settings,
+/// and remember it.
 fn choose_compact(ui: &Ui, on: bool) {
     if ui.compact.get() == on {
         return;
@@ -1887,9 +1927,14 @@ fn choose_compact(ui: &Ui, on: bool) {
             "Could not save the sidebar setting: {error}"
         )));
     }
+    ui.compact.set(on);
     let ui = ui.clone();
-    // After the switch has drawn its new state.
-    glib::idle_add_local_once(move || sidebar::set_compact(&ui, on));
+    // The switch that says so may be made anew. Before the next frame: on a slow
+    // computer there is no idle time while the sidebar is on its way.
+    glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+        fold::follow(&ui, true);
+        glib::ControlFlow::Break
+    });
 }
 
 fn render_runtime(ui: &Ui, page: &gtk::Box) {
@@ -1926,12 +1971,25 @@ fn render_runtime(ui: &Ui, page: &gtk::Box) {
         .subtitle("Show the sidebar as a rail of icons")
         .active(ui.compact.get())
         .build();
+    compact.set_widget_name(fold::SWITCH);
     compact.connect_active_notify(glib::clone!(
         #[strong]
         ui,
         move |row| choose_compact(&ui, row.is_active())
     ));
     appearance.add(&compact);
+    let controls = adw::ActionRow::builder()
+        .title("Controller controls")
+        .subtitle("What each button does in Ferestre's window")
+        .activatable(true)
+        .build();
+    controls.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    controls.connect_activated(glib::clone!(
+        #[strong]
+        ui,
+        move |_| controller::show_help(&ui)
+    ));
+    appearance.add(&controls);
     page.append(&appearance);
 
     let library = adw::PreferencesGroup::builder().title("Library").build();
@@ -2280,9 +2338,12 @@ fn draw_list(
                 .map(str::to_string)
                 .collect();
             parts.push(suspend_ui::since(game));
-            parts.push(
-                "lost at a restart, shutdown or sign-out, and when you close Ferestre".into(),
-            );
+            // One that waits on the disk has no memory any more.
+            if game.state != ferestre_core::suspend::State::Kept {
+                parts.extend(game.record.memory_texts());
+                parts.extend(game.record.graphics_text());
+            }
+            parts.push(suspend_ui::outlook(game));
             row.subtitle = parts.join("  ·  ");
         }
     }
@@ -2734,7 +2795,8 @@ fn runtime_chooser(ui: &Ui) {
         .build());
     let automatic = gtk::Button::with_label("Automatic (newest compatible)");
     let automatic_ui = ui.clone();
-    let automatic_dialog = dialog.clone();
+    // The buttons are in the dialog: one that held it would keep it.
+    let automatic_dialog = dialog.downgrade();
     let automatic_paths = paths.clone();
     automatic.connect_clicked(move |_| {
         let result = ferestre_core::runtime::set_default(automatic_paths.config_dir(), None);
@@ -2744,7 +2806,9 @@ fn runtime_chooser(ui: &Ui) {
                 .toasts
                 .add_toast(toast(format!("Could not save runtime choice: {error}")));
         } else {
-            automatic_dialog.close();
+            if let Some(dialog) = automatic_dialog.upgrade() {
+                dialog.close();
+            }
             // The row is judged against the runtime its launch will use.
             render(&automatic_ui);
             automatic_ui.toasts.add_toast(toast("Runtime choice reset"));
@@ -2768,7 +2832,7 @@ fn runtime_chooser(ui: &Ui) {
             )
             .build();
         let selected_ui = ui.clone();
-        let selected_dialog = dialog.clone();
+        let selected_dialog = dialog.downgrade();
         let selected_paths = paths.clone();
         let path = runtime.path.clone();
         choice.connect_clicked(move |_| {
@@ -2780,7 +2844,9 @@ fn runtime_chooser(ui: &Ui) {
                     .toasts
                     .add_toast(toast(format!("Could not save runtime choice: {error}")));
             } else {
-                selected_dialog.close();
+                if let Some(dialog) = selected_dialog.upgrade() {
+                    dialog.close();
+                }
                 render(&selected_ui);
                 selected_ui
                     .toasts
@@ -2790,10 +2856,13 @@ fn runtime_chooser(ui: &Ui) {
         content.append(&choice);
     }
     let cancel = gtk::Button::with_label("Cancel");
-    let cancel_dialog = dialog.clone();
-    cancel.connect_clicked(move |_| {
-        cancel_dialog.close();
-    });
+    cancel.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
     content.append(&cancel);
     dialog.set_child(Some(
         &gtk::ScrolledWindow::builder()
@@ -2921,11 +2990,17 @@ fn library_menu(ui: &Ui) -> gtk::MenuButton {
             .css_classes(["flat"])
             .build();
         item.update_property(&[gtk::accessible::Property::Label(label)]);
-        let (ui, popover) = (ui.clone(), popover.clone());
-        item.connect_clicked(move |_| {
-            popover.popdown();
-            run(&ui);
-        });
+        // Weak: the popover holds this button.
+        item.connect_clicked(glib::clone!(
+            #[strong]
+            ui,
+            #[weak]
+            popover,
+            move |_| {
+                popover.popdown();
+                run(&ui);
+            }
+        ));
         menu.append(&item);
     }
     button
@@ -2994,12 +3069,15 @@ fn add_game_dialog(ui: &Ui) {
     toolbar.set_content(Some(&body));
     dialog.set_child(Some(&toolbar));
 
-    {
-        let (ui, entry) = (ui.clone(), program.clone());
-        browse.connect_clicked(move |_| {
-            folder_picker::open_file(&ui, entry.upcast_ref(), &["exe", "bat"]);
-        });
-    }
+    // Weak here and below: a button that held the row or the dialog it is in
+    // would keep it.
+    browse.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        #[weak]
+        program,
+        move |_| folder_picker::open_file(&ui, program.upcast_ref(), &["exe", "bat"])
+    ));
     // The name and folder follow the program until the person types them.
     let filling = Rc::new(Cell::new(false));
     let name_typed = Rc::new(Cell::new(false));
@@ -3035,16 +3113,17 @@ fn add_game_dialog(ui: &Ui) {
             filling.set(false);
         }
     ));
-    {
-        let dialog = dialog.clone();
-        cancel.connect_clicked(move |_| {
+    cancel.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
             dialog.close();
-        });
-    }
+        }
+    ));
     add.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         dialog,
         #[strong]
         error,
@@ -3367,15 +3446,21 @@ fn show_tile_loading(
     veil.append(&spinner);
     veil.update_property(&[gtk::accessible::Property::Label("Loading")]);
     cover.add_overlay(&veil);
-    let clear = {
-        let (body, cover, veil) = (body.clone(), cover.clone(), veil.clone());
+    // Weak: the picture that calls this is inside all of them.
+    let clear = glib::clone!(
+        #[weak]
+        body,
+        #[weak]
+        cover,
+        #[weak]
+        veil,
         move || {
             if veil.parent().is_some() {
                 body.remove_css_class("tile-loading");
                 cover.remove_overlay(&veil);
             }
         }
-    };
+    );
     if !loading.name {
         let clear = clear.clone();
         art.connect_paintable_notify(move |art| {
@@ -3384,12 +3469,7 @@ fn show_tile_loading(
             }
         });
     }
-    let weak = body.downgrade();
-    glib::timeout_add_local_once(TILE_LOADING_LIMIT, move || {
-        if weak.upgrade().is_some() {
-            clear();
-        }
-    });
+    glib::timeout_add_local_once(TILE_LOADING_LIMIT, clear);
 }
 
 /// A high-contrast indeterminate ring, independent of the desktop spinner theme.
@@ -3434,6 +3514,21 @@ fn game_launch_spinner(label: &str) -> gtk::DrawingArea {
     ring
 }
 
+const TILE_COVER: &str = "tile-cover";
+
+/// Give a [`game_card`] another size. A wide window has more than a hundred, and
+/// to make them all anew takes longer than the sidebar takes to fold. A compact
+/// one is not made like others: only for the same `compact`.
+fn size_card(card: &gtk::Widget, tile: page_fit::Tile) {
+    if let Some(clamp) = card.downcast_ref::<adw::Clamp>() {
+        clamp.set_maximum_size(tile.width);
+        clamp.set_tightening_threshold(tile.width);
+    }
+    if let Some(held) = named_widget(card, TILE_COVER) {
+        home::size_again(&held, tile.width, tile.cover);
+    }
+}
+
 fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
     // The card draws its own cover, so the row's icon is never shown.
     let (description, actions, _) = library_components(ui, row, false);
@@ -3467,7 +3562,9 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
         .add_picture(key.clone(), &art, textures::Size::Cover);
     let cover = gtk::Overlay::new();
     // Held to it: a loaded picture would ask for its own height.
-    cover.set_child(Some(&home::sized(&art, Some(tile.width), tile.cover)));
+    let held = home::sized(&art, Some(tile.width), tile.cover);
+    held.set_widget_name(TILE_COVER);
+    cover.set_child(Some(&held));
     if let Some(loading) = tile_loading(ui, row) {
         show_tile_loading(&body, &cover, &art, loading);
     }
@@ -4299,7 +4396,7 @@ fn render_account_button(ui: &Ui) {
     // The avatar is the Store account's. With a separate Player the dot goes
     // on the Player's line instead, so it is never on the wrong face.
     let split = model.roles.as_ref().is_some_and(|r| r.split());
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let avatar = adw::Avatar::new(28, model.account.as_ref().map(|a| a.label()), true);
     if let Some(path) = &model.avatar {
         textures::set_avatar(&avatar, path, textures::Size::Avatar);
@@ -4386,17 +4483,11 @@ fn render_account_button(ui: &Ui) {
         _ => labels.append(&secondary),
     }
     let name = format!("{} {}", primary, secondary.label());
-    content.append(&labels);
-    if ui.compact.get() {
-        // Only the face; the name stays with the button.
-        labels.set_visible(false);
-        content.set_halign(gtk::Align::Center);
-        ui.account_button
-            .update_property(&[gtk::accessible::Property::Label(&name)]);
-    } else {
-        ui.account_button
-            .reset_property(gtk::AccessibleProperty::Label);
-    }
+    labels.set_margin_start(8);
+    labels.set_valign(gtk::Align::Center);
+    content.append(&fold::Words::new(&labels));
+    ui.account_button
+        .update_property(&[gtk::accessible::Property::Label(&name)]);
 
     ui.account_button.set_child(Some(&content));
     let about = match &model.account {
@@ -4504,6 +4595,7 @@ fn account_menu(ui: &Ui) {
 
     presence_ui::menu_section(ui, &items, &popover);
 
+    // Weak in all of these: the popover holds the buttons.
     let accounts = entry(
         "Accounts",
         "Choose the Store owner and Xbox player separately",
@@ -4511,7 +4603,7 @@ fn account_menu(ui: &Ui) {
     accounts.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         popover,
         move |_| {
             popover.popdown();
@@ -4527,7 +4619,7 @@ fn account_menu(ui: &Ui) {
     reload.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         popover,
         move |_| {
             popover.popdown();
@@ -4538,7 +4630,7 @@ fn account_menu(ui: &Ui) {
 
     let profile = entry("My profile", XBOX_PROFILE);
     profile.connect_clicked(glib::clone!(
-        #[strong]
+        #[weak]
         popover,
         move |button| {
             popover.popdown();
@@ -4549,7 +4641,7 @@ fn account_menu(ui: &Ui) {
 
     let store = entry("Microsoft Store", MICROSOFT_STORE);
     store.connect_clicked(glib::clone!(
-        #[strong]
+        #[weak]
         popover,
         move |button| {
             popover.popdown();
@@ -4562,7 +4654,7 @@ fn account_menu(ui: &Ui) {
     settings.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         popover,
         move |_| {
             popover.popdown();
@@ -4608,7 +4700,7 @@ fn account_menu(ui: &Ui) {
     out.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         popover,
         move |_| {
             popover.popdown();
@@ -4622,7 +4714,14 @@ fn account_menu(ui: &Ui) {
     popover.popup();
     // The popover is parented to a widget that outlives it, so it has to be
     // unparented or it leaks and the next one stacks on top of it.
-    popover.connect_closed(|popover| popover.unparent());
+    // Not at once: GTK never frees a popover that loses its parent while it
+    // closes, and GTK 4.14 not either one that does before the next frame.
+    popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            popover.unparent()
+        });
+    });
 }
 
 fn open_link(widget: &impl IsA<gtk::Widget>, url: &str) {
@@ -4838,9 +4937,15 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
         suspend_ui::resume_title(ui, product_id);
         return;
     }
-    if ui.running.borrow().contains_key(&key) {
-        ui.toasts
-            .add_toast(toast(format!("{name} is already running")));
+    let runs = ui.running.borrow().get(&key).map(|launch| launch.ready);
+    if let Some(is_there) = runs {
+        match is_there {
+            true => suspend_ui::return_to(ui, product_id, name),
+            false => {
+                let text = format!("{name} is still starting");
+                ui.toasts.add_toast_replacing(product_id, toast(text));
+            }
+        }
         return;
     }
     if ui.closing_titles.borrow().contains(&key) {
@@ -4852,8 +4957,8 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
     // One this window did not start -- an earlier window, a Steam shortcut, a
     // terminal -- is just as much in the way: a second copy in the same prefix
     // closes at once with a code that says nothing about why. Looked for even
-    // without a runtime to close it with: then only "Leave It Running" is
-    // offered.
+    // without a runtime to close it with: then it can only be
+    // left running or returned to.
     let found = {
         let model = ui.model.borrow();
         model.recipe_for(product_id).and_then(|r| {
@@ -4863,6 +4968,12 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
         })
     };
     if let Some((wineserver, prefix)) = found {
+        let tool = prefix.parent().and_then(ferestre_core::wine_tools::open_in);
+        if let Some(tool) = tool {
+            let refusal = ferestre_core::wine_tools::launch_refusal(&tool, name);
+            ui.toasts.add_toast_replacing(product_id, toast(refusal));
+            return;
+        }
         let images = stop::running_in(&prefix);
         if !images.is_empty() {
             confirm_already_running(ui, product_id, name, wineserver, prefix, &images);
@@ -4915,6 +5026,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
     if !accounts_allow(ui, product_id) {
         return false;
     }
+    trailers_ui::stop();
     // A local game has no licence, no Xbox saves and no presence: none of
     // the account machinery applies to it.
     let uses_accounts = model::launch_uses_accounts(ui.model.borrow().recipe_for(product_id));
@@ -4933,7 +5045,8 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
     use std::os::unix::process::CommandExt;
 
     let program = cli_binary();
-    let mut command = std::process::Command::new(&program);
+    let mut command = suspend_ui::launch_command(ui, product_id)
+        .unwrap_or_else(|| std::process::Command::new(&program));
     command.arg("run").arg(product_id);
     let launch_tag = launch_state::tag();
     command.env(launch_state::TAG, &launch_tag);
@@ -5021,13 +5134,21 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
     // Set once the launch has exited: the follower reads what is left, then
     // stops.
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let executable = ui
-        .model
-        .borrow()
-        .recipe_for(product_id)
-        .map(|r| r.launch.executable.clone());
-    if let Some(executable) = executable {
-        launch_state::watch(ui, &key, pgid, launch_tag, executable, finished.clone());
+    let executable = ui.model.borrow().recipe_for(product_id).map(|r| {
+        // Of a game without a wrapper the program is known.
+        let may_be_native = r.is_local() && !r.launch.wrapper.is_empty();
+        (r.launch.executable.clone(), may_be_native)
+    });
+    if let Some((executable, may_be_native)) = executable {
+        launch_state::watch(
+            ui,
+            &key,
+            pgid,
+            launch_tag,
+            executable,
+            may_be_native,
+            finished.clone(),
+        );
     }
     // A local game runs no presence runner: there is nothing to follow.
     if let Some(path) = output.clone().filter(|_| uses_accounts) {
@@ -5101,7 +5222,11 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
         }
         ui.model.borrow().forget_probes();
         render(&ui);
-        if suspend_ui::still_there(&ui, &key, &name) {
+        let said = status
+            .as_ref()
+            .ok()
+            .and_then(|(_, reason, _)| reason.as_deref());
+        if suspend_ui::still_there(&ui, &key, &name, said) {
             return;
         }
         match status {
@@ -5211,8 +5336,8 @@ fn confirm_stop_title(ui: &Ui, product_id: &str, name: &str) {
 }
 
 /// A title is already running in its prefix, started outside this window:
-/// leave it, close it, or close it and start it again. Never a second copy.
-/// Without a `wineserver` to close it with, only leaving it is offered.
+/// return to it, leave it, close it, or close it and start it again. Never a second copy.
+/// Without a `wineserver` to close it with, the last two are not offered.
 fn confirm_already_running(
     ui: &Ui,
     product_id: &str,
@@ -5243,14 +5368,16 @@ fn confirm_already_running(
     };
     let dialog = adw::AlertDialog::new(Some(&format!("{name} is already running")), Some(&body));
     dialog.add_response("leave", "Leave It Running");
+    dialog.add_response("return", "Return to Game");
+    dialog.set_response_appearance("return", adw::ResponseAppearance::Suggested);
     if wineserver.is_some() {
         dialog.add_response("close", "Close It");
         dialog.add_response("restart", "Close and Start Again");
-        // Both end the running game; neither is the suggested way out.
+        // Both end the running game.
         dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("restart", adw::ResponseAppearance::Destructive);
     }
-    dialog.set_default_response(Some("leave"));
+    dialog.set_default_response(Some("return"));
     dialog.set_close_response("leave");
     let window = ui.window.clone();
     let ui = ui.clone();
@@ -5259,6 +5386,7 @@ fn confirm_already_running(
     let name = name.to_string();
     dialog.connect_response(None, move |_, response| {
         let restart = match response {
+            "return" => return window_activation::resume_in(&ui, prefix.clone(), &name),
             "close" => false,
             "restart" => true,
             _ => return,
@@ -5981,10 +6109,14 @@ fn confirm_install(ui: &Ui, product_id: &str, name: &str) {
         .build();
     browse.update_property(&[gtk::accessible::Property::Label("Choose install folder")]);
     where_to.add_suffix(&browse);
-    {
-        let (ui, entry) = (ui.clone(), where_to.clone());
-        browse.connect_clicked(move |_| folder_picker::open(&ui, entry.upcast_ref()));
-    }
+    // Weak: the button is in the row.
+    browse.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        #[weak]
+        where_to,
+        move |_| folder_picker::open(&ui, where_to.upcast_ref())
+    ));
     let group = adw::PreferencesGroup::new();
     let (selector, mount) = install_drives::selector(&library, &where_to);
     group.add(&selector);
@@ -6019,14 +6151,20 @@ fn confirm_install(ui: &Ui, product_id: &str, name: &str) {
     let asked = Rc::new(Cell::new(0u64));
     let show = {
         let resolve = Rc::clone(&resolve);
-        let dialog = dialog.clone();
+        // Weak: the field that calls this is in the dialog.
+        let dialog = dialog.downgrade();
         let destination = destination.clone();
+        let allow = move |install| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.set_response_enabled("install", install);
+            }
+        };
         move |text: &str| match resolve(text) {
             Ok(dir) => {
                 let into = format!("Installs into {}.", dir.display());
                 destination.set_label(&into);
                 destination.remove_css_class("error");
-                dialog.set_response_enabled("install", true);
+                allow(true);
                 let ask = asked.get().wrapping_add(1);
                 asked.set(ask);
                 let (asked, destination) = (asked.clone(), destination.downgrade());
@@ -6046,7 +6184,7 @@ fn confirm_install(ui: &Ui, product_id: &str, name: &str) {
                 asked.set(asked.get().wrapping_add(1));
                 destination.set_label(&why);
                 destination.add_css_class("error");
-                dialog.set_response_enabled("install", false);
+                allow(false);
             }
         }
     };
@@ -6437,6 +6575,7 @@ fn open_editor_on(ui: &Ui, product_id: &str, name: &str, tab: Option<&'static st
             titles_dir,
             runtimes,
             neural: neural_ui::tab(&ui, product_id),
+            wine_tools: wine_tools_ui::group(&ui, product_id, name),
             tab,
         },
         move |path| {
@@ -6914,20 +7053,34 @@ fn report_busy(ui: &Ui) {
 #[derive(PartialEq)]
 struct AtClose {
     text: String,
-    /// The launches that end with the window.
-    ended: Vec<String>,
+    /// The launches that are suspended.
+    held: Option<suspend_ui::Held>,
+}
+
+impl AtClose {
+    fn ids(&self) -> &[String] {
+        self.held.as_ref().map_or(&[], |held| &held.ids)
+    }
+}
+
+/// What they answered: the window closes.
+struct Agreed {
+    /// The suspended launches that were asked about.
+    held: Vec<String>,
+    /// They end with the window.
+    ends: bool,
 }
 
 /// Closing while a title runs is allowed -- the title is its own process and
 /// keeps running -- but it is said first, because the window then cannot stop
-/// it, and a window opened later does not know it is running. Suspended
-/// games are ended, because nothing else shows that they are there.
+/// it, and a window opened later does not know it is running. Suspended games
+/// stay so for the next window, unless the player wants them ended.
 fn at_close(ui: &Ui) -> Option<AtClose> {
     if ui.signing_out.get() {
         return None;
     }
     let model = ui.model.borrow();
-    let (ended, text) = suspend_ui::ended_by_closing(&model.launches).unzip();
+    let held = suspend_ui::held_at_close(&model.launches);
     let running = ui.running.borrow();
     let names: Vec<String> = running
         .keys()
@@ -6953,10 +7106,13 @@ fn at_close(ui: &Ui) -> Option<AtClose> {
             many.join(", ")
         )),
     };
-    let text: Vec<String> = running.into_iter().chain(text).collect();
+    let text: Vec<String> = running
+        .into_iter()
+        .chain(held.as_ref().map(|held| held.text.clone()))
+        .collect();
     (!text.is_empty()).then(|| AtClose {
         text: text.join("\n\n"),
-        ended: ended.unwrap_or_default(),
+        held,
     })
 }
 
@@ -6983,17 +7139,22 @@ fn confirm_close(ui: &Ui) -> glib::Propagation {
     glib::Propagation::Stop
 }
 
-/// Ask about the games, as they are once nothing is being suspended, and end
-/// the suspended ones. If another one is suspended by then, ask again.
+/// Ask about the games, as they are once nothing is being suspended, and do with
+/// the suspended ones what the player wants. If another one is suspended by then,
+/// ask again, unless they are kept.
 async fn may_close(ui: &Ui) -> bool {
-    let mut agreed: Option<Vec<String>> = None;
+    let mut agreed: Option<Agreed> = None;
     loop {
         suspend_ui::settled(ui).await;
         let Some(now) = at_close(ui) else {
             return true;
         };
-        if agreed.is_some_and(|ids| now.ended.iter().all(|id| ids.contains(id))) {
-            return suspend_ui::end_to_close(ui, now.ended).await;
+        match agreed {
+            Some(answer) if !answer.ends && !answer.held.is_empty() => return true,
+            Some(answer) if now.ids().iter().all(|id| answer.held.contains(id)) => {
+                return !answer.ends || suspend_ui::end_to_close(ui, now.ids().to_vec()).await;
+            }
+            _ => {}
         }
         agreed = ask_to_close(ui, now).await;
         if agreed.is_none() {
@@ -7002,23 +7163,58 @@ async fn may_close(ui: &Ui) -> bool {
     }
 }
 
-/// Returns the launches that the player agreed to end. The question follows the
-/// games, and goes away with the last one: at a sign-out the desktop closes
-/// them too.
-async fn ask_to_close(ui: &Ui, now: AtClose) -> Option<Vec<String>> {
-    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), None);
-    dialog.add_responses(&[("cancel", "Keep Open"), ("close", "Close")]);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    let show = |dialog: &adw::AlertDialog, now: &AtClose| {
-        dialog.set_body(&now.text);
-        let (label, appearance) = match now.ended.len() {
-            0 => ("Close", adw::ResponseAppearance::Default),
-            1 => ("End Game and Close", adw::ResponseAppearance::Destructive),
-            _ => ("End Games and Close", adw::ResponseAppearance::Destructive),
+/// Returns `None` if the window is to stay open. The question follows the games, and
+/// goes away with the last one: at a sign-out the desktop closes them too.
+async fn ask_to_close(ui: &Ui, mut now: AtClose) -> Option<Agreed> {
+    loop {
+        let holds = now.held.is_some();
+        let (answer, then) = ask_once(ui, now).await;
+        let Some(then) = then else {
+            return Some(Agreed {
+                held: Vec::new(),
+                ends: false,
+            });
         };
-        dialog.set_response_label("close", label);
-        dialog.set_response_appearance("close", appearance);
+        // Its first suspended game, or no more of them: there are other answers then.
+        if then.held.is_none() == holds {
+            now = then;
+            continue;
+        }
+        return (answer != "cancel").then_some(Agreed {
+            held: then.ids().to_vec(),
+            ends: answer == "end",
+        });
+    }
+}
+
+/// Ask until there is an answer, or no more to ask this way. Returns what there was to
+/// ask about in the end.
+async fn ask_once(ui: &Ui, now: AtClose) -> (glib::GString, Option<AtClose>) {
+    let holds = now.held.is_some();
+    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), None);
+    if holds {
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("end", ""),
+            ("keep", "Keep suspended"),
+        ]);
+        dialog.set_response_appearance("keep", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("keep"));
+    } else {
+        dialog.add_responses(&[("cancel", "Keep Open"), ("close", "Close")]);
+        dialog.set_default_response(Some("cancel"));
+    }
+    dialog.set_close_response("cancel");
+    let show = move |dialog: &adw::AlertDialog, now: &AtClose| {
+        dialog.set_body(&now.text);
+        if let Some(held) = &now.held {
+            dialog.set_response_label("end", held.end_label());
+            let look = match held.are_on_the_disk {
+                true => adw::ResponseAppearance::Default,
+                false => adw::ResponseAppearance::Destructive,
+            };
+            dialog.set_response_appearance("end", look);
+        }
     };
     show(&dialog, &now);
     let shown = Rc::new(RefCell::new(Some(now)));
@@ -7030,25 +7226,26 @@ async fn ask_to_close(ui: &Ui, now: AtClose) -> Option<Vec<String>> {
         #[strong]
         dialog,
         async move {
-            while shown.borrow().is_some() {
+            loop {
                 glib::timeout_future(std::time::Duration::from_millis(300)).await;
                 let now = at_close(&ui);
-                match &now {
-                    Some(now) if shown.borrow().as_ref() != Some(now) => show(&dialog, now),
-                    Some(_) => continue,
-                    None => {}
+                if *shown.borrow() == now {
+                    continue;
                 }
+                let same = now.as_ref().filter(|now| now.held.is_some() == holds);
+                let is_same = same.map(|now| show(&dialog, now)).is_some();
                 shown.replace(now);
+                if !is_same {
+                    break;
+                }
             }
             dialog.force_close();
         }
     ));
     let answer = dialog.choose_future(&ui.window).await;
     follow.abort();
-    match shown.take() {
-        Some(now) => (answer == "close").then_some(now.ended),
-        None => Some(Vec::new()),
-    }
+    let shown = shown.take();
+    (answer, shown)
 }
 
 fn request_close(ui: &Ui) -> glib::Propagation {
@@ -7860,15 +8057,19 @@ fn choose_move(ui: &Ui, product_id: &str, name: &str) {
     let chosen = Rc::new(RefCell::new(None::<PathBuf>));
     let generation = Rc::new(std::cell::Cell::new(0u64));
     let window = ui.window.clone();
-    {
-        let (ui, entry) = (ui.clone(), entry.clone());
-        browse.connect_clicked(move |_| folder_picker::open(&ui, entry.upcast_ref()));
-    }
+    // Weak: the button is in the row, and the row in the dialog.
+    browse.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        #[weak]
+        entry,
+        move |_| folder_picker::open(&ui, entry.upcast_ref())
+    ));
     let product = product_id.to_string();
     entry.connect_changed(glib::clone!(
         #[strong]
         detail,
-        #[strong]
+        #[weak]
         dialog,
         #[strong]
         chosen,

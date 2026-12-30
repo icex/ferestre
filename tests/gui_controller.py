@@ -199,7 +199,25 @@ summary="Offline controller fixture"
             s.check(green_outline(process.pid, focus(frame)), 'SDL selection paints a visible green focus outline')
             press(14, lambda r: has_focus(r, 'Controller Game 1 · Install'), 'right to next game')
             wait(lambda r: any('✕' in t and 'L1 / R1' in t for t in s.texts(r)), 'automatic PlayStation controls')
+            # View and Menu together are the in-game bar's button.
+            for first in (4, 6):
+                input(1 << first)
+                time.sleep(.06)
+                input(1 << 4 | 1 << 6)
+                time.sleep(.5)
+                input(1 << first)
+                time.sleep(.06)
+                input()
+                time.sleep(.4)
+                s.check(has_focus(frame, 'Controller Game 1 · Install') and not s.find_all(frame, role='menu item'),
+                        'View and Menu together do nothing in the window')
             press(4, lambda r: has_focus(r, 'Home'), 'View/Share navigation')
+            input(1 << 6)
+            time.sleep(.5)
+            input()
+            time.sleep(.4)
+            s.check(has_focus(frame, 'Home') and not any('Controller controls' in t for t in s.texts(frame)),
+                    'Menu opens no help where no game is chosen')
             wait(lambda r: any('→' in t and 'Games' in t for t in s.texts(r)), 'explicit right-to-games instruction')
             press(12, lambda r: has_focus(r, 'Game Pass'), 'next navigation section')
             press(12, lambda r: has_focus(r, 'My Library'), 'Library navigation')

@@ -143,14 +143,19 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
     footer_group.add(&footer);
     page.add(&footer_group);
 
-    let update = {
-        let (store, player, apply, summary, choices) = (
-            store.clone(),
-            player.clone(),
-            apply.clone(),
-            summary.clone(),
-            choices.clone(),
-        );
+    // The controls are weak here, and the window is in the buttons below: they
+    // call these, so they would keep each other after the window closes.
+    let update = glib::clone!(
+        #[weak]
+        store,
+        #[weak]
+        player,
+        #[weak]
+        apply,
+        #[strong]
+        summary,
+        #[strong]
+        choices,
         move || {
             let owner = choices.get(store.selected() as usize);
             let gamer = choices.get(player.selected() as usize);
@@ -173,7 +178,7 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
                 _ => "Choose a Store account and a Player account.".to_string(),
             });
         }
-    };
+    );
     update();
     let update = Rc::new(update);
     for dropdown in [&store, &player] {
@@ -249,7 +254,7 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
         action.connect_clicked(glib::clone!(
             #[strong]
             ui,
-            #[strong]
+            #[weak]
             window,
             move |_| {
                 if signed_in {
@@ -270,7 +275,7 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
     apply.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         window,
         #[strong]
         store,
@@ -325,7 +330,7 @@ fn show(ui: &Ui, profiles: accounts::Profiles) {
     add.connect_clicked(glib::clone!(
         #[strong]
         ui,
-        #[strong]
+        #[weak]
         window,
         move |_| {
             window.close();

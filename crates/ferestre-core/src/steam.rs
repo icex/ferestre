@@ -70,6 +70,10 @@ impl Value {
     }
 }
 
+/// How deep maps may be in one another. Steam's own files stay under ten; a
+/// file that goes on and on would use up the stack.
+pub(crate) const MAX_DEPTH: usize = 64;
+
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -128,7 +132,14 @@ impl<'a> Reader<'a> {
         Ok(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
-    fn map(&mut self) -> Result<Value> {
+    /// `depth` is how many maps this one is in.
+    fn map(&mut self, depth: usize) -> Result<Value> {
+        if depth > MAX_DEPTH {
+            bail!(
+                "more than {MAX_DEPTH} maps in one another at byte {}",
+                self.at
+            );
+        }
         let mut entries = Vec::new();
         loop {
             let kind = self.byte()?;
@@ -137,7 +148,7 @@ impl<'a> Reader<'a> {
             }
             let key = self.key()?;
             let value = match kind {
-                TYPE_MAP => self.map()?,
+                TYPE_MAP => self.map(depth + 1)?,
                 TYPE_STRING => self.string_value()?,
                 TYPE_INT32 => Value::Int(self.int32()?),
                 other => bail!("unknown value type {other:#04x} for key {key:?}"),
@@ -166,7 +177,7 @@ pub fn parse(bytes: &[u8]) -> Result<Value> {
         None => bail!("not a binary KeyValues document (empty)"),
     }
     let mut reader = Reader { bytes, at: 0 };
-    let document = reader.map()?;
+    let document = reader.map(0)?;
     if reader.at != bytes.len() {
         bail!(
             "{} bytes left over after the document: this is not a shape we know how to write back",
@@ -905,6 +916,19 @@ mod tests {
                            // a sample without it let a serialiser that dropped
                            // it pass a byte-for-byte round-trip test
         out
+    }
+
+    #[test]
+    fn maps_without_end_are_an_error_and_not_a_crash() {
+        let nested = |depth: usize| {
+            let mut bytes = [TYPE_MAP, b'a', 0].repeat(depth);
+            bytes.extend(vec![END_MAP; depth + 1]);
+            bytes
+        };
+        let deep = nested(MAX_DEPTH);
+        assert_eq!(serialise(&parse(&deep).unwrap()).unwrap(), deep);
+        assert!(parse(&nested(MAX_DEPTH + 1)).is_err());
+        assert!(parse(&nested(200_000)).is_err());
     }
 
     #[test]

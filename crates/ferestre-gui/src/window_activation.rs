@@ -123,6 +123,53 @@ pub async fn has_focus(id: &str) -> bool {
     let source = "const w = workspace.activeWindow; tell(w ? String(w.internalId) : '');\n";
     kwin(source.into()).await.is_ok_and(|active| active == id)
 }
+
+fn no_activation(name: &str) -> String {
+    format!(
+        "Your desktop could not activate {name}. Use the desktop task switcher to return to it."
+    )
+}
+
+/// Bring the topmost window of these processes to the front.
+async fn activate(pids: Vec<u32>) -> bool {
+    if kwin(game_script(&pids)).await.is_ok() {
+        return true;
+    }
+    // Isolate Xlib errors (for a window closing mid-query) from GTK.
+    gio::spawn_blocking(move || {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        deadline::status(
+            std::process::Command::new(exe)
+                .arg("--resume-x11")
+                .args(pids.iter().map(u32::to_string)),
+            std::time::Duration::from_secs(2),
+        )
+        .is_ok_and(|s| s.success())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Bring a title to the front that this window did not start: whatever runs in
+/// its prefix.
+pub fn resume_in(ui: &Ui, prefix: PathBuf, name: &str) {
+    let (ui, name) = (ui.clone(), name.to_string());
+    glib::spawn_future_local(async move {
+        let pids = gio::spawn_blocking(move || {
+            use ferestre_core::running;
+            let found = running::processes_in(Path::new("/proc"), running::own_uid(), &prefix);
+            found.iter().map(|process| process.pid).collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if pids.is_empty() || !activate(pids).await {
+            ui.toasts.add_toast(toast(no_activation(&name)));
+        }
+    });
+}
+
 pub fn resume(ui: &Ui, id: &str, name: &str) {
     let key = id.to_ascii_uppercase();
     let Some(launch) = ui.running.borrow().get(&key).filter(|l| l.ready).cloned() else {
@@ -140,26 +187,9 @@ pub fn resume(ui: &Ui, id: &str, name: &str) {
                 .add_toast(toast(format!("{name}'s window is not available yet")));
             return;
         }
-        if kwin(game_script(&pids)).await.is_err() {
-            // Isolate Xlib errors (for a window closing mid-query) from GTK.
-            let sent = gio::spawn_blocking(move || {
-                let Ok(exe) = std::env::current_exe() else {
-                    return false;
-                };
-                deadline::status(
-                    std::process::Command::new(exe)
-                        .arg("--resume-x11")
-                        .args(pids.iter().map(u32::to_string)),
-                    std::time::Duration::from_secs(2),
-                )
-                .is_ok_and(|s| s.success())
-            })
-            .await
-            .unwrap_or(false);
-            if !sent && ui.running.borrow().get(&key) == Some(&launch) {
-                ui.toasts.add_toast(toast(format!("Your desktop could not activate {name}. Use the desktop task switcher to return to it.")));
-                return;
-            }
+        if !activate(pids).await && ui.running.borrow().get(&key) == Some(&launch) {
+            ui.toasts.add_toast(toast(no_activation(&name)));
+            return;
         }
         glib::timeout_add_local_once(std::time::Duration::from_millis(750), move || {
             if ui.window.is_active() && ui.running.borrow().get(&key) == Some(&launch) {

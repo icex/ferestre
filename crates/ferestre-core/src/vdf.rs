@@ -10,7 +10,7 @@
 //! starts a comment to the end of the line, and a `[$CONDITION]` tag is
 //! skipped. Duplicate keys are kept in order.
 
-use crate::steam::Value;
+use crate::steam::{Value, MAX_DEPTH};
 use anyhow::{bail, Result};
 
 #[derive(Debug, PartialEq)]
@@ -118,11 +118,16 @@ fn text_starts_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> 
 pub fn parse(text: &str) -> Result<Value> {
     let tokens = tokens(text)?;
     let mut at = 0;
-    let entries = pairs(&tokens, &mut at, false)?;
+    let entries = pairs(&tokens, &mut at, 0)?;
     Ok(Value::Map(entries))
 }
 
-fn pairs(tokens: &[Token], at: &mut usize, nested: bool) -> Result<Vec<(String, Value)>> {
+/// The pairs of one block, which is in `depth` others.
+fn pairs(tokens: &[Token], at: &mut usize, depth: usize) -> Result<Vec<(String, Value)>> {
+    if depth > MAX_DEPTH {
+        bail!("more than {MAX_DEPTH} blocks in one another");
+    }
+    let nested = depth > 0;
     let mut entries = Vec::new();
     loop {
         match tokens.get(*at) {
@@ -143,7 +148,7 @@ fn pairs(tokens: &[Token], at: &mut usize, nested: bool) -> Result<Vec<(String, 
                     }
                     Some(Token::Open) => {
                         *at += 1;
-                        Value::Map(pairs(tokens, at, true)?)
+                        Value::Map(pairs(tokens, at, depth + 1)?)
                     }
                     Some(Token::Close) | None => bail!("{key:?} has no value"),
                 };
@@ -201,6 +206,14 @@ mod tests {
             .map(|(_, v)| v.as_str().unwrap())
             .collect();
         assert_eq!(dups, ["1", "2"]);
+    }
+
+    #[test]
+    fn blocks_without_end_are_an_error_and_not_a_crash() {
+        let nested = |depth: usize| "a{".repeat(depth) + &"}".repeat(depth);
+        assert!(parse(&nested(MAX_DEPTH)).is_ok());
+        assert!(parse(&nested(MAX_DEPTH + 1)).is_err());
+        assert!(parse(&nested(200_000)).is_err());
     }
 
     #[test]

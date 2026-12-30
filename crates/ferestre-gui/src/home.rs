@@ -156,6 +156,22 @@ pub(crate) fn sized(child: &impl IsA<gtk::Widget>, width: Option<i32>, height: i
     }
 }
 
+/// Hold what [`sized`] made with a width to another size.
+pub(crate) fn size_again(held: &gtk::Widget, width: i32, height: i32) {
+    let mut next = Some(held.clone());
+    for size in [width, height] {
+        let Some(clamp) = next.and_downcast::<adw::Clamp>() else {
+            return;
+        };
+        clamp.set_maximum_size(size);
+        clamp.set_tightening_threshold(size);
+        next = clamp.child();
+    }
+    if let Some(child) = next {
+        child.set_size_request(width, height);
+    }
+}
+
 /// Draws the hero, turned by so many places.
 type Fill = Rc<dyn Fn(&Ui, isize)>;
 

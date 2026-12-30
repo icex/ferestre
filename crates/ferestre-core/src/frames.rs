@@ -208,6 +208,11 @@ impl Reader {
     /// A copy during which no frame came. A game would have to present
     /// faster than the copy, every time, to use up the attempts; the last
     /// copy is then used, and is at worst wrong by a frame.
+    /// All the pictures of the process that draws now, however long ago.
+    pub fn total(&self) -> std::io::Result<u64> {
+        Ok(self.snapshot()?.total)
+    }
+
     fn snapshot(&self) -> std::io::Result<Snapshot> {
         let mut latest = self.copy()?;
         for _ in 0..4 {

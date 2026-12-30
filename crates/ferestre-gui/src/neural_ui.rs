@@ -345,16 +345,24 @@ fn fill(ui: &Ui, content: &gtk::Box, product_id: &str, v: &View) {
     }
     // Enable needs a route (detected or chosen) and, for an anti-cheat the
     // person has not acknowledged, the box ticked. A refusal has no override.
+    // Weak here and below: the controls call these, and would keep each other.
     let sensitivity = {
-        let (enable, routes, check) = (enable.clone(), routes.clone(), acknowledged.clone());
+        let check = acknowledged.as_ref().map(|c| c.downgrade());
         let v = v.clone();
-        move || {
-            enable.set_sensitive(enable_sensitive(
-                &v,
-                routes.selected(),
-                check.as_ref().map(|c| c.is_active()),
-            ));
-        }
+        glib::clone!(
+            #[weak]
+            enable,
+            #[weak]
+            routes,
+            move || {
+                let check = check.as_ref().and_then(|c| c.upgrade());
+                enable.set_sensitive(enable_sensitive(
+                    &v,
+                    routes.selected(),
+                    check.map(|c| c.is_active()),
+                ));
+            }
+        )
     };
     sensitivity();
     {
@@ -369,10 +377,14 @@ fn fill(ui: &Ui, content: &gtk::Box, product_id: &str, v: &View) {
     status.set_visible(false);
     // One of them at a time, and only once: what is shown here is from before.
     let started = {
-        let (enable, disable, status) = (enable.clone(), disable.clone(), status.clone());
+        let enable = enable.downgrade();
+        let disable = disable.as_ref().map(|d| d.downgrade());
+        let status = status.clone();
         move |what: &str| {
-            enable.set_visible(false);
-            if let Some(disable) = &disable {
+            if let Some(enable) = enable.upgrade() {
+                enable.set_visible(false);
+            }
+            if let Some(disable) = disable.as_ref().and_then(|d| d.upgrade()) {
                 disable.set_visible(false);
             }
             status.set_label(&format!(

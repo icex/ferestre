@@ -14,6 +14,9 @@ MIT (see LICENSE)
   the written notes. Reuse, modify and fork freely; attribution is the only
   condition.
 
+  packaging/criu/criu.patch and wine.c are not among it: they are under the
+  GPL-2.0, see "CRIU" below.
+
   tests/ and tools/ include a few Wine headers when they are built. That does
   not change their licence, but you need a Wine source tree to build them.
 
@@ -126,6 +129,16 @@ Layer-shell libraries (in the AppImage and the release archive, not in this tree
   beside their licence texts and SOURCES.txt, which says where the source of
   each is. The in-game bar loads them only where the system has none, and a
   person can name another copy (docs/DEPENDENCIES.md).
+
+CRIU (in the AppImage and the release archive, not in this tree)
+----------------------------------------------------------------
+  https://github.com/checkpoint-restore/criu         GPL-2.0
+
+  packaging/criu/build.sh builds it from the commit it names, with criu.patch and
+  wine.c from that folder, which are under the GPL-2.0 as well. It is a program of
+  its own, usr/lib/ferestre/criu/criu, beside its licence (COPYING), our changes
+  and SOURCES.txt, which says where its source is. Ferestre starts it, for
+  suspended games that are to outlast a restart, and shares no code with it.
 
 Trademarks
 ----------

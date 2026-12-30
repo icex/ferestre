@@ -30,7 +30,9 @@ nice -n 19 docker run --name "ferestre-bar-audio-build-$$" "${limits[@]}" --netw
         x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/tone.exe tests/bar_audio/tone.c -lwinmm
         x86_64-w64-mingw32-gcc -O1 -Wall -Werror -o /work/starter.exe tests/bar_audio/starter.c"
 
-docker run --name "ferestre-bar-audio-$$" "${limits[@]}" --network none "$IMAGE" \
+# As root and with these rights for the sandbox that bubblewrap makes in it.
+docker run --name "ferestre-bar-audio-$$" "${limits[@]}" --network none --user 0 --cap-add SYS_ADMIN \
+    --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined "$IMAGE" \
     timeout 300 python3 /src/tests/bar_audio_session.py \
     --control /work/target/debug/examples/bar_audio --game /work/tone.exe \
     --starter /work/starter.exe

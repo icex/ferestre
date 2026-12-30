@@ -11,7 +11,7 @@ use super::*;
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 
 /// How long a new connection may take to say which launch it is.
 const REGISTER_WITHIN: Duration = Duration::from_secs(2);
@@ -49,7 +49,10 @@ struct Shared {
     ended: AtomicBool,
     wayland_windows: bool,
     changed: Box<dyn Fn() + Send + Sync>,
+    close_native: OnceLock<CloseNative>,
 }
+
+type CloseNative = Box<dyn Fn(&Launch) -> Option<StopResult> + Send + Sync>;
 
 struct Entry {
     launch: Launch,
@@ -94,6 +97,7 @@ impl Overlay {
             ended: AtomicBool::new(false),
             wayland_windows,
             changed: Box::new(changed),
+            close_native: OnceLock::new(),
         });
         let accepting = listener.try_clone()?;
         let overlay = Overlay {
@@ -128,8 +132,25 @@ impl Overlay {
     /// The launch process `pid` belongs to, if it is one there is now: for
     /// telling which game a window is.
     pub fn launch_of(&self, pid: u32) -> Option<Launch> {
-        let id = launch_of(Path::new("/proc"), &self.shared.root, pid)?;
-        Some(self.entry(&id)?.launch.clone())
+        let proc_root = Path::new("/proc");
+        if let Some(id) = launch_of(proc_root, &self.shared.root, pid) {
+            return Some(self.entry(&id)?.launch.clone());
+        }
+        // One that has lost the folder, as in a sandbox.
+        let folder = native::folder_of(proc_root, pid)?;
+        let id = folder.file_name()?.to_str()?;
+        let launch = self.entry(id)?.launch.clone();
+        (launch.native && folder == self.shared.root.join(id)).then_some(launch)
+    }
+
+    /// Have `close` ask a launch's game to close its window, where the game is
+    /// a Linux program that Wine cannot be asked for: `None` where it is not
+    /// one. It is called on the thread that asks.
+    pub fn close_native_with(
+        &self,
+        close: impl Fn(&Launch) -> Option<StopResult> + Send + Sync + 'static,
+    ) {
+        let _ = self.shared.close_native.set(Box::new(close));
     }
 
     /// Ask launch `id` to ask its game to close, as closing its window would,
@@ -139,6 +160,11 @@ impl Overlay {
         let entry = self.entry(id).ok_or(StopError::Ended)?;
         if !entry.launch.can_stop {
             return Ok(StopResult::Unavailable);
+        }
+        if let Some(close) = self.shared.close_native.get() {
+            if let Some(result) = entry.launch.native.then(|| close(&entry.launch)).flatten() {
+                return Ok(result);
+            }
         }
         let (sender, answer) = mpsc::channel();
         let request = {

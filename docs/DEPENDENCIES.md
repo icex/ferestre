@@ -3,9 +3,9 @@
 The [README's quick start](../README.md#1-install-the-system-packages) has one
 command per distribution that installs all of these at once. This page explains
 what each one is for. `ferestre doctor` checks every one of them and names the
-package to install for anything missing. The exception is the
+package to install for anything missing. The exceptions are the
 [in-game bar](#the-in-game-bar-optional), which Ferestre and every launch do
-without.
+without, and what plays [trailers](#gstreamer-for-trailers-optional).
 
 ## libadwaita and GTK 4 for the window
 
@@ -206,6 +206,37 @@ addresses of their source. To use another file, name it in
 | Fedora | `gtk4-layer-shell gtk-layer-shell` | `pulseaudio-utils` | `gstreamer1-plugins-bad-free libnice-gstreamer1` |
 | Arch / CachyOS | `gtk4-layer-shell gtk-layer-shell` | `libpulse` | `gst-plugins-good gst-plugins-bad libnice` |
 | openSUSE Tumbleweed | `libgtk4-layer-shell0 libgtk-layer-shell0` | `pulseaudio-utils` | |
+
+## GStreamer for trailers (optional)
+
+The page with a game's details plays the Store's trailers with the system's
+GStreamer (tested with 1.24 to 1.28), which needs its DASH, H.264 and AAC plugins. It is
+loaded by name, in a process that is there only while a trailer plays, so
+Ferestre starts and works without it. The page then says what to install, and
+the play button opens the game's Store page in the browser instead.
+`ferestre doctor` does not check this.
+
+| Distribution | As it comes | Command |
+|---|---|---|
+| Fedora Workstation and KDE | plays, once it was updated or the command was used | `sudo dnf install gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-openh264 gstreamer1-plugin-libav openh264` |
+| Bazzite | plays | |
+| Ubuntu 24.04+ (and Mint, Pop!_OS, KDE neon), Debian 13+ | needs the command, unless the codecs were chosen when it was installed | `sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav` |
+| Arch (and CachyOS, EndeavourOS, Manjaro) | needs the command, unless another program brought them | `sudo pacman -Syu gst-plugins-good gst-libav` |
+
+Fedora may come with `noopenh264`, which keeps the place of the real decoder and
+decodes nothing. An update or the command puts Cisco's `openh264` there. Until
+then the page finds out when a trailer is played, and says the same as where
+nothing is installed.
+
+The picture is decoded by the processor and not by the graphics card, whose
+decoders differ too much from driver to driver. To try others, set
+`GST_PLUGIN_FEATURE_RANK`, which Ferestre then leaves as it is.
+
+Until play is pressed only the preview picture is fetched. The video comes from
+`cdn.trailers.xboxservices.com`, over https, with at most 720 lines, or 1080
+where the page is large on a screen with a high density. Addresses that are not
+the Store's own for trailers are refused, and a server that sends the player on to
+another one is not followed.
 
 ## systemd to suspend games (optional)
 

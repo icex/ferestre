@@ -19,8 +19,6 @@ const MANAGER_ANSWER: Duration = Duration::from_secs(5);
 const WRITERS: usize = 4;
 /// What one of them asks for at a time, so that a resume is never held up long.
 const PIECE: u64 = 64 << 20;
-/// How often a frozen group's owner looks whether the game can still go on.
-const CHECK: Duration = Duration::from_secs(1);
 /// Less than this coming out of a piece is as good as nothing.
 const PROGRESS: u64 = 1 << 20;
 
@@ -67,18 +65,56 @@ pub(super) fn can_scope(unit: &str) -> bool {
     crate::deadline::status(&mut command, MANAGER_ANSWER).is_ok_and(|status| status.success())
 }
 
+fn property(unit: &str, name: &str) -> Option<String> {
+    let mut command = Command::new("systemctl");
+    command.args(["--user", "show", "--property", name, "--value", unit]);
+    let answer = crate::deadline::output(&mut command, MANAGER_ANSWER).ok()?;
+    Some(String::from_utf8(answer.stdout).ok()?.trim().to_string())
+}
+
+/// Whether systemd is not ending `unit`, as it does at the end of the session.
+pub(super) fn is_wanted(unit: &str) -> bool {
+    property(unit, "ActiveState").as_deref() == Some("active")
+}
+
+/// Whether systemd is ending `unit` now. It lets a frozen one run for that.
+pub(super) fn is_ending(unit: &str) -> bool {
+    property(unit, "ActiveState").as_deref() == Some("deactivating")
+}
+
 /// Where systemd has put `unit`, once it runs.
 pub(super) fn path_of(unit: &str) -> Option<PathBuf> {
-    let mut command = Command::new("systemctl");
-    command.args(["--user", "show", "--property=ControlGroup", "--value", unit]);
-    let answer = crate::deadline::output(&mut command, MANAGER_ANSWER).ok()?;
-    let path = String::from_utf8(answer.stdout).ok()?;
-    let path = path.trim().strip_prefix('/')?;
+    let path = property(unit, "ControlGroup")?;
+    let path = path.strip_prefix('/')?;
     (!path.is_empty()).then(|| Path::new(ROOT).join(path))
+}
+
+/// Whether the login's systemd has the desktop session, and is not about to end it. As
+/// it ends it ends the games too: see [`scope_command`]. Some desktops never begin theirs.
+pub(super) fn has_session() -> bool {
+    let mut command = Command::new("systemctl");
+    let of = "graphical-session.target";
+    command.args(["--user", "show", "--property=Job,ActiveState", of]);
+    crate::deadline::output(&mut command, MANAGER_ANSWER)
+        .is_ok_and(|answer| is_active(&String::from_utf8_lossy(&answer.stdout)))
+}
+
+/// With a job, an active unit waits to be stopped.
+fn is_active(shown: &str) -> bool {
+    let has_job = |line: &str| !matches!(line.strip_prefix("Job="), None | Some("" | "0"));
+    shown.lines().any(|line| line == "ActiveState=active") && !shown.lines().any(has_job)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Cgroup(PathBuf);
+
+/// What the system has of a group's memory, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub stays: u64,
+    /// As big as it was before it was swapped: compressed it takes less.
+    pub swapped: u64,
+}
 
 impl Cgroup {
     /// The group at `path`, if it is `unit`'s, below `root`, and still there.
@@ -91,6 +127,10 @@ impl Cgroup {
             && path.file_name().is_some_and(|name| name == unit)
             && path.join("cgroup.events").is_file())
         .then(|| Cgroup(path.to_path_buf()))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
     }
 
     fn event(&self, name: &str) -> bool {
@@ -171,16 +211,49 @@ impl Cgroup {
             .unwrap_or(0)
     }
 
+    /// How often it had to wait for memory from a disk.
+    pub(super) fn faults(&self) -> Option<u64> {
+        let text = std::fs::read_to_string(self.0.join("memory.stat")).ok()?;
+        let mut lines = text.lines();
+        let line = lines.find_map(|line| line.strip_prefix("pgmajfault "));
+        line?.trim().parse().ok()
+    }
+
+    /// How much of the group's memory is where. Files that the system only keeps in
+    /// case somebody reads them again are not counted: it drops them for any need.
+    pub(super) fn left(&self) -> Left {
+        let read = |name| std::fs::read_to_string(self.0.join(name)).unwrap_or_default();
+        let files: u64 = read("memory.stat")
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(name, _)| matches!(*name, "active_file" | "inactive_file"))
+            .filter_map(|(_, bytes)| bytes.parse::<u64>().ok())
+            .sum();
+        let swapped = read("memory.swap.current");
+        Left {
+            stays: self.memory().saturating_sub(files),
+            swapped: swapped.trim().parse().unwrap_or(0),
+        }
+    }
+
     /// Move the memory of the frozen group out to wherever the system swaps
-    /// to, until no more goes or it is thawed. Returns the bytes that left:
-    /// none where the system cannot do this.
-    pub(super) fn reclaim(&self) -> u64 {
+    /// to, until no more goes or it no longer `stays`. Returns the bytes that
+    /// left: none where the system cannot do this.
+    pub(super) fn reclaim(&self, stays: impl Fn() -> bool + Sync) -> u64 {
         let before = self.memory();
+        // Not into the compressed memory in front of a disk (zswap), where it
+        // would take room and time first. Only for now: it is quicker for a
+        // game that runs.
+        let zswap = self.0.join("memory.zswap.max");
+        let limit = std::fs::read_to_string(&zswap).ok();
+        if limit.is_some() {
+            let _ = write(&zswap, "0");
+        }
         std::thread::scope(|scope| {
             for _ in 0..WRITERS {
                 scope.spawn(|| {
                     let mut stuck = 0;
-                    while stuck < 3 && self.is_frozen() {
+                    while stuck < 3 && stays() {
                         let now = self.memory();
                         let piece = PIECE.min(now);
                         if piece < PROGRESS {
@@ -197,26 +270,33 @@ impl Cgroup {
                 });
             }
         });
+        if let Some(limit) = limit {
+            let _ = write(&zswap, limit.trim());
+        }
         before.saturating_sub(self.memory())
     }
 
     /// Whether it was told to go on. What is killed while it is frozen stops
     /// being frozen too, and is not that.
-    fn is_let_go(&self) -> bool {
+    pub(super) fn is_let_go(&self) -> bool {
         std::fs::read_to_string(self.0.join("cgroup.freeze")).is_ok_and(|it| it.trim() == "0")
     }
 
     /// Tell `changed` whenever the group is frozen or thawed, whoever does it,
-    /// until it is empty or the other end of `stop` is closed. `check` is called
-    /// every [`CHECK`] while it is frozen.
+    /// until it is empty or the other end of `stop` is closed. While it `is_put_aside` it
+    /// counts as frozen. `check` is called
+    /// again and again meanwhile, with whether it is frozen, and says after how long the
+    /// next time is.
     pub(super) fn follow(
         &self,
         stop: &UnixStream,
-        check: impl Fn(),
+        is_put_aside: impl Fn() -> bool,
+        mut check: impl FnMut(bool) -> Duration,
         mut changed: impl FnMut(bool),
     ) -> Result<()> {
         let mut events = File::open(self.0.join("cgroup.events"))?;
         let mut frozen = false;
+        let mut limit = check(frozen);
         loop {
             let mut text = String::new();
             let read = events
@@ -227,10 +307,11 @@ impl Cgroup {
                 Err(error) if error.raw_os_error() == Some(libc::ENODEV) => return Ok(()),
                 read => read?,
             };
-            let now = on(&text, "frozen");
+            let now = on(&text, "frozen") || frozen && on(&text, "populated") && is_put_aside();
             if now != frozen && (now || self.is_let_go()) {
                 frozen = now;
                 changed(now);
+                limit = check(now);
                 // It may have changed again meanwhile.
                 continue;
             }
@@ -246,9 +327,9 @@ impl Cgroup {
                 events,
                 revents: 0,
             });
-            let limit = if frozen { CHECK.as_millis() as i32 } else { -1 };
+            let millis = limit.as_millis() as i32;
             // Safety: two descriptors that are open here.
-            let ready = unsafe { libc::poll(wait.as_mut_ptr(), 2, limit) };
+            let ready = unsafe { libc::poll(wait.as_mut_ptr(), 2, millis) };
             if ready < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() != ErrorKind::Interrupted {
@@ -257,7 +338,7 @@ impl Cgroup {
             } else if wait[1].revents != 0 {
                 return Ok(());
             } else if ready == 0 {
-                check();
+                limit = check(frozen);
             }
         }
     }
@@ -337,6 +418,14 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_waits_to_be_stopped_is_over() {
+        assert!(is_active("ActiveState=active\nJob=\n") && is_active("ActiveState=active\n"));
+        assert!(!is_active("Job=12\nActiveState=active\n"));
+        assert!(!is_active("ActiveState=inactive\n") && !is_active(""));
+        assert!(!is_active("ActiveState=deactivating\n"));
+    }
+
+    #[test]
     fn a_freeze_that_does_not_come_is_taken_back() {
         let tmp = tempfile::tempdir().unwrap();
         let path = group(tmp.path(), "populated 1\nfrozen 0\n");
@@ -353,7 +442,26 @@ mod tests {
         let path = group(tmp.path(), "populated 1\nfrozen 1\n");
         std::fs::write(path.join("memory.current"), "1000000000\n").unwrap();
         let cgroup = Cgroup::open(tmp.path(), &path, UNIT).unwrap();
-        assert_eq!(cgroup.reclaim(), 0);
+        assert_eq!(cgroup.reclaim(|| cgroup.is_frozen()), 0);
+    }
+
+    #[test]
+    fn memory_does_not_stop_in_zswap_on_its_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = group(tmp.path(), "populated 1\nfrozen 1\n");
+        let limit = path.join("memory.zswap.max");
+        std::fs::write(&limit, "7").unwrap();
+        std::fs::write(path.join("memory.current"), "1000000000\n").unwrap();
+        std::fs::write(path.join("memory.reclaim"), "").unwrap();
+        let cgroup = Cgroup::open(tmp.path(), &path, UNIT).unwrap();
+        let seen = std::sync::Mutex::new(Vec::new());
+        cgroup.reclaim(|| {
+            let now = std::fs::read_to_string(&limit).unwrap();
+            seen.lock().unwrap().push(now);
+            false
+        });
+        assert!(seen.into_inner().unwrap().iter().all(|limit| limit == "0"));
+        assert_eq!(std::fs::read_to_string(&limit).unwrap(), "7");
     }
 
     #[test]

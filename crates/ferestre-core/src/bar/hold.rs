@@ -67,13 +67,15 @@ pub struct Game {
     pub folder: PathBuf,
     /// Something else holds back what it reads through hidraw.
     pub hidraw_is_held: bool,
+    /// It is a Linux program: see [`super::native`].
+    pub is_native: bool,
 }
 
 impl Game {
     /// Whether it gets what a pad does although the pad's event device is
     /// grabbed.
     fn still_reads(&self, pad: Nodes) -> bool {
-        !self.hidraw_is_held && reads_hidraw(Path::new("/proc"), &self.folder, pad)
+        !self.hidraw_is_held && reads_hidraw(Path::new("/proc"), &self.folder, self.is_native, pad)
     }
 }
 
@@ -436,7 +438,7 @@ fn open(device: &Path) -> io::Result<File> {
 /// device of every pad, and the event device too if that is the one it reads.
 /// The program that does so belongs to the prefix, and can be there since an
 /// earlier launch in it.
-fn reads_hidraw(proc_root: &Path, folder: &Path, pad: Nodes) -> bool {
+fn reads_hidraw(proc_root: &Path, folder: &Path, native: bool, pad: Nodes) -> bool {
     let Some(hidraw) = pad.hidraw else {
         return false;
     };
@@ -445,8 +447,9 @@ fn reads_hidraw(proc_root: &Path, folder: &Path, pad: Nodes) -> bool {
         folder: Option<PathBuf>,
         prefix: Option<PathBuf>,
     }
+    let folders = super::native::Folders::default();
     let look = |dir: PathBuf| {
-        dir.file_name()?.to_str()?.parse::<u32>().ok()?;
+        let pid = dir.file_name()?.to_str()?.parse::<u32>().ok()?;
         // Another user's cannot be read, and is not of this launch.
         let environ = fs::read(dir.join("environ")).ok()?;
         let variable = |name: &str| {
@@ -456,7 +459,11 @@ fn reads_hidraw(proc_root: &Path, folder: &Path, pad: Nodes) -> bool {
             })
         };
         Some(Program {
-            folder: variable(DIR_ENV),
+            folder: if native {
+                folders.of(proc_root, pid)
+            } else {
+                variable(DIR_ENV)
+            },
             prefix: variable("WINEPREFIX"),
             dir,
         })
@@ -1034,7 +1041,7 @@ mod tests {
                 std::os::unix::fs::symlink(path, file).unwrap();
             }
         };
-        let is_read = || reads_hidraw(proc.path(), folder, pad);
+        let is_read = || reads_hidraw(proc.path(), folder, false, pad);
         let ours = "FERESTRE_BAR_DIR=/run/user/1000/ferestre/bar/one WINEPREFIX=/games/one/pfx/";
         program(100, ours, "/dev/zero");
         // Another game's, and one that has nothing to do with games.
@@ -1060,9 +1067,29 @@ mod tests {
         let game = |hidraw_is_held| Game {
             folder: folder.into(),
             hidraw_is_held,
+            is_native: false,
         };
         assert!(!game(false).still_reads(Nodes::default()), "it has none");
         assert!(!game(true).still_reads(pad));
+    }
+
+    #[test]
+    fn a_game_in_a_sandbox_counts_too() {
+        let proc = crate::bar::native::tests::Proc::new();
+        let number = |path| fs::metadata(path).unwrap().rdev();
+        let pad = Nodes {
+            event: number("/dev/full"),
+            hidraw: Some(number("/dev/null")),
+        };
+        let folder = "/run/user/1000/ferestre/bar/one";
+        proc.add(100, 1, "/usr/bin/bwrap", Some(folder));
+        let game = proc.add(101, 100, "/games/native", None);
+        fs::create_dir(proc.root().join("100/fd")).unwrap();
+        fs::create_dir(game.join("fd")).unwrap();
+        let is_read = |native| reads_hidraw(proc.root(), Path::new(folder), native, pad);
+        assert!(!is_read(true));
+        std::os::unix::fs::symlink("/dev/null", game.join("fd/3")).unwrap();
+        assert!(is_read(true) && !is_read(false));
     }
 
     #[test]
@@ -1073,6 +1100,7 @@ mod tests {
             game: Game {
                 folder: PathBuf::new(),
                 hidraw_is_held: false,
+                is_native: false,
             },
             since: start,
             taken: None,
@@ -1094,6 +1122,7 @@ mod tests {
         hold.keep(Game {
             folder: "/a".into(),
             hidraw_is_held: false,
+            is_native: false,
         });
         assert_eq!(hold.wanted().unwrap().folder, Path::new("/a"));
         assert!(!hold.is_at_rest(), "the pads were not taken yet");

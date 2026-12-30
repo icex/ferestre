@@ -186,6 +186,11 @@ impl Page {
     fn remove_popup(&self, popup: &WebView) {
         self.popups.borrow_mut().retain(|known| known != popup);
         self.stack.remove(popup);
+        // The reference that `create` gives WebKit is never given back, so the
+        // page in there would go on, with some 45 MB, until the chat ends.
+        // Safety: it is in no window any more, and nothing here uses it again
+        // but to compare it.
+        unsafe { popup.destroy() };
         self.stack.set_visible_child(&self.top());
         self.top().grab_focus();
     }

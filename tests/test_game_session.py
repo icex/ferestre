@@ -197,6 +197,18 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(env[key], '1')
         self.assertEqual(env['FERESTRE_DESKTOP_MODE'], '7680x2160@240.000000')
 
+    def test_a_window_for_a_kept_game_is_native_and_turns_no_hdr_on(self):
+        self.driver()
+        kept = dict(WAYLAND, FERESTRE_KEPT_WINDOW='1')
+        env, nested, native = session.selection(kept, self.runtime, HDR, True)
+        self.assertTrue(native); self.assertFalse(nested)
+        self.assertNotIn('PROTON_ENABLE_HDR', env)
+        self.assertNotIn('DXVK_HDR', env)
+        env, _, _ = session.selection(dict(kept, FERESTRE_NATIVE_WAYLAND='1'), self.runtime, HDR, True)
+        self.assertEqual(env['DXVK_HDR'], '1')
+        env, _, _ = session.selection(dict(kept, DXVK_HDR='1'), self.runtime, HDR, True)
+        self.assertEqual(env['DXVK_HDR'], '1')
+
     def test_old_runtime_can_opt_into_hdr_compositor(self):
         env, nested, native = session.selection(dict(WAYLAND, FERESTRE_GAMESCOPE='1'), self.runtime, HDR, True)
         self.assertTrue(nested); self.assertFalse(native)

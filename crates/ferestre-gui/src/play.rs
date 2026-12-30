@@ -11,14 +11,6 @@ const ACTION: &str = "play";
 /// How long the accounts may still be loading in a window that just opened.
 const ACCOUNTS_WAIT: Duration = deadline::CLIENT_QUESTION;
 
-/// The title in `--play ID`.
-pub(crate) fn wanted(args: &[String]) -> Option<String> {
-    match args {
-        [_, flag, id] if flag == "--play" => Some(id.clone()),
-        _ => None,
-    }
-}
-
 /// Hand the title to a window that is open already. None when there is none,
 /// and this process has to be it.
 pub(crate) fn hand_over(app: &adw::Application, id: &str) -> Option<glib::ExitCode> {
@@ -58,7 +50,6 @@ pub(crate) fn offer(app: &adw::Application) {
     let action = gio::SimpleAction::new(ACTION, Some(glib::VariantTy::STRING));
     let app_of = app.downgrade();
     action.connect_activate(move |_, id| {
-        // The window used last, where there are two.
         let window = app_of.upgrade().and_then(|app| {
             app.windows()
                 .into_iter()
@@ -126,23 +117,4 @@ fn waits_for_accounts(model: &Model, id: &str) -> bool {
     model.roles.is_some()
         && model.profiles.is_none()
         && model::launch_uses_accounts(model.recipe_for(id))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_whole_option_asks_for_a_title() {
-        let args = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        let of = |list: &[&str]| wanted(&args(list));
-        assert_eq!(
-            of(&["x", "--play", "9ZZNEXTGAME1"]).as_deref(),
-            Some("9ZZNEXTGAME1")
-        );
-        assert_eq!(of(&["x"]), None);
-        assert_eq!(of(&["x", "--play"]), None);
-        assert_eq!(of(&["x", "--play", "a", "b"]), None);
-        assert_eq!(of(&["x", "--other", "a"]), None);
-    }
 }

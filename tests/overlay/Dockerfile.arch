@@ -7,5 +7,5 @@ RUN pacman -Syu --noconfirm --needed \
         base-devel rust pkgconf gtk4 mingw-w64-gcc \
         kwin libkscreen xorg-xwayland gtk4-layer-shell gamescope wine \
         mesa vulkan-intel vulkan-radeon vulkan-swrast dbus procps-ng python python-gobject python-pillow \
-        python-xlib ttf-dejavu \
+        python-xlib ttf-dejavu sdl2 bubblewrap wayland-protocols at-spi2-core \
     && rm -rf /var/cache/pacman/pkg && chmod 666 /etc/passwd

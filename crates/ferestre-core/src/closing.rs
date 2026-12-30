@@ -10,7 +10,7 @@
 //! Wine's own programs all have a name, so what has none is the title, and is
 //! asked by its Windows process ID ([`Asking`]).
 
-use crate::running::{own_uid, processes_in, title_images, WineProcess, CHANNEL_FD};
+use crate::running::{in_the_way, own_uid, processes_in, WineProcess, CHANNEL_FD};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -22,14 +22,17 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// How long a game that was asked to close gets to save and go, before it is ended.
+pub const CLOSES_WITHIN: Duration = Duration::from_secs(15);
 /// How long `taskkill` itself may take.
 pub const ASK_LIMIT: Duration = Duration::from_secs(10);
 /// How long the image view may take to answer a close request: its own
 /// `taskkill` has [`ASK_LIMIT`], and finding what to ask takes a moment more.
 const VIEW_ANSWER: Duration = Duration::from_secs(15);
 
-fn as_the_title(wine: &Path, env: &[(OsString, OsString)]) -> Command {
-    let mut command = Command::new(wine);
+/// `there` is a process of the title.
+fn as_the_title(wine: &Path, env: &[(OsString, OsString)], there: Option<u32>) -> Command {
+    let mut command = crate::rooms::command(wine, there);
     command
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -284,6 +287,9 @@ pub fn wine_beside(server: &Path) -> Option<PathBuf> {
 /// A suspended title goes on first: it could not hear.
 pub fn ask_to_close(server: &Path, prefix: &Path, channel: Option<&Channel>) -> bool {
     crate::suspend::wake(prefix);
+    if crate::suspend::close_native(prefix) {
+        return true;
+    }
     let Some(wine) = wine_beside(server) else {
         return false;
     };
@@ -299,13 +305,13 @@ pub fn ask(wine: &Path, found: &[WineProcess], alone: bool, channel: Option<&Cha
     if let Some(first) = found.first() {
         let (wine, env) = (wine.to_path_buf(), first.env.clone());
         let images = names(found);
-        let title =
-            |process: &&WineProcess| !title_images(std::slice::from_ref(*process)).is_empty();
+        let title = |process: &&WineProcess| !in_the_way(std::slice::from_ref(*process)).is_empty();
         let title: Vec<u32> = found.iter().filter(title).map(|p| p.pid).collect();
         let first = std::cell::Cell::new(true);
         let wine = move || {
-            let there = |pid: &u32| Path::new("/proc").join(pid.to_string()).exists();
-            (first.replace(false) || title.iter().any(there)).then(|| as_the_title(&wine, &env))
+            let there = |pid: &u32| crate::suspend::is_process_there(*pid);
+            let one = title.iter().copied().find(there);
+            (first.replace(false) || one.is_some()).then(|| as_the_title(&wine, &env, one))
         };
         asked |= finishes(&images, alone, wine, ASK_LIMIT);
     }
@@ -354,7 +360,7 @@ mod tests {
         };
         let found = ["Game.exe", "game.EXE", "Helper.exe"].map(process);
         assert_eq!(names(&found), ["Game.exe", "Helper.exe"]);
-        let command = as_the_title(Path::new("/opt/proton/files/bin/wine"), &found[0].env);
+        let command = as_the_title(Path::new("/opt/proton/files/bin/wine"), &found[0].env, None);
         let env: Vec<_> = command.get_envs().collect();
         assert_eq!(env.len(), 2, "{env:?}");
         assert!(env.contains(&("WINEPREFIX".as_ref(), Some("/games/x/pfx/".as_ref()))));
@@ -433,8 +439,11 @@ mod tests {
             env: vec![("PATH".into(), std::env::var_os("PATH").unwrap())],
         };
         let calls = || std::fs::read_to_string(tmp.path().join("calls")).unwrap();
+        // Not waited for: one that nobody has taken note of yet is gone as well.
         let mut game = Command::new("true").spawn().unwrap();
-        game.wait().unwrap();
+        while crate::suspend::is_process_there(game.id()) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // Proton's helper takes a moment longer, and is not the title.
         let helper = process(std::process::id(), "xalia.exe");
         assert!(ask(
@@ -444,6 +453,7 @@ mod tests {
             None
         ));
         assert_eq!(calls(), "taskkill /IM Game.exe /IM xalia.exe\n");
+        game.wait().unwrap();
         std::fs::remove_file(tmp.path().join("calls")).unwrap();
         assert!(ask(
             &wine,

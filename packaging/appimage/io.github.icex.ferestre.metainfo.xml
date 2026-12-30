@@ -37,7 +37,7 @@
     <ul>
       <li>Minecraft for Windows (Bedrock): signs in, plays, and joins third-party servers</li>
       <li>Clair Obscur: Expedition 33: playable, including saves and video</li>
-      <li>Forza Horizon 5: downloads but does not run, blocked by protection inside the title</li>
+      <li>Forza Horizon 5: playable</li>
     </ul>
     <p>
       The patched Proton runtime is roughly 264 MiB compressed, versions
@@ -74,6 +74,14 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.2.0" date="2026-12-30">
+      <description>
+        <p>An in-game bar opens over the running game with a controller or the keyboard: volume, frame rate, achievements, friends, chats and Discord. It is experimental, and can be turned off.</p>
+        <p>Xbox friends, friend requests and chats in the window, with one-to-one messages.</p>
+        <p>Suspend a game, play another and go on later. This is experimental and off until you turn it on; a suspended game is lost at a restart unless a second setting can keep it.</p>
+        <p>Trailers on a game's page, Wine configuration and Winetricks for each game, and black bars in place of a stretched picture on ultra-wide screens.</p>
+      </description>
+    </release>
     <release version="0.1.28" date="2026-11-26">
       <description>
         <p>The compact sidebar shows square game artwork, count badges and a green marker beside running games.</p>

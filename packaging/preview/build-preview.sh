@@ -151,6 +151,11 @@ run() { # NAME IMAGE NETWORK command...
 }
 
 build_programs() {
+    step "building CRIU"
+    # It has a container of its own.
+    DOCKER_OPTIONS="--name $PREFIX-criu --cpus $JOBS --cpu-shares 64 --memory 4g" \
+        "$SOURCES/ferestre/packaging/criu/build.sh" "$WORK/build/criu" "$WORK/criu" \
+        >"$WORK/logs/criu.log" 2>&1 || die "CRIU failed; all of its output is in $WORK/logs/criu.log"
     step "building Ferestre, the in-game bar and the client, as release.yml does"
     run programs "$IMAGE" bridge bash -euxc '
         packaging/layer-shell/build.sh "$WORK/build/layer-shell" "$WORK/layer-shell"
@@ -169,6 +174,8 @@ build_appimage() {
         export FERESTRE_BUILD_DIR=$WORK/appdir
         export FERESTRE_GUI_BIN=$WORK/build/ferestre/release/ferestre-gui
         export FERESTRE_OVERLAY_BIN=$WORK/build/ferestre/release/ferestre-overlay
+        export FERESTRE_ROOM_BIN=$WORK/build/ferestre/release/ferestre-room
+        export FERESTRE_CRIU_DIR=$WORK/build/criu
         export FERESTRE_CHAT_BIN=$WORK/build/chat/release/ferestre-chat
         export FERESTRE_BAR_LAYER_DIR=$WORK/build/bar-layer
         export FERESTRE_LAYER_SHELL_DIR=$WORK/build/layer-shell

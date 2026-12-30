@@ -13,23 +13,28 @@ Nothing here can touch another program. The session is one unit of the login's
 systemd, `ferestre-suspend-test-<pid>.service`, with at most 2 GB of memory. In it run
 a D-Bus session, a systemd user manager of its own, which makes the game's
 scope, and KWin on a virtual display; HOME and XDG_RUNTIME_DIR are private. All
-of it ends with the unit. The game's memory is really moved out, to whatever
-the machine swaps to (about 200 MB).
+of it ends with the unit. The game's memory is really moved out, to files
+below /var/tmp and whatever the machine swaps to (about 200 MB).
 
 Needs cgroup v2 with a systemd login, KWin 6 with Xwayland, dbus-daemon, and
 GTK 4 for Python. Skipped, with exit status 77, where one of them is missing.
 """
 import argparse
 import contextlib
+import ctypes
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,10 +42,58 @@ SYSTEMD = next((p for p in ('/usr/lib/systemd/systemd', '/lib/systemd/systemd') 
 PRODUCT, NAME, SLUG = 'LOCAL-STANDIN', 'Stand-in Game', 'local-standin'
 MEGABYTES = 200
 SAVES_IN = 6
+ROUNDS = 10
+# Its memory goes to a file, also where the default is memory only: without an NVMe drive.
+ON = '[suspend-games]\nenabled = true\nto = "disk"\n'
+CLOSE_WINDOWS = ('gdbus', 'call', '--session', '--timeout', '50', '--dest', 'org.kde.KWin', '--object-path', '/Session',
+                 '--method', 'org.kde.KWin.Session.closeWaylandWindows')
 KWIN = ('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting')
 
 
 # The game.
+
+class X11:
+    """A client of the X server, for what a Windows game's Wine does there with the mouse."""
+
+    def __init__(self):
+        x = self.x = ctypes.CDLL('libX11.so.6')
+        for name in ('XOpenDisplay', 'XDefaultRootWindow', 'XCreateWindow'):
+            getattr(x, name).restype = ctypes.c_void_p
+        self.display = ctypes.c_void_p(x.XOpenDisplay(None))
+        assert self.display, 'no X server'
+        self.root = ctypes.c_void_p(x.XDefaultRootWindow(self.display))
+
+    def cover(self):
+        """A window that nobody sees, over the whole screen."""
+        attributes = (ctypes.c_long * 14)()
+        attributes[11] = 1      # override_redirect, which is CWOverrideRedirect
+        self.window = ctypes.c_void_p(self.x.XCreateWindow(
+            self.display, self.root, 0, 0, 1280, 720, 0, 0, 2, None, ctypes.c_ulong(1 << 9), attributes))
+        self.x.XMapWindow(self.display, self.window)
+        self.x.XSync(self.display, 0)
+        return self
+
+    def is_shown(self):
+        """Of the window of `cover`."""
+        attributes = (ctypes.c_int * 64)()
+        assert self.x.XGetWindowAttributes(self.display, self.window, attributes)
+        return attributes[23] == 2      # map_state
+
+    def grab(self, window=None):
+        """Take the mouse, at the window of `cover` or the whole screen. False if another client has it."""
+        window = window or self.root
+        self.x.XMapWindow(self.display, window)
+        taken = self.x.XGrabPointer(self.display, window, 0, 0, 1, 1, window, None, 0)
+        self.x.XSync(self.display, 0)
+        return taken == 0
+
+    def is_free(self):
+        """Whether no client has the mouse: what the next game waits for."""
+        free = self.grab()
+        self.x.XUngrabPointer(self.display, 0)
+        self.x.XSync(self.display, 0)
+        return free
+
 
 def game(folder, name):
     """Runs as `C:\\Game\\StandIn.exe` with WINEPREFIX set, as Wine's would.
@@ -48,13 +101,35 @@ def game(folder, name):
     import gi
     gi.require_version('Gdk', '4.0')
     gi.require_version('Gtk', '4.0')
-    from gi.repository import Gdk, GLib, Gtk
+    from gi.repository import GLib
+    # What Wine says of a window's program: the same for all games under X11.
+    GLib.set_prgname('standin.exe' if os.environ.get('GDK_BACKEND') == 'wayland' else 'steam_proton')
+    from gi.repository import Gdk, Gtk
     out = Path(folder) / 'out'
     habit = (Path(folder) / 'habit').read_text() if (Path(folder) / 'habit').exists() else ''
     server = subprocess.Popen(['/opt/files/bin/wineserver', '100000'], executable='sleep', start_new_session=True)
-    memory = os.urandom(1 << 20) * (MEGABYTES // 2) + bytes(range(256)) * (MEGABYTES // 2 << 12)
-    memory = bytearray(memory)
+    if habit.startswith('hangs'):
+        # Wine's own programs work whatever the game does: this looks for controllers.
+        subprocess.Popen(['C:\\windows\\system32\\winedevice.exe', '-c',
+                          'import time\nwhile True: time.sleep(.002)'], executable='/proc/self/exe')
+    if habit.startswith('waits'):
+        # As Wine's server does, by which Ferestre finds that it can be asked.
+        Path(os.environ['WINEPREFIX']).mkdir(parents=True, exist_ok=True)
+        prefix = os.stat(os.environ['WINEPREFIX'])
+        lock = Path(f'/tmp/.wine-{os.getuid()}/server-{prefix.st_dev:x}-{prefix.st_ino:x}/lock')
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        locked = open(lock, 'w')
+        fcntl.lockf(locked, fcntl.LOCK_EX)
+    # What draws with the graphics card, in the tests of that.
+    draws = (Path(folder) / 'draws').exists() and subprocess.Popen(
+        ['/bin/sh', '-c', 'exec ' + (Path(folder) / 'draws').read_text()], stdout=open(out / 'pictures', 'w'))
+    megabytes = int((Path(folder) / 'megabytes').read_text())
+    memory = bytearray(os.urandom(1 << 20)) * (megabytes // 2)
+    memory += bytes(range(256)) * (megabytes // 2 << 12)
     digest = hashlib.sha256(memory).hexdigest()
+    if habit == 'watches its memory':
+        # Then the kernel notes what it changes, and none of it is taken.
+        Path('/proc/self/clear_refs').write_text('4')
     loop = GLib.MainLoop()
     count, last = 0, time.monotonic()
 
@@ -63,7 +138,22 @@ def game(folder, name):
         now, before = time.monotonic(), last
         if habit == 'brittle' and now - before > 1:
             server.kill()
-            os._exit(44)
+            os._exit(5)     # What is left of an access violation, 0xC0000005.
+        if habit.startswith('waits') and now - before > 1:
+            return False
+        if habit.startswith('hangs') and now - before > 1:
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+            time.sleep(100000)
+        if habit.startswith('is busy') and now - before > 1:
+            until = now + int(habit.split()[2])
+            while time.monotonic() < until:
+                pass
+            now = time.monotonic()
+        if habit.endswith('draws'):
+            # As the layer of the in-game bar that counts pictures does.
+            with open(Path(os.environ['FERESTRE_BAR_DIR']) / 'frames', 'r+b', 0) as frames:
+                frames.seek(8)
+                frames.write((count + 1).to_bytes(8, 'little'))
         count, last = count + 1, now
         # In one piece: it is read at any moment.
         (out / 'beat.new').write_text(str(count))
@@ -71,7 +161,8 @@ def game(folder, name):
         if (out / 'verify').exists():
             (out / 'verify').unlink()
             good = hashlib.sha256(memory).hexdigest() == digest
-            (out / 'verified').write_text('good' if good else 'bad')
+            (out / 'verified.new').write_text('good' if good else 'bad')
+            (out / 'verified.new').replace(out / 'verified')
         return True
 
     def save(*_):
@@ -87,8 +178,18 @@ def game(folder, name):
             window.destroy()
             GLib.timeout_add(pause, open_window)
             return True
-        if habit == 'slow':
-            GLib.timeout_add(SAVES_IN * 1000, save)
+        if habit.startswith(('slow', 'waits')):
+            seconds = int(habit.split()[1]) if habit.startswith('slow ') else SAVES_IN
+            GLib.timeout_add(seconds * 1000, save)
+            return True
+        if habit.startswith('sour'):
+            code, *closes = habit.split()[1:]
+            (out / 'saved').write_text(str(count))
+            server.kill()
+            if not closes:
+                os._exit(int(code))
+            window.destroy()
+            GLib.timeout_add(700, lambda: os._exit(int(code)))
             return True
 
         def shown():
@@ -98,9 +199,17 @@ def game(folder, name):
             return True
         return save()
 
+    mouse = X11().cover() if habit == 'keeps the mouse' else None
+
     def active(*_):
+        if mouse and window.is_active():
+            mouse.grab(mouse.window)
         if habit == 'restless' and not window.is_active():
             GLib.timeout_add(19, lambda: window.unminimize())
+
+    def typed(_, key, *__):
+        with open(out / 'typed', 'a') as file:
+            file.write(Gdk.keyval_name(key) + ' ')
 
     def state(surface, _):
         if surface.get_state() & Gdk.ToplevelState.MINIMIZED:
@@ -110,6 +219,12 @@ def game(folder, name):
         nonlocal window
         window = Gtk.Window(title=name, default_width=640, default_height=360)
         window.set_child(Gtk.Label(label='A stand-in for a game'))
+        if (Path(folder) / 'paints').exists():
+            window.set_child(painting((Path(folder) / 'paints').read_text(), lambda: count))
+            window.fullscreen()
+        keys = Gtk.EventControllerKey()
+        keys.connect('key-pressed', typed)
+        window.add_controller(keys)
         window.connect('close-request', close)
         window.connect('notify::is-active', active)
         window.present()
@@ -129,6 +244,28 @@ def game(folder, name):
         while not (out / 'over').exists() and time.monotonic() < until:
             time.sleep(.05)
     server.kill()
+    if draws:
+        draws.kill()
+
+
+def painting(file, count):
+    """A game's picture that moves, for the tests of what is on the screen."""
+    from gi.repository import Gdk, Graphene, Gtk
+
+    class Painting(Gtk.Widget):
+        def do_snapshot(self, snapshot):
+            width, height = self.get_width(), self.get_height()
+            snapshot.append_texture(texture, Graphene.Rect().init(0, 0, width, height))
+            left = count() * 4 % (width + 60) - 60
+            # One is about what stays black.
+            if 'black' not in file:
+                snapshot.append_color(white, Graphene.Rect().init(left, height * .55, 60, 12))
+    texture = Gdk.Texture.new_from_filename(file)
+    white = Gdk.RGBA()
+    white.parse('#f4f4f4')
+    widget = Painting(hexpand=True, vexpand=True)
+    widget.add_tick_callback(lambda it, _: it.queue_draw() or True)
+    return widget
 
 
 # The session.
@@ -149,33 +286,55 @@ def missing():
 
 
 def outside(options):
-    lacks = missing()
+    lacks = missing() or (options.taskbar and not shutil.which('plasmashell') and 'plasmashell')
     if lacks:
         print(f'SKIPPED: this needs {lacks}')
         return 77
     # They may be named in a folder that everybody can write to.
     sys.path.append(str(ROOT / 'tools'))
     from private_out import private_dir
-    keep, window = (folder and private_dir(folder, '') for folder in (options.keep, options.window))
+    folders = (options.keep, options.window, options.cover, options.close, options.taskbar)
+    keep, window, cover, close, taskbar = (folder and private_dir(folder, '') for folder in folders)
     unit = f'ferestre-suspend-test-{os.getpid()}'
     with tempfile.TemporaryDirectory(prefix='ferestre-suspend-', dir='/var/tmp') as tmp:
-        properties = ['Delegate=yes', 'MemoryMax=2G', 'MemorySwapMax=2G', 'CPUWeight=20', 'IOWeight=20',
+        most = '8G' if options.graphics else '5G' if options.large else '2G'
+        properties = ['Delegate=yes', f'MemoryMax={most}', f'MemorySwapMax={most}', 'CPUWeight=20', 'IOWeight=20',
                       'KillMode=control-group', 'TimeoutStopSec=5',
                       # Another X server in this one removes the desktop's sockets and locks as it ends.
                       'TemporaryFileSystem=/tmp:mode=1777',
                       # The player's controllers would steer the windows in here.
                       'InaccessiblePaths=-/dev/input']
-        passed = ['--setenv=' + name for name in ('PATH', 'LANG') if name in os.environ]
+        passed = ['--setenv=' + name for name in ('PATH', 'LANG', 'FERESTRE_TEST_SLOW') if name in os.environ]
         command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--pipe', '--service-type=exec',
                    f'--unit={unit}', *('--property=' + p for p in properties), *passed, '--',
                    sys.executable, str(Path(__file__).resolve()), '--inside', tmp,
                    '--binaries', str(Path(options.binaries).resolve())]
         if window:
             command += ['--window', str(window)]
+        if close:
+            command += ['--close', str(close)]
+        if options.images:
+            command += ['--images', ','.join(str(Path(image).resolve()) for image in options.images.split(','))]
+        if taskbar:
+            command += ['--taskbar', str(taskbar)]
         if options.back:
             command += ['--back']
+        if cover:
+            command += ['--cover', str(cover)]
+        if options.lost:
+            command += ['--lost']
+        if options.mixed:
+            command += ['--mixed']
+        if options.native:
+            command += ['--native']
+        if options.large:
+            command += ['--large']
+        if options.graphics:
+            command += ['--graphics', *(['--proton', options.proton, '--exe', options.exe] if options.proton else [])]
         if options.only:
             command += ['--only', options.only]
+        if options.room:
+            command += ['--room']
         try:
             return subprocess.call(command)
         finally:
@@ -189,8 +348,17 @@ def own_cgroup():
     return Path('/sys/fs/cgroup' + Path('/proc/self/cgroup').read_text().strip().split('::')[1])
 
 
+# So many times as long until something counts as failed, on a busy machine.
+SLOW = float(os.environ.get('FERESTRE_TEST_SLOW', 1))
+
+
+class Program(subprocess.Popen):
+    def wait(self, timeout=None):
+        return super().wait(timeout and timeout * SLOW)
+
+
 def wait(test, what, limit=20.0, step=0.01):
-    deadline = time.monotonic() + limit
+    deadline = time.monotonic() + limit * SLOW
     while time.monotonic() < deadline:
         found = test()
         if found:
@@ -208,7 +376,9 @@ def script(path, text):
 class Session:
     """The bus, the service manager and the desktop."""
 
-    def __init__(self, root, height=720):
+    rooms = False       # whether games get a private room, as they do to be kept over a restart
+
+    def __init__(self, root, height=720, card=False, records=False):
         self.root = root
         self.children = []
         self.unit = own_cgroup()
@@ -231,6 +401,8 @@ class Session:
             'QT_FORCE_STDERR_LOGGING': '1', 'SDL_JOYSTICK_HIDAPI': '0',
             'SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT': '0xffff/0xffff',
         }
+        if card:
+            del self.env['LIBGL_ALWAYS_SOFTWARE']
         (root / 'bus.conf').write_text(
             f'<busconfig><type>session</type><listen>{self.env["DBUS_SESSION_BUS_ADDRESS"]}</listen>'
             '<auth>EXTERNAL</auth><policy context="default"><allow send_destination="*"/>'
@@ -263,6 +435,11 @@ open({str(root / 'x11.new')!r}, 'w').write(json.dumps(told))
 os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
 ''')
         self.desktop = None
+        if records:
+            # KWin looks for it only as it starts.
+            self.start('pipewire', ['pipewire'])
+            wait((self.run_dir / 'pipewire-0').exists, 'PipeWire')
+            self.start('wireplumber', ['wireplumber'])
         self.start_desktop()
 
     def start_desktop(self):
@@ -301,6 +478,19 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
 
     def kwin(self, code, fail=True, stays=False):
         """What a KWin script passes to `tell`. It is taken away unless it `stays`."""
+        # Ferestre may take away one of its own just now, and KWin then runs none by that number.
+        for _ in range(3 if fail else 0):
+            with contextlib.suppress(AssertionError):
+                return self.kwin_once(code, stays)
+        return self.kwin_once(code, stays, fail)
+
+    def kwin_once(self, code, stays, fail=True):
+        # A launch may load one just now, and two at a time may get the same number.
+        with open(self.run_dir / 'ferestre-scripts.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return self.unlocked_kwin(code, fail, stays)
+
+    def unlocked_kwin(self, code, fail, stays):
         name = f'test{time.monotonic_ns()}'
         file = self.root / f'{name}.js'
         file.write_text(f'const tell = o => console.info("{name} " + JSON.stringify(o));\n'
@@ -359,10 +549,23 @@ os.rename({str(root / 'x11.new')!r}, {str(root / 'x11')!r})
                     child.kill()
 
 
+def number_here(pid, folder):
+    """The number here of the game's process `pid`, which is another one in a private room."""
+    for status in Path('/proc').glob('[0-9]*/status'):
+        try:
+            numbers = next(line for line in status.read_text().splitlines() if line.startswith('NSpid')).split()
+            if int(numbers[-1]) == pid and str(folder) in (status.parent / 'cmdline').read_text():
+                return int(status.parent.name)
+        except (OSError, StopIteration, UnicodeDecodeError):
+            continue
+    return pid
+
+
 class Launch:
     """One `ferestre run` of the stand-in, and what can be seen of it."""
 
-    def __init__(self, session, binaries, backend='wayland', settings='[suspend-games]\nenabled = true\n', bar=False):
+    def __init__(self, session, binaries, backend='wayland', settings=ON, bar=False,
+                 megabytes=MEGABYTES):
         self.session, self.cli = session, binaries / 'ferestre'
         root = session.root
         self.home = root / 'home'
@@ -414,9 +617,14 @@ exec /usr/bin/gdbus "$@"
 ''')
         self.config = self.home / '.config/ferestre'
         self.config.mkdir(parents=True, exist_ok=True)
+        if session.rooms:
+            settings = settings.replace('[suspend-games]\n', '[suspend-games]\nover-restart = true\n')
         (self.config / 'settings.toml').write_text(f'[in-game-bar]\nenabled = {str(bar).lower()}\n' + settings)
         self.describe('standin', PRODUCT, NAME, SLUG)
         (root / 'games/standin/habit').unlink(missing_ok=True)
+        (root / 'games/standin/megabytes').write_text(str(megabytes))
+        # Asks the game to close, as Wine's taskkill does. Used only while Wine's server seems to run.
+        script(runtime / 'files/bin/wine', f'#!/bin/sh\n[ "$1" = taskkill ] && kill -TERM "$(cat {self.out}/pid)"\n')
         script(root / 'no-bar', '#!/bin/sh\nexit 1\n')
         client = root / 'client'
         script(client / 'xodus-cli', '#!/bin/sh\nexit 1\n')
@@ -425,7 +633,9 @@ exec /usr/bin/gdbus "$@"
             'XODUS_STEAM_DIR': str(root / 'steam'), 'XODUS_CLI_DIR': str(client), 'XODUS_REPO_DIR': str(ROOT),
             'FERESTRE_OVERLAY': str(root / 'no-bar'), 'PROTON_USE_WINED3D': '1',
             'http_proxy': 'http://127.0.0.1:9', 'https_proxy': 'http://127.0.0.1:9',
-            'FERESTRE_SUSPEND_KEEP_FREE_MB': '1', 'FERESTRE_SUSPEND_FREE_TO_PLAY_MB': '1',
+            'FERESTRE_SUSPEND_FREE_TO_PLAY_MB': '1',
+            # Or the warning before a shutdown stands in the way of the player's own.
+            'DBUS_SYSTEM_BUS_ADDRESS': 'unix:path=/nowhere',
         }
         session.env.update(self.env)
         self.process = None
@@ -437,6 +647,7 @@ exec /usr/bin/gdbus "$@"
         (folder / 'out/pid').unlink(missing_ok=True)
         (folder / 'StandIn.exe').write_text('')
         (folder / 'name').write_text(name)
+        (folder / 'megabytes').write_text(str(MEGABYTES))
         (self.config / 'titles').mkdir(exist_ok=True)
         (self.config / 'titles' / f'{product}.toml').write_text(f'''schema = 1
 [title]
@@ -457,15 +668,21 @@ summary = "Private fixture"
         """How a real game takes it. 'restless': it moves its window as it loses
         the focus, and Wine then maps that again (Stardew Valley). 'patient': it
         closes only once it has shown another picture (Minecraft for Windows).
-        'brittle': it ends when time has passed (Minecraft Dungeons II). 'slow':
-        it takes a while to save."""
+        'brittle': it ends when time has passed (Minecraft Dungeons II). 'hangs': it
+        does nothing any more then, and 'is busy 9' for 9 seconds. 'waits': it draws nothing
+        then, but only waits for the player, and takes a while to save. With ' draws' its
+        pictures are counted. 'sour 5': as it is closed it saves and ends with that code, with
+        ' closes' after its window. 'slow': it takes a while to save, or 'slow 11' seconds.
+        'watches its memory': it has the kernel note what it changes, so its memory stays where it is."""
         (self.session.root / 'games/standin/habit').write_text(habit)
         return self
 
     def begin(self, wait_for_scope=True, **env):
+        for left in 'pid', 'beat':      # Of the one before.
+            (self.out / left).unlink(missing_ok=True)
         log = open(self.session.root / 'run.log', 'ab')
-        self.process = subprocess.Popen([self.cli, 'run', PRODUCT], env={**self.session.env, **env},
-                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        self.process = Program([self.cli, 'run', PRODUCT], env={**self.session.env, **env},
+                               stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         self.seen()
         if wait_for_scope:
             wait(lambda: (r := self.record()) and (r['cgroup'] or r['refused']), 'its record')
@@ -484,7 +701,7 @@ summary = "Private fixture"
 
     def seen(self):
         wait(lambda: (self.out / 'pid').exists() and self.beat() > 5, 'the game runs')
-        self.pid = int((self.out / 'pid').read_text())
+        self.pid = number_here(int((self.out / 'pid').read_text()), self.out.parent)
         wait(self.window, 'its window')
 
     def window(self):
@@ -522,11 +739,23 @@ summary = "Private fixture"
         group = self.cgroup()
         return tuple(int((group / name).read_text()) >> 20 for name in ('memory.current', 'memory.swap.current'))
 
+    def written_to(self):
+        """The folders of the files without a name that its launch holds. /proc has their last one still."""
+        folders = []
+        for fd in Path(f'/proc/{self.process.pid}/fd').iterdir():
+            with contextlib.suppress(OSError):
+                link = os.readlink(fd)
+                if link.endswith(' (deleted)') and '/#' in link:
+                    folders.append(Path(link).parent)
+        return folders
+
     def verify(self):
         (self.out / 'verified').unlink(missing_ok=True)
         (self.out / 'verify').touch()
         wait((self.out / 'verified').exists, 'the memory is checked')
-        return (self.out / 'verified').read_text() == 'good'
+        said = (self.out / 'verified').read_text()
+        assert said in ('good', 'bad'), said
+        return said == 'good'
 
     def record(self):
         found = list((self.home / '.local/state/ferestre/game-scopes').glob('*.json'))
@@ -556,7 +785,11 @@ summary = "Private fixture"
         return self.session.call(self.cli, *args, env=env)
 
     def gone(self):
-        return not Path(f'/proc/{self.pid}').exists()
+        # Its parent may take a moment to take note of its end.
+        try:
+            return ') Z ' in Path(f'/proc/{self.pid}/stat').read_text()
+        except OSError:
+            return True
 
 
 class Checks:
@@ -641,6 +874,78 @@ def never_sees_that_it_is_minimised(check, session, binaries):
     launch.process.wait(30)
 
 
+def gives_the_mouse_back(check, session, binaries):
+    """Wine keeps the mouse for a game, and no game or X11 window beside a suspended one would get it."""
+    os.environ.update({name: session.env[name] for name in ('DISPLAY', 'XAUTHORITY') if name in session.env})
+    other = X11().cover()
+    launch = Launch(session, binaries, 'x11').like('keeps the mouse').begin()
+    for number in range(1, 4):
+        wait(lambda: not other.is_free(), 'the game has the mouse')
+        done = launch.ferestre('suspend', SLUG)
+        check(f'a suspended game does not keep the mouse ({number})', done.returncode == 0 and launch.stands_still()
+              and other.is_free(), done.stderr)
+        check(f'and the window of another program is left alone ({number})', other.is_shown())
+        launch.ferestre('resume', SLUG)
+        check(f'it goes on ({number})', launch.runs())
+    wait(lambda: not other.is_free(), 'the game has the mouse again')
+    os.kill(launch.pid, signal.SIGTERM)
+    launch.process.wait(30)
+
+
+def keeps_its_memory(check, session, binaries):
+    launch = Launch(session, binaries).begin()
+    for _ in range(ROUNDS):
+        launch.put_aside()
+        done = launch.ferestre('resume', SLUG)
+        assert done.returncode == 0 and launch.verify(), done.stderr
+    check(f'its memory is as it was, {ROUNDS} times in a row', True)
+    os.kill(launch.pid, signal.SIGTERM)
+    launch.process.wait(30)
+
+
+def goes_on_without_its_launch(check, session, binaries):
+    """All its memory stayed where it was, so nothing is there that only its launch could do."""
+    launch = Launch(session, binaries).like('watches its memory').begin().put_aside()
+    record = launch.record()
+    check('nothing of it is on the disk', 'stays' in record['graphics'] and 'stays' in record['memory'], record)
+    os.kill(launch.process.pid, signal.SIGSTOP)
+    done, took = timed(lambda: launch.ferestre('resume', SLUG))
+    check('a game goes on though its launch is stopped', done.returncode == 0 and launch.runs() and took < 20000,
+          (took, done.stderr))
+    os.kill(launch.process.pid, signal.SIGCONT)
+    launch.put_aside()
+    os.unlink(record['socket'])
+    done = launch.ferestre('resume', SLUG)
+    check('or cannot be reached', done.returncode == 0 and launch.runs(), done.stderr)
+    launch.put_aside()
+    done = launch.ferestre('end', SLUG)
+    launch.process.wait(30)
+    check('and closes with a save', done.returncode == 0 and (launch.out / 'saved').exists(), done.stderr)
+
+
+def goes_on_though_an_older_ferestre_resumed_it(check, session, binaries):
+    """That one knows nothing of what is on the disk: it notes that the game runs, and lets it."""
+    launch = Launch(session, binaries).begin()
+    for _ in range(3):
+        launch.put_aside()
+        assert launch.written_to(), 'nothing of it is on the disk'
+        path, = (launch.home / '.local/state/ferestre/game-scopes').glob('*.json')
+        record = json.loads(path.read_text())
+        record['suspended-at'] = None
+        for key in 'graphics', 'memory':
+            record.pop(key, None)
+        # In one piece, as the launch reads it too.
+        new = path.with_suffix('.new')
+        new.write_text(json.dumps(record))
+        new.rename(path)
+        (launch.cgroup() / 'cgroup.freeze').write_text('0')
+        wait(lambda: not launch.written_to(), 'its memory is back')
+        check('a game that an older Ferestre resumed goes on', launch.runs() and launch.verify())
+        check('and is noted as running', launch.record()['suspended-at'] is None, launch.record())
+        wait(lambda: not launch.window()['min'], 'its window')
+    closes_with_a_save(check, launch)
+
+
 def two_come_back_in_any_order(check, session, binaries):
     launch = Launch(session, binaries)
     launch.describe('other', 'LOCAL-OTHER', 'Other Game', 'local-other')
@@ -664,27 +969,18 @@ def two_come_back_in_any_order(check, session, binaries):
             done = launch.ferestre('resume', title)
             check(f'{names[title]} is back with its window, suspended {"first" if title == first else "last"}',
                   done.returncode == 0 and shown()[names[title]] == (True, True), (done.stderr, shown()))
-    for game, process in ((launch.pid, launch.process), (int(started.read_text()), other)):
+    for game, process in ((launch.pid, launch.process), (number_here(int(started.read_text()), started.parents[1]), other)):
         os.kill(game, signal.SIGTERM)
         process.wait(30)
 
 
-def a_game_that_does_not_cope_is_told(check, session, binaries):
-    launch = Launch(session, binaries).like('brittle').begin()
-    (session.root / 'notified').write_text('')
-    launch.put_aside()
-    time.sleep(1)
-    launch.ferestre('resume', SLUG)
-    code = launch.process.wait(30)
-    told = (session.root / 'notified').read_text()
-    check('a game that ends as it goes on is told', code == 44 and 'ended just after it was resumed' in told,
-          (code, told))
+def is_not_told_when_asked_to_close(check, session, binaries):
     launch = Launch(session, binaries).begin().put_aside()
     (session.root / 'notified').write_text('')
     launch.ferestre('end', SLUG)
     launch.process.wait(30)
     told = (session.root / 'notified').read_text()
-    check('but not one that was asked to close', told == '', told)
+    check('nothing is said of a game that was asked to close', told == '', told)
 
 
 def is_not_suspended_as_it_closes(check, session, binaries):
@@ -734,7 +1030,11 @@ def wakes_though_ferestre_died(check, session, binaries, backend):
         launch.ferestre('resume', SLUG)
         assert launch.runs()
     else:
-        return print(f'not tried: no kill came right after the freeze ({backend})', flush=True)
+        # Its window is away before it is frozen, where its launch could hold it.
+        print(f'not tried: no kill came right after the freeze ({backend})', flush=True)
+        launch.ferestre('end', '--without-saving', SLUG)
+        launch.process.wait(30)
+        return
     session.kwin('workspace.activeWindow = null; workspace.activeWindow = game(); tell(true)')
     check(f'a game that was left frozen on the screen wakes when it is clicked ({backend})', launch.runs())
     wait(lambda: launch.record()['suspended-at'] is None, 'its launch puts the record right')
@@ -757,12 +1057,236 @@ def wakes_from_the_taskbar(check, launch):
           json.loads(launch.ferestre('--json', 'suspended').stdout)['suspended'] == [])
 
 
-def keeps_running_without_room(check, launch):
-    done = launch.ferestre('suspend', SLUG, FERESTRE_SUSPEND_KEEP_FREE_MB=str(1 << 30))
-    check('without enough memory it is not suspended, and says so',
-          done.returncode == 1 and 'not enough memory' in done.stderr, done.stderr)
-    wait(lambda: not launch.window()['min'], 'the window is back')
-    check('it goes on instead, with its window', launch.runs() and launch.verify())
+def says_when_it_leaves_little_room(check, launch):
+    done = launch.ferestre('suspend', SLUG, FERESTRE_SUSPEND_FREE_TO_PLAY_MB=str(1 << 30))
+    check('a game that leaves little memory free stays suspended, and that is said',
+          done.returncode == 0 and launch.stands_still() and 'too little for a big game' in done.stderr, done.stderr)
+    launch.ferestre('resume', SLUG)
+    check('and goes on', launch.runs() and launch.verify())
+
+
+class Watch:
+    """The game while it stands still: how much of it is in memory."""
+
+    def __init__(self, launch):
+        self.group, self.seen, self.over = launch.cgroup(), [], threading.Event()
+        self.thread = threading.Thread(target=self.look)
+
+    def look(self):
+        while not self.over.is_set():
+            with contextlib.suppress(OSError):
+                frozen = 'frozen 1' in (self.group / 'cgroup.events').read_text()
+                now = int((self.group / 'memory.current').read_text()) >> 20
+                if frozen and 'frozen 1' in (self.group / 'cgroup.events').read_text():
+                    self.seen.append(now)
+            time.sleep(.002)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.over.set()
+        self.thread.join()
+
+
+def has_free_swap():
+    free = re.search(r'^SwapFree:\s+(\d+)', Path('/proc/meminfo').read_text(), re.M)
+    return int(free[1]) > 2 * MEGABYTES << 10
+
+
+def cannot_be_looked_into():
+    """Whether the system keeps us from reading a program that is nobody's."""
+    scope = Path('/proc/sys/kernel/yama/ptrace_scope')
+    return scope.exists() and scope.read_text().strip() != '0'
+
+
+# What it can do to each process in its arguments, and to one that it may trace.
+STRANGER = '''
+import ctypes, json, os, subprocess, sys
+libc = ctypes.CDLL(None, use_errno=True)
+def can(pid):
+    maps = open(f"/proc/{pid}/maps").read().splitlines()
+    at = next(int(line.split("-")[0], 16) for line in maps if " r" in line)
+    done, byte = [], ctypes.create_string_buffer(1)
+    here = (ctypes.c_void_p * 2)(ctypes.addressof(byte), 1)
+    there = (ctypes.c_void_p * 2)(at, 1)
+    if libc.process_vm_readv(pid, here, ctypes.c_ulong(1), there, ctypes.c_ulong(1), ctypes.c_ulong(0)) == 1:
+        done.append("read")
+    if libc.syscall(438, os.pidfd_open(pid), 0, 0) >= 0:
+        done.append("take a descriptor of")
+    try:
+        os.close(os.open(f"/proc/{pid}/mem", os.O_RDWR))
+        done.append("write")
+    except PermissionError:
+        pass
+    if libc.ptrace(0x4206, pid, None, None) == 0:
+        done.append("trace")
+    return done
+own = subprocess.Popen(["sleep", "100"], stdin=subprocess.DEVNULL)
+found = {pid: can(int(pid)) for pid in sys.argv[1:]}
+found["own"] = can(own.pid)
+own.kill()
+print(json.dumps(found))
+'''
+
+
+def what_a_stranger_can(pids):
+    """Another program of the same person: this one is above the game, so it starts one beside it."""
+    done = subprocess.run([sys.executable, '-c', STRANGER, *map(str, pids)], capture_output=True, text=True, check=True)
+    found = json.loads(done.stdout)
+    assert len(found.pop('own')) == 4, 'it does not even look into its own child'
+    return {Path(f'/proc/{pid}/comm').read_text().strip(): can for pid, can in found.items() if can}
+
+
+def strangers_keep_out(check, launch, when, *others):
+    """No program of the same person may look into the game, and it is in no user namespace of its own."""
+    pids = [*map(int, (launch.cgroup() / 'cgroup.procs').read_text().split()), *others]
+    spaces = {os.readlink(f'/proc/{pid}/ns/user') for pid in (*pids, 'self')}
+    check(f'{when}, it is in no user namespace of its own', len(spaces) == 1, spaces)
+    if cannot_be_looked_into():
+        can = what_a_stranger_can([*pids, launch.process.pid])
+        check(f'{when}, no other program can trace it, read it or take its files', not can, can)
+    else:
+        print('not tried: that nobody can trace the game, as this system lets anybody', flush=True)
+
+
+def is_let_alone_by_strangers(check, session, binaries):
+    if session.rooms:
+        return print('not tried: that nobody can trace the game, as a room is a user namespace of its own', flush=True)
+    launch = Launch(session, binaries).begin()
+    wait(lambda: (r := launch.record()) and r['cgroup'], 'the record names the scope')
+    strangers_keep_out(check, launch, 'while it runs')
+    launch.put_aside()
+    strangers_keep_out(check, launch, 'while it is suspended')
+    launch.ferestre('end', '--without-saving', SLUG)
+    launch.process.wait(30)
+
+
+def is_read_back_before_it_goes_on(check, session, binaries):
+    # From the file, and where that cannot be, from the system's swap.
+    ways = [('', 'the disk'), ('watches its memory', 'swap')]
+    if not has_free_swap():
+        print('not tried: that its memory is back from the swap, as that is full', flush=True)
+        del ways[1]
+    for habit, source in ways:
+        launch = Launch(session, binaries).like(habit).begin().put_aside()
+        with Watch(launch) as watch:
+            done = launch.ferestre('resume', SLUG)
+        check(f'its memory is back from {source} before it goes on', done.returncode == 0
+              and watch.seen[0] < MEGABYTES / 3 and watch.seen[-1] > MEGABYTES * .9
+              and 'does not let' not in done.stderr, (watch.seen[::20], done.stderr))
+        check('as it was', launch.runs() and launch.verify())
+        launch.ferestre('end', '--without-saving', SLUG)
+        launch.process.wait(30)
+    if session.rooms:
+        return print('not tried: a system that forbids it, as the person may do so in a room of theirs', flush=True)
+    if not has_free_swap():
+        return
+    if not cannot_be_looked_into():
+        return print('not tried: a system that forbids it, as this one allows it', flush=True)
+    launch = Launch(session, binaries).like('watches its memory').begin().put_aside()
+    # Nobody else is above the game.
+    launch.process.kill()
+    launch.process.wait()
+    with Watch(launch) as watch:
+        done = launch.ferestre('resume', SLUG)
+    check('where that is not allowed it goes on all the same, and says so', done.returncode == 0
+          and 'does not let Ferestre read' in done.stderr and watch.seen[-1] < MEGABYTES / 2
+          and launch.runs() and launch.verify(), (watch.seen[::20], done.stderr))
+    launch.ferestre('end', '--without-saving', SLUG)
+    launch.process.wait(30)
+
+
+def is_free_while_it_is_read_back(check, session, binaries):
+    """Somebody has begun to resume it, and that takes long. The test holds what
+    they would hold."""
+    launch = Launch(session, binaries)
+    launch.describe('other', 'LOCAL-OTHER', 'Other Game', 'local-other')
+    for way in ('dies', 'taskbar', 'close', 'stop', 'sign-out', 'end'):
+        (launch.out / 'saved').unlink(missing_ok=True)
+        launch.begin().put_aside()
+        mark = launch.home / f".local/state/ferestre/game-scopes/{launch.record()['id']}.resume"
+        with open(mark, 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            second = subprocess.Popen([launch.cli, 'resume', SLUG], env=session.env, stderr=subprocess.PIPE, text=True)
+            time.sleep(1)
+            assert second.poll() is None and launch.stands_still() and launch.window()['min'], way
+            start = time.monotonic()
+            if way == 'dies':
+                check('a second resume waits for the first', launch.suspended()[0] == [NAME])
+                held.close()
+            elif way == 'taskbar':
+                session.kwin('workspace.activeWindow = game(); tell(true)')
+            elif way == 'close':
+                launch.ferestre('end', SLUG)
+            elif way == 'stop':
+                os.kill(launch.process.pid, signal.SIGTERM)
+            elif way == 'sign-out':
+                session.call(*CLOSE_WINDOWS)
+            else:
+                launch.ferestre('end', '--without-saving', SLUG)
+            said = second.communicate(timeout=30)[1]
+            took = time.monotonic() - start
+        if way == 'dies':
+            check('and takes its place if that dies', second.returncode == 0 and launch.runs(), said)
+            launch.ferestre('end', SLUG)
+        elif way == 'taskbar':
+            check('its window from the taskbar wakes it at once', launch.runs() and took < 5, (took, said))
+            launch.ferestre('end', SLUG)
+        launch.process.wait(30)
+        saved = (launch.out / 'saved').exists()
+        if way in ('close', 'stop'):
+            check(f'a {way} waits for it, but not for long, and the game saves', saved and 9 < took < 15, (took, said))
+        elif way == 'sign-out':
+            check('a sign-out wakes it, and it saves', saved and took < 9, (took, said))
+        elif way == 'end':
+            check('an end without saving does not wait', not saved and launch.gone() and took < 5
+                  and second.returncode == 1, (took, said))
+        assert launch.record() is None and not mark.exists(), way
+
+
+def comes_back_with_much_memory(check, session, binaries):
+    """2.5 GB, so that reading it back takes a while."""
+    size = 2500
+    launch = Launch(session, binaries, megabytes=size).begin()
+
+    def aside():
+        done, took = timed(lambda: launch.ferestre('suspend', SLUG))
+        now, swapped = launch.memory()
+        assert done.returncode == 0 and now < size / 10, (now, done.stderr)
+        print(f'   measured: suspend {took / 1000:.1f} s, {now} MB in memory and {swapped} MB in swap', flush=True)
+
+    def resume():
+        return subprocess.Popen([launch.cli, 'resume', SLUG], env=session.env, stderr=subprocess.PIPE, text=True)
+
+    aside()
+    with Watch(launch) as watch:
+        done, took = timed(lambda: launch.ferestre('resume', SLUG))
+    print(f'   measured: {took / 1000:.2f} s to come back', flush=True)
+    check('much memory is back before it goes on', done.returncode == 0 and watch.seen[-1] > size * .95, watch.seen[-3:])
+    check('as it was', launch.runs() and launch.verify())
+    aside()
+    first = resume()
+    wait(lambda: size / 10 < launch.memory()[0], 'its memory comes back', step=.001)
+    os.kill(first.pid, signal.SIGKILL)
+    first.wait()
+    check('a resume that is killed leaves it suspended', launch.stands_still() and launch.window()['min']
+          and launch.suspended()[0] == [NAME])
+    both = [resume(), resume()]
+    said = [one.communicate(timeout=60)[1] for one in both]
+    check('two at once bring it back', [one.returncode for one in both] == [0, 0] and launch.runs()
+          and launch.verify(), said)
+    aside()
+    first = resume()
+    wait(lambda: size / 10 < launch.memory()[0], 'its memory comes back', step=.001)
+    done, took = timed(lambda: launch.ferestre('end', '--without-saving', SLUG))
+    first.communicate(timeout=30)
+    print(f'   measured: {took:.0f} ms to end one that comes back', flush=True)
+    check('one that is ended meanwhile is gone at once', done.returncode == 0 and launch.gone() and took < 3000,
+          (took, done.stderr))
+    launch.process.wait(30)
+    check('which is no crash', launch.record() is None and launch.suspended() == ([], ''), launch.suspended())
 
 
 def refuses_with_a_stranger(check, launch):
@@ -788,7 +1312,8 @@ def ends_with_a_signal(check, session, binaries):
     launch = Launch(session, binaries).begin().put_aside()
     os.killpg(launch.process.pid, signal.SIGTERM)
     launch.process.wait(30)
-    check('a launch that is told to end wakes its game first', launch.gone() and (launch.out / 'saved').exists())
+    check('a launch that is told to end wakes its game first', launch.gone() and (launch.out / 'saved').exists(),
+          (launch.gone(), [p.name for p in launch.out.iterdir()], launch.process.returncode))
 
 
 def outlives_its_launch(check, session, binaries):
@@ -831,21 +1356,56 @@ def a_lost_game_is_told(check, session, binaries):
 def goes_on_while_its_memory_moves(check, session, binaries):
     """Resumed as soon as it stands still. Whoever asked for the suspend must
     not be told that it is suspended."""
-    launch = Launch(session, binaries).begin()
+    # What goes to a file has gone by then. The swap takes a while.
+    launch = Launch(session, binaries).like('watches its memory' if has_free_swap() else '').begin()
     early = 0
     for _ in range(12):
         asked = subprocess.Popen([launch.cli, 'suspend', SLUG], env=session.env, stderr=subprocess.PIPE, text=True)
+        assert 'suspending' in asked.stderr.readline()
         asked.stderr.readline()
         launch.ferestre('resume', SLUG)
         said = asked.stderr.read()
         asked.wait()
         if 'is lost at a restart' not in said:
             early += 1
-            assert 'goes on' in said and asked.returncode == 0, said
-        assert launch.suspended()[0] == [] and launch.runs(), said
-    check('a game resumed while its memory moves is not said to be suspended', early > 0, early)
-    print(f'   {early} of 12 were early enough', flush=True)
+            assert 'goes on' in said and asked.returncode == 0, (said, asked.returncode)
+        assert launch.suspended()[0] == [] and launch.runs(), (said, asked.returncode, launch.suspended(), launch.runs())
+    if early or has_free_swap():
+        check('a game resumed while its memory moves is not said to be suspended', early > 0, early)
+        print(f'   {early} of 12 were early enough', flush=True)
+    else:
+        print('not tried: a resume while the memory moves, as that was over each time', flush=True)
     return launch
+
+
+def resumed_in_the_first_moment(check, session, binaries):
+    """Somebody has begun to suspend it, and nothing says so yet but that they hold the lock."""
+    launch = Launch(session, binaries).begin()
+    wait(lambda: (r := launch.record()) and r['cgroup'], 'the record names the scope')
+    done = launch.ferestre('resume', SLUG)
+    check('a game that runs is not resumed, and that is said', done.returncode == 1
+          and 'is not suspended' in done.stderr and launch.record()['resumed-at'] is None, done.stderr)
+    lock = launch.home / '.local/state/ferestre/game-scopes/lock'
+
+    def is_held():
+        with open(lock) as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+    met = 0
+    for _ in range(5):
+        asked = subprocess.Popen([launch.cli, 'suspend', SLUG], env=session.env, stderr=subprocess.PIPE, text=True)
+        wait(is_held, 'somebody suspends it', step=.001)
+        met += launch.record()['suspended-at'] is None
+        done = launch.ferestre('resume', SLUG)
+        asked.communicate(timeout=60)
+        check('a resume in the first moment of a suspend waits for it, and the game goes on', done.returncode == 0
+              and launch.runs() and launch.record()['suspended-at'] is None, done.stderr)
+    assert met, 'the test does not come early enough'
+    launch.ferestre('end', '--without-saving', SLUG)
+    launch.process.wait(30)
 
 
 def leaves_other_windows_alone(check, launch):
@@ -880,9 +1440,7 @@ def closes_when_the_desktop_asks(check, session, binaries, backend):
 
 def lets_the_player_sign_out(check, session, binaries):
     launch = Launch(session, binaries).begin().put_aside()
-    ask = ('gdbus', 'call', '--session', '--timeout', '50', '--dest', 'org.kde.KWin', '--object-path', '/Session',
-           '--method', 'org.kde.KWin.Session.closeWaylandWindows')
-    done, took = timed(lambda: session.call(*ask))
+    done, took = timed(lambda: session.call(*CLOSE_WINDOWS))
     print(f'   measured: KWin had closed all windows after {took / 1000:.1f} s', flush=True)
     check('a suspended game does not stop a sign-out', 'true' in done.stdout and took < 20000, (took, done))
     launch.process.wait(30)
@@ -925,9 +1483,22 @@ def is_lost_with_the_desktop(check, session, binaries):
 
 
 def outlives_its_script(check, session, binaries):
+    def script(launch):
+        helper = int(Path(f'/proc/{launch.process.pid}/task/{launch.process.pid}/children').read_text().split()[0])
+        assert 'game-session' in Path(f'/proc/{helper}/cmdline').read_text()
+        return helper
+
     launch = Launch(session, binaries).begin().put_aside()
-    helper = int(Path(f'/proc/{launch.process.pid}/task/{launch.process.pid}/children').read_text().split()[0])
-    assert 'game-session' in Path(f'/proc/{helper}/cmdline').read_text()
+    os.kill(script(launch), signal.SIGKILL)
+    time.sleep(2)
+    check('a launch that has memory of its game on the disk stays with it', launch.process.poll() is None)
+    done = launch.ferestre('resume', SLUG)
+    check('the game goes on with that', done.returncode == 0 and launch.runs() and launch.verify(), done.stderr)
+    launch.process.wait(40)
+    os.kill(launch.pid, signal.SIGTERM)
+    wait(launch.gone, 'it closes')
+    launch = Launch(session, binaries).like('watches its memory').begin().put_aside()
+    helper = script(launch)
     (session.root / 'notified').write_text('')
     os.kill(helper, signal.SIGKILL)
     launch.process.wait(40)
@@ -944,6 +1515,7 @@ def outlives_its_script(check, session, binaries):
           and launch.record()['suspended-at'] is None, (listed, said))
     os.kill(launch.pid, signal.SIGTERM)
     wait(launch.gone, 'it closes')
+    wait(lambda: not Path(launch.record()['cgroup']).exists(), 'its scope goes')  # or the next one finds its record
     listed, said = launch.suspended()
     check('so that a save is not called a loss', said == '' and (launch.out / 'saved').exists(), said)
 
@@ -977,6 +1549,39 @@ def ends_without_its_main_process(check, session, binaries):
     check('and nothing of it is kept', not group.exists() and launch.record() is None)
 
 
+def is_stopped_through_a_wrapper(check, session, binaries):
+    """Stop, while the game of a recipe with a wrapper starts and while it runs. A script may stay
+    above what it starts, and then only that is told of a signal."""
+    chance = random.Random(5)
+    for stays, rounds in ((False, 16), (True, 4)):
+        wrapper = session.root / 'bin/through'
+        script(wrapper, '#!/bin/sh\n' + ('' if stays else 'exec ') + '"$@"\n')
+        took = []
+        for number in range(rounds):
+            launch = Launch(session, binaries)
+            recipe = launch.config / f'titles/{PRODUCT}.toml'
+            recipe.write_text(recipe.read_text().replace('[launch]\n', f'[launch]\nwrapper = ["{wrapper}"]\n'))
+            log = open(session.root / 'run.log', 'ab')
+            launch.process = Program([launch.cli, 'run', PRODUCT], env=session.env, stdin=subprocess.DEVNULL,
+                                     stdout=log, stderr=log, start_new_session=True)
+            group = Path('/sys/fs/cgroup' + wait(lambda: (launch.record() or {}).get('cgroup'), 'its scope', step=.002)
+                         .removeprefix('/sys/fs/cgroup'))
+            time.sleep(chance.uniform(0, .6))
+            start = time.monotonic()
+            launch.process.send_signal(signal.SIGTERM)
+            launch.process.wait(30)
+            took.append(time.monotonic() - start)
+            # The game may take a moment to save.
+            wait(lambda: not group.exists(), f'nothing is left of it ({stays}, {number})', limit=5)
+        check(f'Stop ends a game in a wrapper that {"stays above it" if stays else "becomes it"}', True)
+        print(f'   measured: {max(took):.1f} s at most', flush=True)
+    # The script above it ends of the signal, and Wine's server is not to be found.
+    launch.begin()
+    launch.process.send_signal(signal.SIGTERM)
+    launch.process.wait(30)
+    check('and one that runs is asked to close, and saves', launch.gone() and (launch.out / 'saved').exists())
+
+
 def works_with_a_full_disk(check, session, binaries):
     """Nothing can be written to the state folder."""
     launch = Launch(session, binaries).begin().put_aside()
@@ -998,6 +1603,93 @@ def works_with_a_full_disk(check, session, binaries):
         folder.chmod(0o700)
     launch.process.wait(30)
     launch.suspended()
+
+
+def goes_where_settings_say(check, session, binaries):
+    """In memory only, by choice or because the folder has gone, or to a folder, and where that changes
+    meanwhile."""
+    launch = Launch(session, binaries).begin()
+    settings = launch.config / 'settings.toml'
+    swaps = [line.split() for line in Path('/proc/swaps').read_text().splitlines()[1:]]
+    is_compressed = bool(swaps) and all(swap[0].startswith('/dev/zram') for swap in swaps)
+    folder = session.root / 'chosen'
+    folder.mkdir()
+
+    def looked_at():
+        """The pages that somebody had the system look at, to move them out. Newer systems count them."""
+        counts = dict(line.split() for line in (launch.cgroup() / 'memory.stat').read_text().splitlines())
+        return int(counts.get('pgscan_proactive', 0))
+
+    def is_in_memory():
+        now, swapped = launch.memory()
+        return not launch.written_to() and (
+            is_compressed or (now >= MEGABYTES and swapped < 20 and looked_at() == before))
+
+    def listed():
+        """What the list says of it, for programs and for the player."""
+        row, = json.loads(launch.ferestre('--json', 'suspended').stdout)['suspended']
+        return row, launch.ferestre('suspended').stdout
+
+    def resumes(what):
+        done = launch.ferestre('resume', SLUG)
+        check(f'{what}: it goes on, and its memory is as it was', done.returncode == 0 and launch.runs()
+              and launch.verify() and launch.record()['in-memory'] is None, done.stderr)
+
+    before = looked_at()
+    check('memory only can be chosen while it runs', launch.ferestre('suspend-to', 'ram').returncode == 0)
+    done = launch.ferestre('suspend', SLUG)
+    check('it is suspended then', done.returncode == 0 and launch.stands_still(), done.stderr)
+    check('its memory stays where it is', is_in_memory(), launch.memory())
+    check('and that is said', 'nothing of it was written to a disk: you chose memory only' in done.stderr
+          and 'in memory only' in launch.ferestre('suspended').stdout, done.stderr)
+    row, text = listed()
+    check('with how much there is', row['memory_stays'] + row['memory_swapped'] > MEGABYTES << 20
+          and 'stays in memory' in text and 'on the disk' not in text, (row, text))
+    done = launch.ferestre('suspend-to', str(folder))
+    check('another choice does not touch it', done.returncode == 0 and launch.stands_still() and is_in_memory(),
+          done.stderr)
+    resumes('memory only')
+
+    launch.put_aside()
+    row, text = listed()
+    check('the next suspend goes by the new choice, and only there', launch.record()['in-memory'] is None
+          and set(launch.written_to()) == {folder}, launch.written_to())
+    check('its memory is out', launch.memory()[0] < 100 and row['memory']['moved']['bytes'] > MEGABYTES << 20
+          and row['memory_stays'] < 100 << 20, (launch.memory(), row))
+    check('and how much is where is said', 'on the disk' in text and 'stays in memory' in text
+          and 'in memory only' not in text, text)
+    folder.rmdir()
+    check('memory only can be chosen meanwhile', launch.ferestre('suspend-to', 'ram').returncode == 0)
+    resumes('its folder went, and the choice changed')
+    check('its file is gone', not launch.written_to(), launch.written_to())
+    before = looked_at()
+    launch.put_aside()
+    check('then the next suspend writes nothing', is_in_memory(), launch.memory())
+    resumes('memory only again')
+    launch.ferestre('suspend-to', 'disk')
+
+    (session.root / 'notified').unlink(missing_ok=True)
+    launch.put_aside()
+    told = (session.root / 'notified').read_text()
+    check('a folder that is gone: nothing goes to another disk, and the player is told', is_in_memory()
+          and f'{folder} is not there' in told, (launch.memory(), told))
+    resumes('no folder')
+    check('the choice is kept', str(folder) in settings.read_text())
+    closes_with_a_save(check, launch)
+    folder.mkdir()
+    for to in str(folder), 'ram':
+        launch = Launch(session, binaries).begin()
+        assert launch.ferestre('suspend-to', to).returncode == 0
+        launch.put_aside()
+        launch.process.kill()
+        launch.process.wait()
+        # Where any program may trace any other, whoever resumes it takes it over.
+        done = launch.ferestre('resume', SLUG)
+        check(f'suspended to {to}, it survives its launch', done.returncode == 0 and launch.runs()
+              and launch.verify(), done.stderr)
+        os.kill(launch.pid, signal.SIGTERM)
+        wait(launch.gone, 'it closes')
+    folder.rmdir()
 
 
 def is_found_without_its_record(check, session, binaries):
@@ -1043,6 +1735,9 @@ def says_when_little_memory_is_left(check, session, binaries):
     started = session.root / 'games/other/out/pid'
     wait(started.exists, 'the other game')
     text, told = log.read_text(), (session.root / 'notified').read_text()
+    wait(lambda: 'Memory is running out' in (session.root / 'notified').read_text(), 'the warning')
+    check('and says later when memory runs out, and what may be lost',
+          'or ' + NAME + ', and lose' in (session.root / 'notified').read_text())
     check('a game started from a terminal says that little memory is free, and why',
           'of memory is free for Other Game, with ' + NAME in text and 'of memory is free' in told, text)
     other.terminate()
@@ -1151,6 +1846,10 @@ exec {overlay} "$@" >> {events} 2>> {session.root}/overlay.log
     for number in range(1, 4):
         why = press_suspend()
         check(f'Suspend in the bar is pressed ({number})', why == 'suspend', why)
+        started = time.monotonic()
+        # Its memory may take a while to the disk.
+        wait(lambda: launch.suspended()[0] == [NAME], 'it is suspended')
+        print(f'   after {time.monotonic() - started:.1f} s', flush=True)
         # The bar looks for the game's window for a while after it has closed.
         time.sleep(2)
         check(f'and the game stays suspended ({number})', launch.suspended()[0] == [NAME] and launch.stands_still()
@@ -1184,11 +1883,61 @@ def inside(options):
     session, check = None, Checks()
     try:
         # Tall enough to have the setting in view.
-        session = Session(root, height=1100 if options.window else 720)
+        if options.graphics:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_graphics
+            suspend_graphics.nobody_plays()
+        Session.rooms = options.room
+        session = Session(root, height=1100 if options.window or options.close else 720, card=options.graphics,
+                          records=bool(options.cover or options.native or options.taskbar or options.no_card))
+        if options.lost:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_lost
+            suspend_lost.run(check, session, binaries, Launch, options.only, options.window and Path(options.window))
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.mixed:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_mixed
+            suspend_mixed.run(check, session, binaries, Launch)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.native:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_native
+            suspend_native.run(check, session, binaries, options.only)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.close:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_close
+            suspend_close.run(check, session, binaries, Launch, options)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
         if options.window:
             sys.path.insert(0, str(Path(__file__).parent))
             import suspend_window
             suspend_window.run(check, session, binaries, Path(options.window), Launch)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.large:
+            comes_back_with_much_memory(check, session, binaries)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.graphics:
+            suspend_graphics.run(check, session, binaries, Launch, options)
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.cover:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_cover
+            suspend_cover.run(check, session, binaries, Launch, Path(options.cover))
+            print(f'all {check.count} checks passed', flush=True)
+            return 0
+        if options.taskbar:
+            sys.path.insert(0, str(Path(__file__).parent))
+            import suspend_taskbar
+            suspend_taskbar.run(check, session, binaries, Path(options.taskbar), options.only)
             print(f'all {check.count} checks passed', flush=True)
             return 0
         if options.back:
@@ -1216,7 +1965,7 @@ def inside(options):
                 closes_with_a_save(check, launch)
         wakes_from_the_taskbar(check, launch)
         refuses_with_a_stranger(check, launch)
-        keeps_running_without_room(check, launch)
+        says_when_it_leaves_little_room(check, launch)
         closes_with_a_save(check, launch)
         ends_with_a_signal(check, session, binaries)
         outlives_its_launch(check, session, binaries)
@@ -1229,14 +1978,24 @@ def inside(options):
         launch = goes_on_while_its_memory_moves(check, session, binaries)
         leaves_other_windows_alone(check, launch)
         closes_with_a_save(check, launch)
+        resumed_in_the_first_moment(check, session, binaries)
         outlives_its_script(check, session, binaries)
         ends_without_its_main_process(check, session, binaries)
+        is_stopped_through_a_wrapper(check, session, binaries)
         works_with_a_full_disk(check, session, binaries)
+        goes_where_settings_say(check, session, binaries)
+        is_let_alone_by_strangers(check, session, binaries)
+        is_read_back_before_it_goes_on(check, session, binaries)
+        is_free_while_it_is_read_back(check, session, binaries)
         is_found_without_its_record(check, session, binaries)
         refuses_what_it_must(check, session, binaries)
         never_sees_that_it_is_minimised(check, session, binaries)
+        gives_the_mouse_back(check, session, binaries)
+        keeps_its_memory(check, session, binaries)
+        goes_on_without_its_launch(check, session, binaries)
+        goes_on_though_an_older_ferestre_resumed_it(check, session, binaries)
         two_come_back_in_any_order(check, session, binaries)
-        a_game_that_does_not_cope_is_told(check, session, binaries)
+        is_not_told_when_asked_to_close(check, session, binaries)
         says_when_little_memory_is_left(check, session, binaries)
         is_suspended_from_the_bar(check, session, binaries)
         is_suspended_with_the_real_bar(check, session, binaries)
@@ -1248,8 +2007,9 @@ def inside(options):
         print(f'all {check.count} checks passed', flush=True)
         return 0
     except BaseException as error:
-        if options.window:
+        if options.window and not options.lost:
             suspend_window.screenshot(session, Path(options.window) / 'failed.png')
+            suspend_window.said_of_the_games(session)
         print(f'FAILED after {check.count} checks: {error!r}', flush=True)
         for log in ('run.log', 'manager.log'):
             if (root / log).exists():
@@ -1268,10 +2028,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--binaries', default='target/debug', help='where ferestre and ferestre-gui are')
     parser.add_argument('--window', metavar='DIR', help='test the window instead, with screenshots in DIR')
+    parser.add_argument('--close', metavar='DIR', help='test instead that Ferestre is closed and opened again with '
+                        'games suspended, with screenshots in DIR')
+    parser.add_argument('--images', metavar='OLD,NEW', help='with --close: these AppImages, the second of which '
+                        'replaces the first meanwhile')
+    parser.add_argument('--no-card', action='store_true', help='with --close: only games with graphics and normal '
+                        'memory that is out on the disk meanwhile, with a stand-in for the graphics driver. Only in '
+                        'a container: see docs/TESTING.md')
+    parser.add_argument('--taskbar', metavar='DIR', help="test instead the icons of games in Plasma's taskbar, with "
+                        'pictures of it in DIR')
     parser.add_argument('--back', action='store_true', help='test instead when the window comes to the front after a '
                         'game')
+    parser.add_argument('--cover', metavar='DIR', help='test instead what is on the screen meanwhile, with each frame '
+                        'of it in DIR')
+    parser.add_argument('--lost', action='store_true', help='test instead games that cannot go on, and are started '
+                        'again; with --window in the window')
+    parser.add_argument('--native', action='store_true', help='test instead games that are Linux programs, on their own '
+                        'and in a sandbox')
+    parser.add_argument('--mixed', action='store_true', help='test instead what happens in the middle of a suspend or '
+                        'a resume, with its picture on the screen and its memory in each place')
+    parser.add_argument('--large', action='store_true', help='test instead a game with 2.5 GB, which needs about 4 GB of '
+                        'free memory and swap')
+    parser.add_argument('--graphics', action='store_true', help='test instead the graphics memory of a game, on the '
+                        'real card (AMD); not while anybody plays')
+    parser.add_argument('--proton', metavar='DIR', help='with --graphics: only a Windows program, in this Proton')
+    parser.add_argument('--exe', metavar='FILE', help='that program: see suspend_graphics.py')
     parser.add_argument('--only', metavar='NAME,...', help='only these tests, by the names of their functions: those '
                         'that take no launch')
+    parser.add_argument('--room', action='store_true', help='with games in a private room, as those that are kept over '
+                        'a restart: ferestre-room must be beside ferestre')
     parser.add_argument('--keep', metavar='DIR', help='copy the logs there')
     parser.add_argument('--inside', help=argparse.SUPPRESS)
     options = parser.parse_args()

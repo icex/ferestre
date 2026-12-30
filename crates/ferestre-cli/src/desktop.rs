@@ -160,6 +160,8 @@ pub fn uninstall(id: &str, targets: &Targets) -> Result<Report> {
     {
         remove(&command, &mut report)?;
     }
+    let games = ferestre_core::taskbar::forget_all(&targets.data_dir);
+    report.removed.extend(games);
     // Deleting a running AppImage is safe: the mount keeps its own reference.
     let image = targets.image();
     if image.is_file() {

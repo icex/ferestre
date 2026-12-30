@@ -110,6 +110,19 @@ class Window:
                       for n in (node, self.frame))
         return box.height > 0 and box.y > 0 and box.y + box.height < frame.height
 
+    def bring_switch_into_view(self):
+        """What is above it can fill a small window."""
+        for _ in range(20):
+            node = self.switch()[0]
+            if self.is_in_view(node):
+                return node
+            box, frame = (n.get_component_iface().get_extents(s.Atspi.CoordType.WINDOW) for n in (node, self.frame))
+            bars = [bar.get_value_iface() for bar in s.find_all(self.frame, role="scroll bar")]
+            bar = max((bar for bar in bars if bar), key=lambda bar: bar.get_maximum_value())
+            bar.set_current_value(min(bar.get_current_value() + box.y - frame.height / 2, bar.get_maximum_value()))
+            time.sleep(.5)
+        raise s.Failure("the switch does not come into view")
+
     def key(self, keysym):
         s.Atspi.generate_keyboard_event(keysym, None, s.Atspi.KeySynthType.SYM)
 
@@ -243,7 +256,7 @@ def main():
         window = Window(home, program, **wayland)
         s.check(window.switch()[1], "one turned on earlier is on", window.frame)
         told = running_bar(home / "run/ferestre/bar")
-        s.press(window.switch()[0], window.process.pid)
+        s.press(window.bring_switch_into_view(), window.process.pid)
         until(lambda: "enabled = false" in saved(), "a click turns it off")
         until(lambda: told == [{"version": 1, "ask": "end-chat", "why": "turned-off"}],
               "and ends a call in the bar that runs")

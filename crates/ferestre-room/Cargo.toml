@@ -1,0 +1,27 @@
+[package]
+name = "ferestre-room"
+description = "Runs a game in a room of its own, and keeps it there over a restart"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Only for tests: what goes wrong with the graphics card can be chosen (`card::fail`).
+faults = ["ferestre-vram/faults"]
+
+[dependencies]
+anyhow.workspace = true
+ferestre-vram = { path = "../ferestre-vram" }
+libc.workspace = true
+# Encrypts the save, and tells whether a file has changed.
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+tempfile = "3"

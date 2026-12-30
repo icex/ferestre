@@ -41,6 +41,7 @@ pub mod desktop;
 pub mod hold;
 pub mod launch;
 pub mod layer_shell;
+pub mod native;
 pub mod next;
 pub mod overlay;
 pub mod pads;
@@ -49,6 +50,8 @@ pub mod social;
 pub mod start;
 pub mod trigger;
 pub mod xbox_page;
+
+pub use audio::is_windows_program;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -97,6 +100,11 @@ pub fn eligible(enabled: bool, options: &crate::launch::Options) -> bool {
 /// `scripts/game-session.py` says once it has chosen the display path.
 pub fn has_wayland_window(folder: &Path) -> bool {
     folder.join(WAYLAND_FILE).exists()
+}
+
+/// Whether the launch with this folder says which process its window is of.
+pub fn names_its_window(folder: &Path) -> bool {
+    std::fs::metadata(folder.join(WAYLAND_FILE)).is_ok_and(|file| file.len() > 0)
 }
 
 /// Whether process `pid`, which was given this launch's folder, shows the game
@@ -228,6 +236,10 @@ pub struct Launch {
     /// Seconds the game was suspended so far, which are not played time.
     #[serde(default)]
     pub away: u64,
+    /// Whether the game may be a Linux program, which the recipe's wrapper runs
+    /// in place of Wine: see [`native`]. Only then may one be the game.
+    #[serde(default)]
+    pub native: bool,
 }
 
 impl Launch {
@@ -572,6 +584,7 @@ mod tests {
             can_suspend: true,
             suspend_refusal: None,
             away: 0,
+            native: false,
         }
     }
 

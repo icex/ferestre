@@ -48,7 +48,12 @@ fi
 # mean they typed a command, so run the CLI. Desktop integrators rewrite a
 # .desktop `Exec=` to the AppImage's own path and drop the binary name, so this
 # dispatch -- not the desktop entry -- is what decides which one starts.
-if [ $# -eq 0 ] && [ -x "$APPDIR/usr/bin/ferestre-gui" ]; then
+# The options of the window (`ferestre-gui --help`) open it as well.
+case "${1:-}" in
+"" | --fullscreen | --windowed | --maximized | --page | --page=* | --play | --play=*) window=1 ;;
+*) window= ;;
+esac
+if [ -n "$window" ] && [ -x "$APPDIR/usr/bin/ferestre-gui" ]; then
     # The window links the host's libadwaita and GTK 4. Without them the
     # loader refuses it before it can show anything, and a click on the icon
     # does nothing at all. Say what is missing, on the desktop when we can.
@@ -61,6 +66,6 @@ if [ $# -eq 0 ] && [ -x "$APPDIR/usr/bin/ferestre-gui" ]; then
         fi
         exit 127
     fi
-    exec "$APPDIR/usr/bin/ferestre-gui"
+    exec "$APPDIR/usr/bin/ferestre-gui" "$@"
 fi
 exec "$APPDIR/usr/bin/ferestre" "$@"

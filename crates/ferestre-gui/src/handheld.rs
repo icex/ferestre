@@ -181,7 +181,11 @@ pub(super) fn install(
         };
         button.set_tooltip_text(Some(&format!("{label} (F11)")));
         button.update_property(&[gtk::accessible::Property::Label(label)]);
-        if let Err(error) = save_preference(ui, "fullscreen", fullscreen) {
+        let saved = match start::is_full_theirs(fullscreen) {
+            true => save_preference(ui, "fullscreen", fullscreen),
+            false => Ok(()),
+        };
+        if let Err(error) = saved {
             ui.toasts.add_toast(toast(format!(
                 "Could not save fullscreen preference: {error}"
             )));
@@ -200,8 +204,10 @@ pub(super) fn install(
             split.set_collapsed(true);
         }
     });
-    if read_preference(ui, "fullscreen") == Some(true) {
-        ui.window.fullscreen();
+    match start::opens(start::Screen::Full) {
+        Some(true) => start::show(&ui.window, start::Screen::Full),
+        None if read_preference(ui, "fullscreen") == Some(true) => ui.window.fullscreen(),
+        _ => {}
     }
 }
 

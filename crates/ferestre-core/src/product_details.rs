@@ -3,6 +3,7 @@
 //! Asked for when the page opens and not cached: ratings change, and nothing
 //! else in Ferestre needs it.
 
+use crate::trailers::{self, Trailer};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -37,6 +38,7 @@ pub type Row = (&'static str, String);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Details {
     pub description: String,
+    pub trailers: Vec<Trailer>,
     /// Image addresses with no size on them: the banner, then screenshots.
     pub pictures: Vec<String>,
     pub developer: String,
@@ -62,7 +64,10 @@ pub fn fetch(product_id: &str, market: &str, language: &str) -> Result<Details> 
     if !crate::recipe::is_store_product_id(product_id) {
         bail!("{product_id} is not a Store product");
     }
-    let url = crate::catalog::request_url(&[product_id.to_string()], market, language);
+    let mut url = crate::catalog::request_url(&[product_id.to_string()], market, language);
+    if let Some(store) = trailers::stand_in() {
+        url = url.replace(crate::catalog::ENDPOINT, &format!("{store}/products"));
+    }
     parse(&crate::http::get_text(&url)?)
 }
 
@@ -175,6 +180,7 @@ pub fn parse(json: &str) -> Result<Details> {
 
     Ok(Details {
         description,
+        trailers: trailers::parse(local),
         pictures: pictures(local),
         developer: text(&local["DeveloperName"]),
         publisher: text(&local["PublisherName"]),
@@ -384,7 +390,7 @@ fn pictures(local: &Value) -> Vec<String> {
             .filter(|i| text(&i["ImagePurpose"]) == purpose)
             .filter(|i| text(&i["ImagePositionInfo"]).starts_with(position))
             .map(|i| crate::catalog::absolute(&text(&i["Uri"])))
-            .filter(|uri| uri.starts_with("https://"))
+            .filter(|uri| trailers::is_web(uri))
             .collect()
     };
     let mut all: Vec<String> = ["TitledHeroArt", "SuperHeroArt", "Hero"]

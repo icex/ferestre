@@ -36,7 +36,15 @@ pub(super) fn install(
     // A full group of start-side controls would force the icon rail wider.
     // Use the same desktop layout at the start of the content header while
     // both panes are visible. Adwaita handles the other layouts itself.
-    let rail_controls = gtk::WindowControls::new(gtk::PackType::Start);
+    let rail_controls = gtk::Revealer::builder()
+        .child(&gtk::WindowControls::new(gtk::PackType::Start))
+        .transition_type(gtk::RevealerTransitionType::SlideRight)
+        .visible(false)
+        .build();
+    // Gone once it has closed: an empty one still has spacing beside it.
+    rail_controls.connect_child_revealed_notify(|controls| {
+        controls.set_visible(controls.is_child_revealed() || controls.reveals_child());
+    });
     content.pack_start(&rail_controls);
     let (weak_window, weak_split, weak_sidebar, weak_content, weak_rail_controls, weak_end) = (
         window.downgrade(),
@@ -71,11 +79,24 @@ pub(super) fn install(
         let layout = layout.as_deref().unwrap_or_default();
         let has_sidebar_controls = sidebar_has_controls(layout, collapsed, fullscreen);
         let moved = !collapsed && window.has_css_class("compact-sidebar") && has_sidebar_controls;
-        sidebar.set_visible(has_sidebar_controls && !moved);
+        // In the rail it keeps its height and shows nothing.
+        sidebar.set_visible(has_sidebar_controls);
         sidebar.set_show_start_title_buttons(!fullscreen);
         sidebar.set_show_end_title_buttons(!fullscreen);
         content.set_show_start_title_buttons(!fullscreen && !moved);
-        rail_controls.set_visible(moved);
+        let slide = if fold::moving() {
+            fold::LENGTH / 1000
+        } else {
+            0
+        };
+        rail_controls.set_transition_duration(slide as u32);
+        if moved {
+            rail_controls.set_visible(true);
+        }
+        rail_controls.set_reveal_child(moved);
+        if slide == 0 {
+            rail_controls.set_visible(moved);
+        }
         let right = layout.split_once(':').map_or("", |(_, right)| right);
         end_controls.set_visible(!fullscreen && has_buttons(right));
     });

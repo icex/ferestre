@@ -309,7 +309,8 @@ fn a_sign_out_closes_the_window_and_deletes_the_folder() {
     desk.open(None).unwrap();
     let folder = desk.state().join("xbox-page").join(PLAYER);
     std::fs::create_dir(desk.state().join("xbox-page").join(OTHER)).unwrap();
-    assert_eq!(users_of(&folder).len(), 1);
+    // Two for a moment, as it starts another program.
+    assert!(!users_of(&folder).is_empty());
     std::fs::write(folder.join("Cookies"), "secret").unwrap();
     forget(&desk.state(), Some(PLAYER)).unwrap();
     assert!(users_of(&folder).is_empty());

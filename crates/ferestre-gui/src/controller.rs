@@ -3,7 +3,7 @@
 //! `ferestre_core::bar::trigger` says when the Xbox button is this window's.
 use super::*;
 use ferestre_core::bar::is_open as bar_is_open;
-use ferestre_core::bar::pads::{Input, Pads, Sample};
+use ferestre_core::bar::pads::{self, Input, Pads, Sample};
 use ferestre_core::bar::trigger::{Owner, XboxButton};
 use std::time::{Duration, Instant};
 
@@ -321,7 +321,11 @@ fn navigation_buttons(ui: &Ui) -> Vec<gtk::Widget> {
         }
         recent = widget.next_sibling();
     }
-    for name in ["navigation-downloads", "navigation-settings"] {
+    for name in [
+        "navigation-downloads",
+        "navigation-fold",
+        "navigation-settings",
+    ] {
         if let Some(button) = named_widget(ui.window.upcast_ref(), name).filter(|b| b.is_visible())
         {
             items.push(button);
@@ -499,10 +503,7 @@ fn move_surface(root: &gtk::Widget, focus: Option<gtk::Widget>, action: Action) 
         }
         // A page with nothing more to focus that way is read by scrolling.
         (_, Some(page)) if matches!(action, Action::Up | Action::Down) => {
-            let adjustment = page.vadjustment();
-            let step = adjustment.page_size() * 0.6;
-            let step = if action == Action::Up { -step } else { step };
-            adjustment.set_value(adjustment.value() + step);
+            scroll_page(&page, action == Action::Down, 0.6);
         }
         _ => (),
     }
@@ -526,6 +527,39 @@ fn long_page(root: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
         child = widget.next_sibling();
     }
     None
+}
+/// Let the arrow keys read a dialog that is longer than the window, as the
+/// D-pad does: there is nothing in its text that could have the focus.
+pub(super) fn scroll_with_keys(dialog: &adw::Dialog) {
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(|keys, key, _, _| {
+        let action = match key {
+            gdk::Key::Up | gdk::Key::KP_Up => Action::Up,
+            gdk::Key::Down | gdk::Key::KP_Down => Action::Down,
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => Action::PageUp,
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => Action::PageDown,
+            _ => return glib::Propagation::Proceed,
+        };
+        let Some(dialog) = keys.widget().and_downcast::<adw::Dialog>() else {
+            return glib::Propagation::Proceed;
+        };
+        match action {
+            Action::Up | Action::Down => move_dialog(&dialog, action),
+            _ => {
+                if let Some(page) = long_page(dialog.upcast_ref()) {
+                    scroll_page(&page, action == Action::PageDown, 0.9);
+                }
+            }
+        }
+        glib::Propagation::Stop
+    });
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    dialog.add_controller(keys);
+}
+fn scroll_page(page: &gtk::ScrolledWindow, down: bool, part: f64) {
+    let adjustment = page.vadjustment();
+    let step = adjustment.page_size() * part;
+    adjustment.set_value(adjustment.value() + if down { step } else { -step });
 }
 fn move_dialog(dialog: &adw::Dialog, action: Action) {
     move_surface(dialog.upcast_ref(), dialog.focus(), action);
@@ -817,10 +851,16 @@ enum Action {
 #[derive(Default)]
 struct Mapper {
     previous: u16,
+    /// View or Menu went down, and acts at this time or when it is let go.
+    waiting: Option<(Action, Instant)>,
     direction: Option<Action>,
     repeat: Option<Instant>,
     repeats: u32,
 }
+/// View and Menu together are the in-game bar's: neither acts then.
+const PAIR: u16 = pads::VIEW | pads::MENU;
+/// How long one of them waits for the other.
+const TOGETHER: Duration = Duration::from_millis(200);
 impl Mapper {
     fn actions(&mut self, input: Input, now: Instant) -> Vec<Action> {
         let held = |button: u32| (input.buttons & (1u16 << button)) != 0u16;
@@ -831,11 +871,27 @@ impl Mapper {
             (3, Action::Search),
             (9, Action::Previous),
             (10, Action::Next),
-            (4, Action::Navigation),
-            (6, Action::Options),
         ] {
             if held(button) && self.previous & (1u16 << button) == 0u16 {
                 result.push(action);
+            }
+        }
+        let pair = input.buttons & PAIR;
+        let pressed = pair & !self.previous;
+        if pair == PAIR {
+            self.waiting = None;
+        } else if pressed != 0 {
+            let action = if pressed == pads::VIEW {
+                Action::Navigation
+            } else {
+                Action::Options
+            };
+            self.waiting = Some((action, now + TOGETHER));
+        }
+        if let Some((action, at)) = self.waiting {
+            if pair == 0 || now >= at {
+                result.push(action);
+                self.waiting = None;
             }
         }
         let direction = if held(11) || input.y < -18000 {
@@ -878,6 +934,7 @@ impl Mapper {
     }
     fn suppress(&mut self, input: Input) {
         self.previous = input.buttons;
+        self.waiting = None;
         self.direction = None;
         self.repeat = None;
     }
@@ -1256,8 +1313,8 @@ fn dispatch(ui: &Ui, action: Action) {
                         popover.child_focus(gtk::DirectionType::TabForward);
                     }
                 }
-            } else if !ui.friends.options() {
-                show_help(ui);
+            } else {
+                ui.friends.options();
             }
         }
         Action::Search
@@ -1529,7 +1586,6 @@ pub(super) fn install(ui: &Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferestre_core::bar::pads;
     #[test]
     fn rebuilding_tabs_restores_the_selected_section_and_preserves_game_controls() {
         assert_eq!(
@@ -1651,11 +1707,48 @@ mod tests {
                 buttons: 1 << button,
                 ..Default::default()
             };
-            assert_eq!(mapper.actions(input, now), vec![expected]);
+            assert!(mapper.actions(input, now).is_empty());
+            let let_go = now + Duration::from_millis(80);
+            assert_eq!(mapper.actions(Input::default(), let_go), vec![expected]);
+            // Held, it acts once by itself.
+            assert!(mapper.actions(input, now).is_empty());
+            assert_eq!(mapper.actions(input, now + TOGETHER), vec![expected]);
             assert!(mapper
                 .actions(input, now + Duration::from_secs(1))
                 .is_empty());
+            assert!(mapper
+                .actions(Input::default(), now + Duration::from_secs(2))
+                .is_empty());
         }
+    }
+    #[test]
+    fn view_and_menu_together_are_left_to_the_in_game_bar() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let held = |buttons| Input {
+            buttons,
+            ..Default::default()
+        };
+        for first in [pads::VIEW, pads::MENU, PAIR] {
+            for last in [pads::VIEW, pads::MENU, 0] {
+                let mut mapper = Mapper::default();
+                for (buttons, ms) in [(first, 0), (PAIR, 60), (PAIR, 900), (last, 950), (0, 2000)] {
+                    assert!(mapper.actions(held(buttons), at(ms)).is_empty());
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_suppressed_view_button_does_not_act_when_it_is_let_go() {
+        let now = Instant::now();
+        let view = Input {
+            buttons: pads::VIEW,
+            ..Default::default()
+        };
+        let mut mapper = Mapper::default();
+        mapper.actions(view, now);
+        mapper.suppress(view);
+        assert!(mapper.actions(Input::default(), now).is_empty());
     }
     #[test]
     fn every_controller_has_navigation_edges_of_its_own() {

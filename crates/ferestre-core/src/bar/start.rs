@@ -101,7 +101,7 @@ pub fn passed_on(name: &OsStr) -> bool {
 
 /// `value` without what lies in `mount`, entry by entry for a list like PATH.
 /// `None` when nothing is left.
-pub(super) fn outside(value: OsString, mount: &Path) -> Option<OsString> {
+pub(crate) fn outside(value: OsString, mount: &Path) -> Option<OsString> {
     let inside = |entry: &[u8]| Path::new(OsStr::from_bytes(entry)).starts_with(mount);
     if !value.as_bytes().split(|b| *b == b':').any(inside) {
         return Some(value);
@@ -159,7 +159,7 @@ impl Program {
     }
 
     /// The program as a child of this process.
-    pub(super) fn command(&self, env: impl Iterator<Item = (OsString, OsString)>) -> Command {
+    pub(crate) fn command(&self, env: impl Iterator<Item = (OsString, OsString)>) -> Command {
         let mut command = Self::plain(self.path.as_os_str(), self.environment(env));
         command.args(&self.args);
         if let Ok(log) = self.open_log() {

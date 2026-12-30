@@ -31,7 +31,7 @@ while IFS= read -r path; do
             rust=true gui=true bar=true sources=true ;;
     esac
     case "$path" in
-        crates/*|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml)
+        crates/*|native/card-notes/*|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml)
             rust=true gui=true ;;
     esac
     case "$path" in
@@ -39,13 +39,13 @@ while IFS= read -r path; do
         # tests read titles/ through the GUI.
         tests/gui_*.py|tests/controller_driver.py|tests/test_gui_actions.py|\
         tests/run_wayland_gui.py|tests/wayland_focus.py|tests/fake_packagekit.py|\
-        tests/fake_shortcuts_portal.py|\
+        tests/fake_shortcuts_portal.py|tests/fake_session_end.py|\
         tests/run_gui_ci.py|tests/gui_ci.json|tests/fixtures/*|titles/*)
             gui=true ;;
     esac
     case "$path" in
         # What the in-game bar has outside the workspace.
-        crates/ferestre-chat/*|native/*|packaging/layer-shell/*|\
+        crates/ferestre-chat/*|native/*|packaging/layer-shell/*|packaging/criu/*|\
         tests/run-frames-layer-tests.py|tests/frames_*.c)
             bar=true ;;
     esac

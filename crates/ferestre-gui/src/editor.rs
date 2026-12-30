@@ -462,6 +462,8 @@ pub struct Setup {
     pub runtimes: Runtimes,
     /// The neural rendering tab's content.
     pub neural: gtk::Widget,
+    /// Wine's settings and winetricks, for the prefix and runtime as saved.
+    pub wine_tools: crate::wine_tools_ui::Group,
     /// The tab to open on; the first one unless named.
     pub tab: Option<&'static str>,
 }
@@ -481,6 +483,7 @@ pub fn present(
         titles_dir,
         runtimes,
         neural,
+        wine_tools,
         tab,
     } = setup;
     let draft = Draft::from_recipe(&recipe);
@@ -561,6 +564,7 @@ pub fn present(
     let stack = gtk::Stack::builder().vexpand(true).build();
     let page = adw::PreferencesPage::new();
     page.add(&identity);
+    page.add(&wine_tools.widget);
     stack.add_titled(&page, Some("general"), "General");
 
     let runtime_entries = Rc::new(runtimes.entries());
@@ -613,6 +617,30 @@ pub fn present(
                 control.describe_for(runtime.as_deref());
             }
         });
+    }
+    {
+        // The tools use what is saved, so not while the page says otherwise.
+        let tools = wine_tools.state;
+        let saved = draft.prefix_dir.clone();
+        let look = {
+            let (tools, runtime) = (tools.clone(), runtime_row.downgrade());
+            let prefix = prefix_dir.downgrade();
+            move || {
+                let runtime = runtime.upgrade().map(|row| row.selected());
+                let prefix = prefix.upgrade().map(|row| row.text());
+                tools.set_unsaved(
+                    runtime.is_some_and(|runtime| runtime != first_runtime)
+                        || prefix.is_some_and(|prefix| prefix.trim() != saved),
+                );
+            }
+        };
+        let look = Rc::new(look);
+        runtime_row.connect_selected_notify(glib::clone!(
+            #[strong]
+            look,
+            move |_| look()
+        ));
+        prefix_dir.connect_changed(move |_| look());
     }
     let switcher = gtk::StackSwitcher::builder()
         .stack(&stack)
@@ -669,15 +697,18 @@ pub fn present(
     toolbar.set_content(Some(toasts.widget()));
     dialog.set_child(Some(&toolbar));
 
-    {
-        let dialog = dialog.clone();
-        cancel.connect_clicked(move |_| {
+    // These three buttons are in the dialog: one that held it would keep it, and
+    // all its rows, after it closes.
+    cancel.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
             dialog.close();
-        });
-    }
+        }
+    ));
 
     {
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         let toasts = toasts.clone();
         let titles_dir = titles_dir.clone();
         let name = recipe.borrow().title.name.clone();
@@ -716,7 +747,9 @@ pub fn present(
                 match Recipe::reset_in(&product_id, &titles_dir) {
                     Ok(_) => {
                         on_reset();
-                        dialog.close();
+                        if let Some(dialog) = dialog.upgrade() {
+                            dialog.close();
+                        }
                     }
                     Err(e) => toasts.add_toast(crate::toast(format!("Could not reset: {e}"))),
                 }
@@ -726,7 +759,7 @@ pub fn present(
     }
 
     save.connect_clicked(glib::clone!(
-        #[strong]
+        #[weak]
         dialog,
         #[strong]
         recipe,

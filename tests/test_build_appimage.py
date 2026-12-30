@@ -146,9 +146,16 @@ class InGameBarTests(Builds):
         for name in ('libgtk4-layer-shell.so.0', 'libgtk-layer-shell.so.0', 'SOURCES.txt',
                      'gtk-layer-shell-LICENSE_LGPL.txt'):
             (self.libraries / name).write_text(name)
+        self.room = executable(root / 'made/ferestre-room', 'keeps games')
+        self.criu = root / 'made/criu'
+        self.criu.mkdir()
+        executable(self.criu / 'criu', 'CRIU')
+        for name in ('COPYING', 'SOURCES.txt', 'criu.patch', 'wine.c'):
+            (self.criu / name).write_text('GNU GENERAL PUBLIC LICENSE' if name == 'COPYING' else name)
         self.parts = dict(FERESTRE_OVERLAY_BIN=self.overlay, FERESTRE_CHAT_BIN=self.chat,
                           FERESTRE_BAR_LAYER_DIR=self.layer,
-                          FERESTRE_LAYER_SHELL_DIR=self.libraries)
+                          FERESTRE_LAYER_SHELL_DIR=self.libraries,
+                          FERESTRE_ROOM_BIN=self.room, FERESTRE_CRIU_DIR=self.criu)
 
     def pack(self, **changed):
         """The AppDir of a build with the parts, and what the build said."""
@@ -168,9 +175,13 @@ class InGameBarTests(Builds):
         appdir, said = self.pack()
         self.assertNotIn('-- no ', said)
         # Each is started from beside the one before.
-        for name in ('ferestre', 'ferestre-overlay', 'ferestre-chat', 'ferestre-chat-view'):
+        for name in ('ferestre', 'ferestre-overlay', 'ferestre-chat', 'ferestre-chat-view', 'ferestre-room'):
             self.assertTrue(os.access(appdir / 'usr/bin' / name, os.X_OK), name)
         tree = appdir / 'usr/lib/ferestre'
+        # See CRIU in suspend/restart.rs. Its licence asks for the rest.
+        self.assertTrue(os.access(tree / 'criu/criu', os.X_OK))
+        self.assertEqual(sorted(p.name for p in (tree / 'criu').iterdir()),
+                         ['COPYING', 'SOURCES.txt', 'criu', 'criu.patch', 'wine.c'])
         # Beside the scripts: see layer_dir in ferestre-cli and layer_shell.rs.
         self.assertTrue((tree / 'scripts').is_dir())
         manifests = sorted((tree / 'bar-layer/share/vulkan/implicit_layer.d').iterdir())
@@ -195,7 +206,7 @@ class InGameBarTests(Builds):
         self.assertIn('this AppImage has no in-game bar', said)
         # Its parts are of no use without it.
         self.assertEqual(sorted(p.name for p in (appdir / 'usr/bin').iterdir()),
-                         ['ferestre', 'ferestre-gui'])
+                         ['ferestre', 'ferestre-gui', 'ferestre-room'])
         for name in ('bar-layer', 'layer-shell'):
             self.assertFalse((appdir / 'usr/lib/ferestre' / name).exists(), name)
 
@@ -204,7 +215,11 @@ class InGameBarTests(Builds):
         for text in ('the in-game bar has no chat', 'shows no frame rate', "needs the system's"):
             self.assertIn(text, said)
         self.assertEqual(sorted(p.name for p in (appdir / 'usr/bin').iterdir()),
-                         ['ferestre', 'ferestre-gui', 'ferestre-overlay'])
+                         ['ferestre', 'ferestre-gui', 'ferestre-overlay', 'ferestre-room'])
+
+        appdir, said = self.pack(FERESTRE_CRIU_DIR='none')
+        self.assertIn('keeps no suspended game over a restart', said)
+        self.assertFalse((appdir / 'usr/bin/ferestre-room').exists())
 
         shutil.rmtree(self.layer / 'lib32')
         (self.layer / 'share/vulkan/implicit_layer.d/ferestre_frames_32.json').unlink()
@@ -219,6 +234,10 @@ class InGameBarTests(Builds):
         self.view.rename(self.root / 'made/elsewhere')
         self.refuse('no executable ferestre-chat-view beside')
         (self.root / 'made/elsewhere').rename(self.view)
+
+        (self.criu / 'COPYING').write_text('another licence')
+        self.refuse('only with its licence')
+        (self.criu / 'COPYING').write_text('GNU GENERAL PUBLIC LICENSE')
 
         (self.libraries / 'libgtk-layer-shell.so.0').unlink()
         self.refuse('there is no libgtk-layer-shell.so.0')

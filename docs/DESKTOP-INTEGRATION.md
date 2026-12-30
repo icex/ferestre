@@ -32,6 +32,9 @@ HDR-capable displays running in SDR are treated as SDR.
   3840x1080 and 5120x1440) when they fit the monitor. This allows practical
   rendering resolutions on an 8K ultrawide display. Runtime CI exercises the
   public Windows display API against a private headless output.
+- With **Keep suspended games after a restart** on, a game gets a native Wayland window
+  without automatic HDR, unless its own settings choose a display path: see
+  [Suspend games](SUSPEND-GAMES.md#after-a-restart).
 - Gamescope remains an experimental, explicit choice with `FERESTRE_GAMESCOPE=1`.
   Retail Forza testing found unusable scaling/progression in that path. An
   existing Gamescope session is never nested again.
@@ -78,6 +81,23 @@ rates. Older runtimes need this runtime update for the correction.
 GPU memory budgets are not overridden. A game's available DXGI budget can be
 smaller than the GPU's physical VRAM because the driver accounts for other
 allocations and memory pressure.
+
+## A game's icon in the taskbar
+
+On KDE Plasma each game that Ferestre starts has its own entry in the taskbar, with its name.
+It shows the icon of the game's window. If the window has none, it shows the picture that
+Ferestre has of the game: its icon, or the middle of its cover. That takes a few seconds the first
+time. A suspended game keeps its icon, and one that you pin to the taskbar starts from there.
+
+For this Ferestre writes `io.github.icex.ferestre.game.<ID>.desktop` in
+`~/.local/share/applications` when a game starts, and its picture and what it notes of the games in
+`~/.local/share/ferestre/taskbar`. No menu and no search shows these entries. They go when the
+game is removed from Ferestre, and with `--uninstall`. An entry that you made yourself for the
+game's program is used instead, and is never changed. A `BAMF_DESKTOP_FILE_HINT` in the game's launch
+settings also goes first.
+
+Games that Steam or the Epic Games Launcher starts, and the Flatpak, are left as they are. So is
+GNOME, which shows a general icon for a game without a menu entry of its own.
 
 ## After a game
 

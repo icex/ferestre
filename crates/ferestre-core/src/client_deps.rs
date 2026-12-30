@@ -119,6 +119,26 @@ impl Family {
         }
     }
 
+    /// What GStreamer needs to play a trailer, H.264 with AAC in MP4: Ubuntu
+    /// and Arch leave out a part of it. Fedora's come with its desktops, but
+    /// for the real decoder, whose place an empty one keeps until it is asked
+    /// for or the system is updated.
+    pub fn video_packages(self) -> Option<&'static str> {
+        match self {
+            Family::Debian => Some("gstreamer1.0-plugins-good gstreamer1.0-libav"),
+            Family::Fedora => Some(
+                "gstreamer1-plugins-good gstreamer1-plugins-bad-free \
+                 gstreamer1-plugin-openh264 gstreamer1-plugin-libav openh264",
+            ),
+            Family::FedoraAtomic => Some(
+                "gstreamer1-plugins-good gstreamer1-plugins-bad-free \
+                 gstreamer1-plugin-openh264 gstreamer1-plugin-libav",
+            ),
+            Family::Arch => Some("gst-plugins-good gst-libav"),
+            Family::Suse | Family::SteamOs => None,
+        }
+    }
+
     pub fn install_command(self, package: &str) -> Option<String> {
         let manager = match self {
             Family::Debian => "sudo apt install",

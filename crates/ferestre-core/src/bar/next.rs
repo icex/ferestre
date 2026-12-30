@@ -107,11 +107,11 @@ fn wait_until_aside(games: &Games, product_id: &str, limit: Duration) -> Result<
         let Some(game) = games.find(product_id) else {
             return Ok(());
         };
-        if game.state == State::Suspended || Instant::now() >= by {
+        if game.state == State::Suspended || game.is_moving() || Instant::now() >= by {
             return match games.finish_suspend(&game.record.id) {
                 Ok(true) => Ok(()),
                 _ if games.find(product_id).is_none() => Ok(()),
-                // Its window came back, or too little memory was free.
+                // Its window came back, or it took too long.
                 _ => Err(NoRoom::NotSuspended),
             };
         }
@@ -135,15 +135,21 @@ pub fn play(paths: &Paths, product_id: &str) -> std::io::Result<()> {
     if !is_store_product_id(product_id) && !local::is_local_id(product_id) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let program = window(paths, product_id)?;
+    start_ferestre(paths, &["bar", "play", product_id])
+}
+
+/// Start `ferestre` with `args`, apart from this process and for as long as it
+/// takes, with the desktop session's environment.
+pub(crate) fn start_ferestre(paths: &Paths, args: &[&str]) -> std::io::Result<()> {
+    let program = ferestre(paths, args)?;
     let unit = format!("app-{APP_ID}@{}.service", super::launch::new_id()?);
     let manager = OsStr::new("systemd-run");
     start(&program, manager, &unit, std::env::vars_os().collect())
 }
 
-/// `ferestre bar play`, from the AppImage where this runs from one: this
-/// process, and with it this mount, may go long before the window does.
-fn window(paths: &Paths, product_id: &str) -> std::io::Result<Program> {
+/// `ferestre`, from the AppImage where this runs from one: this process, and
+/// with it this mount, may go long before that one does.
+fn ferestre(paths: &Paths, args: &[&str]) -> std::io::Result<Program> {
     let own = std::env::current_exe()?.with_file_name("ferestre");
     let var = |name| paths.var(name).map(OsStr::new);
     let path = steam::shortcut_program(var("APPIMAGE"), var("APPDIR"), &own);
@@ -152,7 +158,7 @@ fn window(paths: &Paths, product_id: &str) -> std::io::Result<Program> {
             .then(|| paths.var("APPDIR").map(PathBuf::from))
             .flatten(),
         path,
-        args: vec!["bar".into(), "play".into(), product_id.into()],
+        args: args.iter().map(|arg| arg.to_string()).collect(),
         log: paths.state_dir().join("overlay.log"),
         as_service: true,
     })
@@ -331,7 +337,9 @@ time.sleep(float(sys.argv[5]))
             name: "Fixture".into(),
             prefix: run.path().join("pfx"),
             player: None,
+            native: false,
             refused: Some("It runs.".into()),
+            room: None,
         };
         let _running = crate::suspend::Launch::begin(games.clone(), details).unwrap();
         let waited = wait_until_aside(&games, id, limit);

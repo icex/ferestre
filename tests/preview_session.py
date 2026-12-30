@@ -261,9 +261,12 @@ class Trial:
 
     def the_counter(self):
         [file] = (self.runtime / 'ferestre/bar').glob('*/frames')
-        before = file.read_bytes()
-        time.sleep(1)
-        check('the frame counter counts', file.read_bytes() != before)
+        # A picture can take seconds where the processor draws and is busy.
+        before, end = file.read_bytes(), time.monotonic() + 20
+        while file.read_bytes() == before and time.monotonic() < end:
+            time.sleep(0.2)
+        took = f'{time.monotonic() - end + 20:.1f} s'
+        check('the frame counter counts', file.read_bytes() != before, took)
         layers = {path for pid, _ in processes('wine64-preloader') for path in loaded(pid, 'libferestre_frames')}
         check("the game has the image's layer, from the launch's mount and not from the bar's", len(layers) == 1
               and any(path.endswith('/usr/lib/ferestre/bar-layer/lib64/libferestre_frames.so') for path in layers)

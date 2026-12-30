@@ -25,10 +25,10 @@ above the page and looks through your library and Game Pass.
 
 The sidebar has Home, Game Pass and My Library, then the titles played recently,
 last played first, with a status line: Downloading N%, Paused, Queued, Update
-ready, Running, Playable with issues, Menus only, Does not run, or Unavailable
+ready, Running, Suspended, Playable with issues, Menus only, Does not run, or Unavailable
 to this account. While the install queue has work, a Downloads button with a
-thin progress bar appears in it. **Compact sidebar** in **Settings → Appearance**
-or the account menu turns the sidebar into a 64-pixel rail with count badges,
+thin progress bar appears in it. The arrow above Settings, or **Compact sidebar**
+in **Settings → Appearance** or the account menu, turns the sidebar into a 64-pixel rail with count badges,
 square game artwork and tooltips. Games started by this window appear first
 while active, and a green bar marks running games. Ferestre remembers the
 compact and fullscreen settings. The account button opens a menu: a card with your name and
@@ -66,13 +66,15 @@ A/cross select the response, while B/circle cancels. Stop also works during
 startup, and force stop during shutdown requires another confirmation. Failed launches and game
 exits return the card to Play; other running games retain their own state.
 
-Play never starts a second copy. When a title is already running in its prefix,
-started from a Steam shortcut, the command line or a copy that never closed,
-Play asks instead: Leave It Running, Close It, or Close and Start Again. Leave
-It Running is the default. Closing asks the game to quit and ends it if it has
+Play never starts a second copy. Pressing a game that runs, in the sidebar for
+example, brings it to the front, and a suspended one is resumed first. When a
+title is already running in its prefix, started from a Steam shortcut, the
+command line or a copy that never closed, Play asks instead: Return to Game,
+Leave It Running, Close It, or Close and Start Again. Return to Game is the
+default. Closing asks the game to quit and ends it if it has
 not after 15 seconds, so unsaved progress may be lost; when the runtime cannot
 ask, the dialog says the game will be ended at once. Without a runtime to close
-it with, only Leave It Running is offered. While a close runs, Play on that
+it with, only the first two are offered. While a close runs, Play on that
 title says it is closing and asks you to press Play again once it has closed.
 
 Edit launch settings opens the title's recipe editor. Settings Ferestre and its
@@ -132,6 +134,22 @@ cards fit at 1280×720 and 1280×800. Controls grow to 48 logical pixels, with
 larger captions and controller hints. Enter/Exit fullscreen in the header, F11,
 or Fullscreen in navigation switches modes. The choice is remembered for the
 next launch; Exit fullscreen remains available by touch.
+
+### Open the window from a command
+
+These go after `ferestre.AppImage`, or after `ferestre-gui` if Ferestre came as a package:
+
+| Option | What it does |
+|---|---|
+| `--fullscreen` | Opens in full screen, for a TV, a controller or a handheld |
+| `--windowed` | Opens as a normal window |
+| `--maximized` | Opens maximized |
+| `--page PAGE` | Opens on `home`, `game-pass`, `library`, `installed`, `beyond-xbox`, `updates`, `downloads`, `friends` or `settings` |
+| `--play ID` | Plays an installed game, by its product id |
+
+They can be combined, as in `ferestre.AppImage --fullscreen --page installed`. The first three
+count for that time only: a start without them opens the window as you left it. If Ferestre is
+open already, its window does what is asked for.
 
 ## Queue and pause
 

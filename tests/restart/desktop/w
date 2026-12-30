@@ -1,0 +1,4 @@
+#!/bin/bash
+# In the lab container: w NAME USER CMD...
+n=$1 u=$2; shift 2; case $n in kde*) port=2224;; gnome*) port=2225;; esac
+exec timeout ${TO:-600} ssh -q -i /s/vm/key -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=4 -o LogLevel=ERROR $u@127.0.0.1 "$@"
