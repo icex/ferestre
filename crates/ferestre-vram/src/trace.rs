@@ -1259,13 +1259,20 @@ mod tests {
                 offset: at * 37 % (MANY - 1) * 4096,
             })
             .collect();
-        let lines = || {
+        let shared = || {
             let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
             let wanted = |it: &&str| it.contains(" rw-s ") || it.contains(" r--s ");
             maps.lines()
                 .filter(wanted)
                 .map(String::from)
                 .collect::<Vec<_>>()
+        };
+        // The C library can have a file of its own mapped like that.
+        let before = shared();
+        let lines = || {
+            let mut all = shared();
+            all.retain(|it| !before.contains(it));
+            all
         };
         let is_there = |all: &[Piece]| {
             let lines = lines();
