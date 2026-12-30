@@ -43,6 +43,8 @@ pub enum Action {
     /// had not written yet, and saves are the whole reason people run these
     /// titles here rather than buying them again somewhere else.
     Stop,
+    /// Suspended, whoever started it. Pressing it lets the title go on.
+    Suspended,
     /// This window is downloading it right now.
     ///
     /// Its own state because the alternatives both lie. A directory appears the
@@ -65,9 +67,15 @@ impl Action {
             Action::Adopt => "Set up",
             Action::Content => "Installed",
             Action::Stop => "Stop",
+            Action::Suspended => "Resume",
             Action::Installing => "Installing..",
             Action::Blocked(_) => "Play",
         }
+    }
+
+    /// Whether the title is running, or suspended.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Action::Stop | Action::Suspended)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -91,11 +99,12 @@ impl Action {
             // The client chooses verified resume or incremental reuse from the
             // existing destination; both use the same install entry point.
             Action::Install | Action::Resume | Action::Update => Some(["install", product_id]),
-            // Both are handled by the window rather than by a command: `Adopt`
+            // All are handled by the window rather than by a command: `Adopt`
             // opens the editor, `Stop` signals a process this window started.
             Action::Adopt
             | Action::Content
             | Action::Stop
+            | Action::Suspended
             | Action::Installing
             | Action::Blocked(_) => None,
         }

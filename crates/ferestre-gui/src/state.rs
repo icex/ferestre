@@ -143,6 +143,8 @@ pub struct Model {
     /// can have been installed before Ferestre existed, or live in a
     /// human-named directory.
     pub installed_products: BTreeMap<String, PathBuf>,
+    /// The launches of games that can be suspended, running or not.
+    pub launches: Vec<ferestre_core::suspend::Game>,
 
     /// Fetched, not loaded: these survive a rebuild.
     pub ownership: Ownership,
@@ -533,7 +535,12 @@ impl Model {
                 )
             })
             .unwrap_or_default();
+        let launches = paths
+            .as_ref()
+            .map(|paths| ferestre_core::suspend::Games::of(paths).all())
+            .unwrap_or_default();
         Model {
+            launches,
             roles,
             roles_error,
             profiles: None,
@@ -1478,6 +1485,7 @@ mod tests {
     fn model_at(root: &Path) -> Model {
         let paths = paths_at(root);
         Model {
+            launches: Vec::new(),
             roles: None,
             roles_error: None,
             profiles: None,

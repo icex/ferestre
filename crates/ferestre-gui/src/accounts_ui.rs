@@ -369,6 +369,9 @@ fn add_account(ui: &Ui) {
 }
 
 fn confirm_logout(ui: &Ui, parent: &adw::Window, id: String, label: &str) {
+    if suspend_ui::stops_sign_out(ui, Some(&id)) {
+        return;
+    }
     if parent.visible_dialog().is_some() || *ui.closing.borrow() {
         return;
     }

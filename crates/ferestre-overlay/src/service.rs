@@ -238,9 +238,14 @@ impl Workers {
 
     fn read_games(&self) {
         let (running, send) = (self.overlay.launches(), self.send.clone());
+        let current = self.current.borrow().clone();
         std::thread::spawn(move || {
+            let front = running
+                .iter()
+                .find(|launch| Some(&launch.id) == current.as_ref());
             let update = Update {
                 games: Some(games::read(&running)),
+                aside: front.map(games::aside),
                 ..Update::default()
             };
             tell(&send, update);
@@ -248,22 +253,22 @@ impl Workers {
     }
 
     /// One at a time: two would start two games.
-    fn play_instead(&self, launch: &Launch, product: String, other: String) {
-        let (id, game) = (launch.id.clone(), launch.name.clone());
+    fn play_instead(&self, launch: &Launch, product: String, other: String, suspend: bool) {
+        let launch = launch.clone();
         let (overlay, send) = (self.overlay.clone(), self.send.clone());
         let changing = self.changing.clone();
         let change = std::thread::spawn(move || {
             let changed = if changing.swap(true, Ordering::SeqCst) {
                 Err(games::Stays::Busy)
             } else {
-                let changed = games::change(&overlay, &id, &product);
+                let changed = games::change(&overlay, &launch, &product, suspend);
                 changing.store(false, Ordering::SeqCst);
                 changed
             };
             if let Err(stays) = changed {
                 let _ = send.unbounded_send(Control::News(News::Stays(games::Outcome {
-                    launch: id,
-                    game,
+                    launch: launch.id,
+                    game: launch.name,
                     other,
                     stays,
                 })));
@@ -271,6 +276,11 @@ impl Workers {
         });
         // This process may be told to end with the game that closes.
         self.ending.borrow_mut().push(change);
+    }
+
+    /// Whether one game is to make room for another right now.
+    pub fn is_changing(&self) -> bool {
+        self.changing.load(Ordering::SeqCst)
     }
 
     /// Whom Friends is about while the bar is about this game.
@@ -829,9 +839,18 @@ impl Sources for Workers {
                 }
             }
             Request::Stop => self.stop(),
-            Request::PlayInstead { product_id, name } => {
+            Request::Suspend => {
+                if let Some(id) = &*self.current.borrow() {
+                    self.overlay.request_suspend(id);
+                }
+            }
+            Request::PlayInstead {
+                product_id,
+                name,
+                suspend,
+            } => {
                 if let Some(game) = game {
-                    self.play_instead(&game.launch, product_id, name);
+                    self.play_instead(&game.launch, product_id, name, suspend);
                 }
             }
         }
@@ -874,7 +893,7 @@ pub fn end(bar: &Rc<Bar>, workers: Option<&Rc<Workers>>) {
 pub fn restart(bar: &Rc<Bar>, workers: &Rc<Workers>, backend: Option<&str>) {
     use std::os::unix::process::CommandExt;
     // That would forget which game comes next.
-    if workers.changing.load(Ordering::SeqCst) {
+    if workers.is_changing() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {

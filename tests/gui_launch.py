@@ -185,7 +185,7 @@ def main():
             s.check(not any('Starting game' in t for t in s.texts(card(0))),'running tile removes its spinner')
             tile=card(0).get_component_iface().get_extents(s.Atspi.CoordType.WINDOW)
             layer=wait(lambda _: (node:=card(0)) and next(iter(s.find_all(node,name='Running overlay')),None),'full-card running layer').get_component_iface().get_extents(s.Atspi.CoordType.WINDOW)
-            s.check(abs(layer.width-tile.width)<=4 and abs(layer.height-tile.height)<=4 and bool(button(0,'Resume') and button(0,'Stop')),'running card has a full-card overlay with separate Resume and Stop controls')
+            s.check(abs(layer.width-tile.width)<=4 and abs(layer.height-tile.height)<=4 and bool(button(0,'Return to game') and button(0,'Stop')),'running card has a full-card overlay with separate Return to game and Stop controls')
             s.check(caption(1,'starting'),'another game remains starting independently')
             (h/f'fail-{ids[1]}').touch();wait(lambda _:button(1,'Play'),'failed launch returns to Play')
             s.decline_report(app,'the failed launch to offer a report')

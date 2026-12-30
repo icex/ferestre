@@ -22,6 +22,7 @@ mod details_ui;
 mod editor;
 mod effects;
 mod endless;
+mod focus_return;
 mod folder_picker;
 mod friends_ui;
 mod handheld;
@@ -43,6 +44,7 @@ mod queue_ui;
 mod sidebar;
 mod state;
 mod stop;
+mod suspend_ui;
 mod text_input;
 mod textures;
 mod window_activation;
@@ -490,6 +492,7 @@ struct Ui {
     /// The height of the text under a tile's cover.
     tile_text: Rc<Cell<i32>>,
     launch_show: launch_show::Show,
+    front: Rc<focus_return::Front>,
     launch_animation: Rc<RefCell<Option<adw::TimedAnimation>>>,
     tile: Rc<Cell<page_fit::Fit>>,
     account_button: gtk::Button,
@@ -510,8 +513,10 @@ struct Ui {
     keep_open: gtk::Button,
     closing: Rc<RefCell<bool>>,
     close_dialog_open: Rc<RefCell<bool>>,
-    /// Closing was confirmed with titles still running.
-    close_while_running: Rc<Cell<bool>>,
+    /// The desktop closes everything, and asks about it itself.
+    signing_out: Rc<Cell<bool>>,
+    /// What a close does to the games was confirmed, for the next one only.
+    close_confirmed: Rc<Cell<bool>>,
     download_control: Rc<RefCell<Option<cancel::DownloadControl>>>,
     /// Product ids whose name has been looked up, so a lookup that came back
     /// with nothing is not repeated on every redraw.
@@ -555,6 +560,8 @@ struct Ui {
     /// waits for that to finish: a copy started meanwhile would be in the
     /// prefix the close is ending.
     closing_titles: Rc<RefCell<std::collections::BTreeSet<String>>>,
+    /// The title that the window is changing to: see `suspend_ui::begin_change`.
+    change: Rc<RefCell<Option<String>>>,
     /// Each running launch's stop channel, through which an image view asks
     /// a title in its namespaces to close (see [`stop::Channel`]).
     running_channels: Rc<RefCell<BTreeMap<String, std::sync::Arc<stop::Channel>>>>,
@@ -963,6 +970,7 @@ fn build_ui(app: &adw::Application) {
         controller_family: Rc::new(Cell::new(controller::Family::default())),
         controller_connected: Rc::new(Cell::new(false)),
         controller_in_use: Rc::new(Cell::new(false)),
+        front: Rc::default(),
         refocus: Rc::default(),
         refocus_pending: Rc::default(),
         last_game_focus: Rc::new(RefCell::new(None)),
@@ -1014,11 +1022,13 @@ fn build_ui(app: &adw::Application) {
         keep_open: keep_open.clone(),
         closing: Rc::new(RefCell::new(false)),
         close_dialog_open: Rc::new(RefCell::new(false)),
-        close_while_running: Rc::new(Cell::new(false)),
+        signing_out: Rc::default(),
+        close_confirmed: Rc::new(Cell::new(false)),
         download_control: Rc::new(RefCell::new(None)),
         running: Rc::new(RefCell::new(BTreeMap::new())),
         running_servers: Rc::new(RefCell::new(BTreeMap::new())),
         closing_titles: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
+        change: Rc::default(),
         running_channels: Rc::new(RefCell::new(BTreeMap::new())),
         asked_names: Rc::new(RefCell::new(std::collections::BTreeSet::new())),
         artwork: Rc::new(RefCell::new(artwork::Queue::default())),
@@ -1121,6 +1131,7 @@ fn build_ui(app: &adw::Application) {
         ui,
         move |_| request_close(&ui)
     ));
+    focus_return::install(&ui, app);
     keep_open.connect_clicked(glib::clone!(
         #[strong]
         ui,
@@ -1273,6 +1284,7 @@ fn build_ui(app: &adw::Application) {
     }
     window.present();
     bar_ui::announce(&ui);
+    suspend_ui::follow(&ui);
     play::install(&ui);
     controller::install(&ui);
     app_updates::refresh(&ui, false);
@@ -2008,6 +2020,7 @@ fn render_runtime(ui: &Ui, page: &gtk::Box) {
     if let Some(paths) = model.paths.clone() {
         drop(model);
         page.append(&bar_ui::settings_group(ui, &paths));
+        page.append(&suspend_ui::settings_group(ui, &paths));
         page.append(&neural_ui::settings_group(ui, &paths));
     }
 }
@@ -2257,6 +2270,20 @@ fn draw_list(
             } else {
                 format!("{details}  ·  {state}")
             };
+        }
+        if let Some(game) = suspend_ui::of_row(model, row) {
+            row.action = Action::Suspended;
+            let mut parts: Vec<_> = row
+                .subtitle
+                .split("  ·  ")
+                .filter(|s| !s.is_empty() && !matches!(*s, "running" | "starting" | "stopping"))
+                .map(str::to_string)
+                .collect();
+            parts.push(suspend_ui::since(game));
+            parts.push(
+                "lost at a restart, shutdown or sign-out, and when you close Ferestre".into(),
+            );
+            row.subtitle = parts.join("  ·  ");
         }
     }
     let unsupported = rows.iter().filter(|row| row.unsupported).count();
@@ -3550,7 +3577,9 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
     }
     let launching =
         row.action == Action::Stop && row.subtitle.split("  ·  ").any(|s| s == "starting");
-    let state = if row.action == Action::Stop {
+    let state = if row.action == Action::Suspended {
+        "Suspended"
+    } else if row.action == Action::Stop {
         if launching {
             "Starting…"
         } else if row.subtitle.split("  ·  ").any(|s| s == "stopping") {
@@ -3565,14 +3594,14 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
     };
     let size = description
         .subtitle()
-        .filter(|_| row.action != Action::Stop)
+        .filter(|_| !row.action.is_live())
         .and_then(|text| {
             text.split("  ·  ")
                 .find(|part| part.contains(" download") || part.contains("on disk"))
                 .map(str::to_owned)
         });
     let state = size.map_or_else(|| state.to_string(), |size| format!("{state} · {size}"));
-    let state = if row.action == Action::Stop {
+    let state = if row.action.is_live() {
         state
     } else if let Some(reason) = &row.unavailable {
         reason.clone()
@@ -3594,7 +3623,7 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
     status.update_property(&[gtk::accessible::Property::Label(
         description.subtitle().as_deref().unwrap_or_default(),
     )]);
-    if row.action == Action::Stop && !launching {
+    if row.action.is_live() && !launching {
         status.add_css_class("game-running");
     }
     text.append(&status);
@@ -3605,12 +3634,14 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
     }
     let surface = gtk::Overlay::new();
     surface.set_child(Some(&body));
-    if row.action == Action::Stop {
+    if row.action.is_live() {
         let stopping = row.subtitle.split("  ·  ").any(|s| s == "stopping");
         let state = if launching {
             "Starting…"
         } else if stopping {
             "Stopping…"
+        } else if row.action == Action::Suspended {
+            "Suspended"
         } else {
             "Running"
         };
@@ -3641,7 +3672,11 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
                 "Stopping game"
             }));
         } else {
-            let icon = gtk::Image::from_icon_name("media-playback-start-symbolic");
+            let icon = gtk::Image::from_icon_name(if row.action == Action::Stop {
+                "media-playback-start-symbolic"
+            } else {
+                "media-playback-pause-symbolic"
+            });
             icon.set_pixel_size(48);
             center.append(&icon);
         }
@@ -3674,7 +3709,7 @@ fn game_card(ui: &Ui, row: &LibraryRow, tile: page_fit::Tile) -> adw::Clamp {
         surface.add_overlay(&layer);
     }
     let overlay = gtk::Overlay::new();
-    if row.action == Action::Stop {
+    if row.action.is_live() {
         surface.add_css_class("game-tile");
         surface.set_accessible_role(gtk::AccessibleRole::Group);
         surface.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -3927,6 +3962,18 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             Box::new(move || spawn_title(&ui, &id, &name)),
         );
     }
+    if row.action == Action::Stop {
+        let (child, _) = row.install_as.clone().unwrap_or_default();
+        let mut ids = [&row.product_id, &child].into_iter();
+        if let Some(id) = ids.find(|id| suspend_ui::can_suspend(ui, id)).cloned() {
+            let (ui, name) = (ui.clone(), row.name.clone());
+            item(
+                "media-playback-pause-symbolic",
+                "Suspend",
+                Box::new(move || suspend_ui::suspend_title(&ui, &id, &name)),
+            );
+        }
+    }
     if row.action == Action::Install && row.action.is_enabled() {
         let (id, name) = row
             .install_as
@@ -4118,20 +4165,20 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
                 .get(&running_id.to_ascii_uppercase())
                 .is_some_and(|launch| launch.ready);
             if ready {
-                let resume = gtk::Button::with_label("Resume");
+                let resume = gtk::Button::with_label("Return to game");
                 resume.set_widget_name(&format!("game-{}-primary", row.product_id));
                 resume.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "{} · Resume",
+                    "{} · Return to game",
                     row.name
                 ))]);
                 resume.add_css_class("suggested-action");
                 resume.set_tooltip_text(Some("Return to the running game's window"));
                 let (resume_ui, id, name) = (ui.clone(), running_id.clone(), row.name.clone());
-                resume.connect_clicked(move |_| window_activation::resume(&resume_ui, &id, &name));
+                resume.connect_clicked(move |_| suspend_ui::return_to(&resume_ui, &id, &name));
                 actions.append(&resume);
                 ui.game_actions
                     .borrow_mut()
-                    .insert(row.product_id.clone(), "Resume".into());
+                    .insert(row.product_id.clone(), "Return to game".into());
                 button.set_widget_name(&format!("game-{}-stop", row.product_id));
             }
             button.set_label(if asked { "Force Stop" } else { "Stop" });
@@ -4149,6 +4196,44 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
                 ui,
                 move |_| confirm_stop_title(&ui, &product_id, &name)
             ));
+        }
+        Action::Suspended => {
+            let id = suspend_ui::of_row(&ui.model.borrow(), row).map_or_else(
+                || row.product_id.clone(),
+                |game| game.record.product_id.clone(),
+            );
+            button.set_tooltip_text(Some("Let the game go on where it was"));
+            button.update_property(&[gtk::accessible::Property::Label(&format!(
+                "{} · Resume",
+                row.name
+            ))]);
+            button.connect_clicked(glib::clone!(
+                #[strong]
+                ui,
+                #[strong]
+                id,
+                move |_| suspend_ui::resume_title(&ui, &id)
+            ));
+            let end = gtk::Button::builder()
+                .label("End game")
+                .valign(gtk::Align::Center)
+                .css_classes(["destructive-action"])
+                .build();
+            end.set_widget_name(&format!("game-{}-end", row.product_id));
+            end.update_property(&[gtk::accessible::Property::Label(&format!(
+                "{} · End game",
+                row.name
+            ))]);
+            let name = row.name.clone();
+            end.connect_clicked(glib::clone!(
+                #[strong]
+                ui,
+                move |_| suspend_ui::confirm_end(&ui, &id, &name)
+            ));
+            actions.append(&button);
+            actions.append(&end);
+            action_row.set_activatable_widget(Some(&button));
+            return (action_row, actions, details_of_row);
         }
         action => {
             let args: Vec<String> = action
@@ -4553,6 +4638,9 @@ fn open_link(widget: &impl IsA<gtk::Widget>, url: &str) {
 /// words: nothing will launch afterwards until somebody signs in again. A
 /// launch needs a licence, and a licence needs a token.
 fn confirm_sign_out(ui: &Ui) {
+    if suspend_ui::stops_sign_out(ui, None) {
+        return;
+    }
     let dialog = adw::AlertDialog::new(
         Some("Sign out?"),
         Some(
@@ -4746,6 +4834,10 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
     let key = product_id.to_ascii_uppercase();
     // A second `ferestre run` in the same prefix would replace the first in
     // the window's records, and the first could no longer be stopped.
+    if suspend_ui::suspended(&ui.model.borrow(), product_id).is_some() {
+        suspend_ui::resume_title(ui, product_id);
+        return;
+    }
     if ui.running.borrow().contains_key(&key) {
         ui.toasts
             .add_toast(toast(format!("{name} is already running")));
@@ -4777,51 +4869,58 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
             return;
         }
     }
+    suspend_ui::before_start(ui, product_id, name);
+}
+
+/// Why the accounts do not let a title start now.
+fn account_refusal(model: &Model, product_id: &str) -> Option<String> {
+    let recipe = model.recipe_for(product_id);
+    let roles = model.roles.as_ref()?;
+    if !model::launch_uses_accounts(recipe) {
+        return None;
+    }
+    let Some(profiles) = &model.profiles else {
+        return Some(
+            "Account identities are still loading. Open Accounts to check them.".to_string(),
+        );
+    };
+    if let Err(error) = roles.selected(profiles) {
+        return Some(error.to_string());
+    }
+    if !roles.split() {
+        return None;
+    }
+    let shares = recipe
+        .and_then(|recipe| model.launch_runtime(recipe).ok())
+        .is_some_and(|runtime| runtime.provides(accounts::CAPABILITY));
+    model::account_sharing_refusal(recipe.is_some(), shares).map(|refusal| refusal.to_string())
+}
+
+/// Whether the accounts let a title start now, and say why not.
+fn accounts_allow(ui: &Ui, product_id: &str) -> bool {
+    let refusal = account_refusal(&ui.model.borrow(), product_id);
+    if let Some(refusal) = &refusal {
+        suspend_ui::tell(ui, refusal);
+    }
+    refusal.is_none()
+}
+
+/// Start a title that nothing is in the way of. Returns whether it runs.
+fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
+    let key = product_id.to_ascii_uppercase();
+    if ui.running.borrow().contains_key(&key) {
+        // Meanwhile, while the player was asked.
+        return true;
+    }
+    if !accounts_allow(ui, product_id) {
+        return false;
+    }
     // A local game has no licence, no Xbox saves and no presence: none of
     // the account machinery applies to it.
     let uses_accounts = model::launch_uses_accounts(ui.model.borrow().recipe_for(product_id));
     let (roles, server, state_dir) = {
         let model = ui.model.borrow();
         let roles = model.roles.as_ref().filter(|_| uses_accounts);
-        if let Some(roles) = roles {
-            let result = model
-                .profiles
-                .as_ref()
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "Account identities are still loading. Open Accounts to check them."
-                    )
-                })
-                .and_then(|profiles| roles.selected(profiles));
-            if let Err(error) = result {
-                ui.toasts.add_toast(
-                    adw::Toast::builder()
-                        .title(error.to_string())
-                        .use_markup(false)
-                        .priority(adw::ToastPriority::High)
-                        .timeout(15)
-                        .build(),
-                );
-                return;
-            }
-            if roles.split() {
-                let recipe = model.recipe_for(product_id);
-                let shares = recipe
-                    .and_then(|recipe| model.launch_runtime(recipe).ok())
-                    .is_some_and(|runtime| runtime.provides(accounts::CAPABILITY));
-                if let Some(refusal) = model::account_sharing_refusal(recipe.is_some(), shares) {
-                    ui.toasts.add_toast(
-                        adw::Toast::builder()
-                            .title(refusal)
-                            .use_markup(false)
-                            .priority(adw::ToastPriority::High)
-                            .timeout(15)
-                            .build(),
-                    );
-                    return;
-                }
-            }
-        }
         (
             roles.cloned(),
             model
@@ -4885,7 +4984,7 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
         Err(e) => {
             ui.toasts
                 .add_toast(toast(format!("{}: {e}", program.display())));
-            return;
+            return false;
         }
     };
 
@@ -4915,6 +5014,7 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
             ui.running_channels.borrow_mut().remove(&key);
         }
     }
+    focus_return::follow(ui);
     if uses_accounts {
         presence_ui::launch_started(ui, &key, pgid);
     }
@@ -4972,10 +5072,13 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
         let status = gio::spawn_blocking(move || {
             let status = child.wait();
             finished.store(true, std::sync::atomic::Ordering::Release);
-            let reason = output
-                .map(|path| state::tail_lines(&path, 64))
-                .and_then(|lines| model::launch_failure(&lines));
-            (status, reason)
+            let lines = output.map(|path| state::tail_lines(&path, 64));
+            let lost = lines
+                .as_ref()
+                .and_then(|lines| ferestre_core::suspend::ended_text(lines))
+                .map(str::to_string);
+            let reason = lines.and_then(|lines| model::launch_failure(&lines));
+            (status, reason, lost)
         })
         .await;
         let stopped = ui
@@ -4998,14 +5101,19 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
         }
         ui.model.borrow().forget_probes();
         render(&ui);
+        if suspend_ui::still_there(&ui, &key, &name) {
+            return;
+        }
         match status {
-            Ok((Ok(status), _)) if status.success() => {}
+            Ok((Ok(status), ..)) if status.success() => {}
+            // No crash of the game's.
+            Ok((Ok(_), _, Some(text))) => suspend_ui::tell(&ui, &text),
             // Asked to stop, and it did: the exit status says how it was
             // ended, not that anything went wrong.
-            Ok((Ok(_), _)) if stopped => {
+            Ok((Ok(_), ..)) if stopped => {
                 ui.toasts.add_toast(toast(format!("{name} closed")));
             }
-            Ok((Ok(status), reason)) => {
+            Ok((Ok(status), reason, _)) => {
                 if reason.as_deref().is_some_and(model::is_licence_refusal) {
                     ui.model.borrow_mut().refused.insert(key.clone());
                     render(&ui);
@@ -5054,6 +5162,7 @@ fn spawn_title(ui: &Ui, product_id: &str, name: &str) {
                 .add_toast(toast(format!("{name}: could not be waited on"))),
         }
     });
+    true
 }
 
 /// Confirm the exact launch, so an old dialog cannot stop a replacement game.
@@ -5779,6 +5888,9 @@ fn resume_download(ui: &Ui, product_id: &str, name: &str) {
 
 /// Updates use the installed folder; choosing a library is only for new installs.
 fn update_download(ui: &Ui, product_id: &str, name: &str) {
+    if suspend_ui::in_the_way(ui, product_id, name) {
+        return;
+    }
     if *ui.closing.borrow() {
         return;
     }
@@ -5803,6 +5915,9 @@ fn update_download(ui: &Ui, product_id: &str, name: &str) {
 
 /// Ask before a new download, and say where it is going.
 fn confirm_install(ui: &Ui, product_id: &str, name: &str) {
+    if suspend_ui::in_the_way(ui, product_id, name) {
+        return;
+    }
     if *ui.closing.borrow()
         || (ui.busy.borrow().is_some() && ui.download.current.borrow().is_none())
     {
@@ -5988,6 +6103,9 @@ fn confirm_install(ui: &Ui, product_id: &str, name: &str) {
 /// Sizes are measured off the window's thread: walking a large title on a
 /// cold disk froze the window before the question even appeared.
 fn confirm_remove(ui: &Ui, product_id: &str, name: &str) {
+    if suspend_ui::in_the_way(ui, product_id, name) {
+        return;
+    }
     if ui.busy.borrow().is_some() || *ui.closing.borrow() {
         report_busy(ui);
         return;
@@ -6146,6 +6264,9 @@ fn confirm_remove(ui: &Ui, product_id: &str, name: &str) {
 /// folder of its own: nothing is deleted, and the only thing offered is to
 /// forget the record and leave every file where it is.
 fn confirm_forget_library(ui: &Ui, product_id: &str, name: &str, dir: &Path, why: &str) {
+    if suspend_ui::in_the_way(ui, product_id, name) {
+        return;
+    }
     let dialog = adw::AlertDialog::new(
         Some(&format!("Forget {name}?")),
         Some(&format!(
@@ -6184,6 +6305,9 @@ fn confirm_forget_library(ui: &Ui, product_id: &str, name: &str, dir: &Path, why
 /// Remove a local game from the library. Its folder and its prefix are named
 /// and kept: Ferestre did not put them there, and only the recipe goes.
 fn confirm_forget_local(ui: &Ui, product_id: &str, name: &str) {
+    if suspend_ui::in_the_way(ui, product_id, name) {
+        return;
+    }
     let (dir, prefix) = {
         let model = ui.model.borrow();
         let found = model.paths.as_ref().zip(model.recipe_for(product_id));
@@ -6786,71 +6910,156 @@ fn report_busy(ui: &Ui) {
     ui.toasts.add_toast(toast(&message));
 }
 
+/// What the player is asked about the games when the window closes.
+#[derive(PartialEq)]
+struct AtClose {
+    text: String,
+    /// The launches that end with the window.
+    ended: Vec<String>,
+}
+
 /// Closing while a title runs is allowed -- the title is its own process and
 /// keeps running -- but it is said first, because the window then cannot stop
-/// it, and a window opened later does not know it is running.
-fn confirm_close_while_running(ui: &Ui) -> glib::Propagation {
-    let running: Vec<String> = ui.running.borrow().keys().cloned().collect();
-    if running.is_empty() || ui.close_while_running.get() {
+/// it, and a window opened later does not know it is running. Suspended
+/// games are ended, because nothing else shows that they are there.
+fn at_close(ui: &Ui) -> Option<AtClose> {
+    if ui.signing_out.get() {
+        return None;
+    }
+    let model = ui.model.borrow();
+    let (ended, text) = suspend_ui::ended_by_closing(&model.launches).unzip();
+    let running = ui.running.borrow();
+    let names: Vec<String> = running
+        .keys()
+        .filter(|key| suspend_ui::suspended(&model, key).is_none())
+        .map(|key| {
+            model
+                .catalog
+                .get(key)
+                .map(|p| p.name.clone())
+                .or_else(|| model.recipe_for(key).map(|r| r.title.name.clone()))
+                .unwrap_or_else(|| key.clone())
+        })
+        .collect();
+    let running = match names.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "{one} is still running. It keeps running after the window closes, but it can \
+             then only be stopped from the game itself."
+        )),
+        many => Some(format!(
+            "{} are still running. They keep running after the window closes, but they can \
+             then only be stopped from the games themselves.",
+            many.join(", ")
+        )),
+    };
+    let text: Vec<String> = running.into_iter().chain(text).collect();
+    (!text.is_empty()).then(|| AtClose {
+        text: text.join("\n\n"),
+        ended: ended.unwrap_or_default(),
+    })
+}
+
+fn confirm_close(ui: &Ui) -> glib::Propagation {
+    suspend_ui::refresh(ui);
+    if at_close(ui).is_none() {
         return glib::Propagation::Proceed;
     }
     if ui.close_dialog_open.replace(true) {
         return glib::Propagation::Stop;
     }
-    let names: Vec<String> = {
-        let model = ui.model.borrow();
-        running
-            .iter()
-            .map(|key| {
-                model
-                    .catalog
-                    .get(key)
-                    .map(|p| p.name.clone())
-                    .or_else(|| model.recipe_for(key).map(|r| r.title.name.clone()))
-                    .unwrap_or_else(|| key.clone())
-            })
-            .collect()
-    };
-    let body = match names.as_slice() {
-        [one] => format!(
-            "{one} is still running. It keeps running after the window closes, but it can \
-             then only be stopped from the game itself."
-        ),
-        many => format!(
-            "{} are still running. They keep running after the window closes, but they can \
-             then only be stopped from the games themselves.",
-            many.join(", ")
-        ),
-    };
-    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), Some(&body));
-    dialog.add_response("cancel", "Keep Open");
-    dialog.add_response("close", "Close");
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    let window = ui.window.clone();
     let ui = ui.clone();
-    dialog.connect_response(None, move |_, response| {
+    glib::spawn_future_local(async move {
+        let close = may_close(&ui).await;
         *ui.close_dialog_open.borrow_mut() = false;
-        if response == "close" {
-            ui.close_while_running.set(true);
+        if close {
+            ui.close_confirmed.set(true);
             ui.window.close();
-        } else if *ui.closing.borrow() {
+        } else if ui.closing.replace(false) {
             // A close that waited for a task, and then for this answer.
-            *ui.closing.borrow_mut() = false;
             show_activity(&ui);
         }
     });
-    dialog.present(Some(&window));
     glib::Propagation::Stop
 }
 
-fn request_close(ui: &Ui) -> glib::Propagation {
-    let Some(what) = ui.busy.borrow().clone() else {
-        return confirm_close_while_running(ui);
-    };
-    if !*ui.wait_on_close.borrow() && ui.download_control.borrow().is_none() {
-        return confirm_close_while_running(ui);
+/// Ask about the games, as they are once nothing is being suspended, and end
+/// the suspended ones. If another one is suspended by then, ask again.
+async fn may_close(ui: &Ui) -> bool {
+    let mut agreed: Option<Vec<String>> = None;
+    loop {
+        suspend_ui::settled(ui).await;
+        let Some(now) = at_close(ui) else {
+            return true;
+        };
+        if agreed.is_some_and(|ids| now.ended.iter().all(|id| ids.contains(id))) {
+            return suspend_ui::end_to_close(ui, now.ended).await;
+        }
+        agreed = ask_to_close(ui, now).await;
+        if agreed.is_none() {
+            return false;
+        }
     }
+}
+
+/// Returns the launches that the player agreed to end. The question follows the
+/// games, and goes away with the last one: at a sign-out the desktop closes
+/// them too.
+async fn ask_to_close(ui: &Ui, now: AtClose) -> Option<Vec<String>> {
+    let dialog = adw::AlertDialog::new(Some("Close Ferestre?"), None);
+    dialog.add_responses(&[("cancel", "Keep Open"), ("close", "Close")]);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let show = |dialog: &adw::AlertDialog, now: &AtClose| {
+        dialog.set_body(&now.text);
+        let (label, appearance) = match now.ended.len() {
+            0 => ("Close", adw::ResponseAppearance::Default),
+            1 => ("End Game and Close", adw::ResponseAppearance::Destructive),
+            _ => ("End Games and Close", adw::ResponseAppearance::Destructive),
+        };
+        dialog.set_response_label("close", label);
+        dialog.set_response_appearance("close", appearance);
+    };
+    show(&dialog, &now);
+    let shown = Rc::new(RefCell::new(Some(now)));
+    let follow = glib::spawn_future_local(glib::clone!(
+        #[strong]
+        ui,
+        #[strong]
+        shown,
+        #[strong]
+        dialog,
+        async move {
+            while shown.borrow().is_some() {
+                glib::timeout_future(std::time::Duration::from_millis(300)).await;
+                let now = at_close(&ui);
+                match &now {
+                    Some(now) if shown.borrow().as_ref() != Some(now) => show(&dialog, now),
+                    Some(_) => continue,
+                    None => {}
+                }
+                shown.replace(now);
+            }
+            dialog.force_close();
+        }
+    ));
+    let answer = dialog.choose_future(&ui.window).await;
+    follow.abort();
+    match shown.take() {
+        Some(now) => (answer == "close").then_some(now.ended),
+        None => Some(Vec::new()),
+    }
+}
+
+fn request_close(ui: &Ui) -> glib::Propagation {
+    let confirmed = ui.close_confirmed.replace(false);
+    let holds = *ui.wait_on_close.borrow() || ui.download_control.borrow().is_some();
+    let Some(what) = ui.busy.borrow().clone().filter(|_| holds) else {
+        return match confirmed {
+            true => glib::Propagation::Proceed,
+            false => confirm_close(ui),
+        };
+    };
     if *ui.closing.borrow() || ui.close_dialog_open.replace(true) {
         return glib::Propagation::Stop;
     }
@@ -7603,6 +7812,9 @@ fn preload_gamepass_art(ui: &Ui) {
 /// Validate the selected library in the CLI, off the UI thread, before offering
 /// Move. The CLI repeats the check under the title lock when the move starts.
 fn choose_move(ui: &Ui, product_id: &str, name: &str) {
+    if suspend_ui::in_the_way(ui, product_id, name) {
+        return;
+    }
     if ui.busy.borrow().is_some() {
         report_busy(ui);
         return;
@@ -7754,6 +7966,7 @@ mod catalog_regressions {
 
     fn fixture() -> Model {
         Model {
+            launches: Vec::new(),
             roles: None,
             roles_error: None,
             profiles: None,

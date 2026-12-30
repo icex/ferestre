@@ -330,7 +330,8 @@ fn run() -> Result<()> {
                     for update in workers.iter().flat_map(|all| all.look_at_accounts()) {
                         bar.update(update);
                     }
-                    if idle.is_over(!bar.is_without_games(), Instant::now()) {
+                    let changes = workers.as_ref().is_some_and(|all| all.is_changing());
+                    if idle.is_over(changes || !bar.is_without_games(), Instant::now()) {
                         emit(json!({"event": "idle"}));
                         break;
                     }

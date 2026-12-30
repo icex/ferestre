@@ -148,6 +148,159 @@ class PrivateOutputTests(unittest.TestCase):
         self.assertEqual(private_out.private_dir(str(shared / "out"), "unused"), shared / "out")
 
 
+class SuspendToolTests(unittest.TestCase):
+    """headless-suspend.py runs what is in its folder and serves any command on
+    a socket there, and the folder is under /var/tmp. No session is started:
+    the tests stop where it would be, and `do` talks to a socket of theirs."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="ferestre-suspend-tool-", dir="/var/tmp")
+        self.addCleanup(directory.cleanup)
+        self.top = Path(directory.name)
+        self.root = self.top / "session"
+        with mock.patch.object(sys, "path", list(sys.path)):
+            self.tool = load(TOOLS / "headless-suspend.py", "headless_suspend", dict(os.environ))
+
+    def start(self):
+        """`start` up to the session. Raises SystemExit if it is refused."""
+        class Started(Exception):
+            pass
+        nothing = mock.Mock(return_value=None)
+        with mock.patch.object(self.tool.suspend_session, "missing", nothing), \
+                mock.patch.object(self.tool, "keyring_problem", nothing), \
+                mock.patch.object(self.tool, "strangers", nothing), \
+                mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}), \
+                mock.patch.object(self.tool.subprocess, "Popen", side_effect=Started), \
+                mock.patch.object(sys, "argv", ["headless-suspend.py", "start", str(self.root),
+                                                "--client", str(self.client())]):
+            try:
+                self.tool.main()
+            except Started:
+                return
+        self.fail("it did not get to the session")
+
+    def client(self):
+        client = self.top / "real-client"
+        client.mkdir(exist_ok=True)
+        (client / "xodus-cli").touch()
+        return client
+
+    def make(self, mode=0o700):
+        self.root.mkdir()
+        self.root.chmod(mode)
+
+    def refused(self, call, why):
+        with self.assertRaises(SystemExit) as refusal:
+            call()
+        self.assertIn(why, str(refusal.exception))
+
+    def verbs(self):
+        """`do` and `stop`, one after the other."""
+        for words in (["do", str(self.root), "sh", "true"], ["stop", str(self.root)]):
+            with mock.patch.object(sys, "argv", ["headless-suspend.py", *words]):
+                yield self.tool.main
+
+    def verbs_refused(self, why):
+        for verb in self.verbs():
+            with mock.patch.object(socket, "socket", side_effect=AssertionError("it was about to connect")):
+                self.refused(verb, why)
+
+    def refused_by_all(self, why):
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(self.root / "control"))
+        self.verbs_refused(why)
+        self.refused(self.start, why)
+        self.assertTrue(os.path.lexists(self.root / "control"), "something in there was changed")
+
+    def test_a_folder_is_made_for_this_user_only_and_used_again(self):
+        for _ in range(2):
+            self.start()
+            self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
+            for name in ("home", "games", "client", "shots"):
+                (self.root / name).mkdir(mode=0o700, exist_ok=True)
+
+    def test_a_folder_others_can_open_is_refused(self):
+        self.make(0o755)
+        self.refused_by_all("open to other users (mode 755)")
+
+    def test_a_folder_others_can_write_is_refused(self):
+        self.make(0o777)
+        self.refused_by_all("other users can write to it")
+
+    def test_a_folder_of_someone_else_is_refused(self):
+        self.make()
+        with mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.refused_by_all("belongs to uid")
+
+    def test_a_link_is_refused_though_it_leads_to_a_folder_of_ours(self):
+        (self.top / "real").mkdir(mode=0o700)
+        self.root.symlink_to(self.top / "real")
+        self.refused_by_all("symbolic link")
+
+    def test_a_folder_that_others_can_move_is_refused(self):
+        shared = self.top / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        self.root = shared / "session"
+        self.make()
+        self.refused_by_all("other users can write to")
+
+    def test_what_is_used_again_in_it_is_held_to_the_same(self):
+        for name in ("home", "games", "client", "shots"):
+            with self.subTest(name=name):
+                self.root = self.top / f"with-{name}"
+                self.make()
+                (self.root / name).mkdir()
+                (self.root / name).chmod(0o755)
+                self.refused_by_all("open to other users")
+                (self.root / name).rmdir()
+                (self.root / name).symlink_to(self.top)
+                (self.root / "control").unlink()
+                self.refused_by_all("symbolic link")
+
+    def test_only_a_socket_of_ours_is_asked(self):
+        self.make()
+        elsewhere = self.top / "theirs"
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(elsewhere))
+        (self.root / "control").symlink_to(elsewhere)
+        self.verbs_refused("not a socket of this user")
+
+    def test_a_verb_reaches_the_session(self):
+        self.make()
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(self.root / "control"))
+            listener.listen()
+            listener.settimeout(10)
+            asked = []
+
+            def answer():
+                link = listener.accept()[0]
+                with link, link.makefile("rw") as talk:
+                    asked.append(talk.readline())
+                    talk.write("done\n")
+            thread = threading.Thread(target=answer)
+            thread.start()
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                for verb in self.verbs():
+                    verb()
+                    break
+            thread.join(10)
+        self.assertEqual((asked, said.getvalue()), (['["sh", "true"]\n'], "done\n"))
+
+    def test_the_tests_logs_and_pictures_do_not_go_where_others_can_write(self):
+        self.make(0o777)
+        session = self.tool.suspend_session
+        for name in ("keep", "window"):
+            options = mock.Mock(keep=None, window=None, only=None, binaries="unused")
+            setattr(options, name, str(self.root))
+            with self.subTest(name=name), mock.patch.object(session, "missing", return_value=None), \
+                    mock.patch.object(session.subprocess, "call", return_value=0) as call, \
+                    mock.patch.object(session.subprocess, "run"), mock.patch.object(sys, "path", list(sys.path)):
+                self.refused(lambda: session.outside(options), "other users can write to it")
+                call.assert_not_called()
+
+
 class DesktopDriverTests(unittest.TestCase):
     """The drivers only decide their output directory and their bot at import
     time and in _find_bot; nothing below launches anything."""

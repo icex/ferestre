@@ -673,7 +673,7 @@ class Test:
         # Moving there is still something the game must not see. Closing the
         # panel ends that, so what follows is only the key or button.
         if how == 'resume':
-            self.point(*self.to_pointer(opened['buttons']['Resume']))
+            self.point(*self.to_pointer(opened['buttons']['Back to game']))
         elif how == 'outside':
             x, y = self.to_pointer(opened['panel'])
             output = next(o for o in self.session.outputs if o[0] <= x < o[0] + o[2])
@@ -683,7 +683,7 @@ class Test:
         if how == 'escape':
             self.tap('esc')
         elif how == 'enter':
-            # Performance, Audio, Games, Session, and Resume at the start of the bar.
+            # Performance, Audio, Games, Session, and Back to game at the start of the bar.
             for _ in range(4):
                 self.tap('left')
             self.tap('enter')

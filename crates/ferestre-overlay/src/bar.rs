@@ -383,6 +383,9 @@ impl Bar {
                 player: None,
                 capabilities: options.capabilities.clone(),
                 can_stop: false,
+                can_suspend: false,
+                suspend_refusal: None,
+                away: 0,
             };
             bar.enter(dir, launch);
         }
@@ -614,7 +617,7 @@ impl Bar {
             Act::ResetPlaces => self.ui.reset_places(),
             Act::Menu => self.ui.menu(),
             Act::AskStop => self.ui.ask_stop(),
-            Act::GoTo(product) => self.go_to(&product),
+            Act::GoTo(product, suspend) => self.go_to(&product, suspend),
             Act::Mute(on) => self.tell_chat(ToChat::Mute { on }),
             Act::HangUp => self.tell_chat(ToChat::HangUp),
             Act::RestartChat => {
@@ -1084,6 +1087,7 @@ impl Bar {
             "panel": place(&home),
             "buttons": buttons,
             "widgets": widgets,
+            "suspend": self.ui.suspend_button().map(|button| place(&button)),
         }));
     }
 
@@ -2532,6 +2536,11 @@ impl Bar {
             WidgetExt::display(&self.window).sync();
             self.offer_focus(game.id);
         }
+        // The launch minimises the game now. To ask for it again would bring it
+        // back in the middle of that, and it would not be suspended.
+        if reason == "suspend" {
+            return;
+        }
         // Xbox's page is about to come up and has the focus then.
         let wait = if reason == "page" {
             PAGE_COMES
@@ -2547,8 +2556,8 @@ impl Bar {
         }
     }
 
-    /// To another game that runs.
-    fn go_to(self: &Rc<Self>, product: &str) {
+    /// To another game that runs. This one goes on if it cannot be suspended.
+    fn go_to(self: &Rc<Self>, product: &str, suspend: bool) {
         let dir = match &self.links.games {
             Games::One(_) => None,
             Games::Registered(overlay) => {
@@ -2560,6 +2569,9 @@ impl Bar {
         match dir.and_then(|dir| self.lookup.window_of(&dir)) {
             Some(window) => {
                 self.next.set(Some(window));
+                if suspend {
+                    self.links.sources.request(Request::Suspend);
+                }
                 self.request_close("other-game");
             }
             None => self.ui.games.has_no_window(product),

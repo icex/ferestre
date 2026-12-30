@@ -10,13 +10,45 @@ use super::start::Program;
 use super::*;
 use crate::paths::Paths;
 use crate::recipe::is_store_product_id;
+use crate::suspend::{Games, State, MOVES_WITHIN};
 use crate::{deadline, detached, local, running, steam};
 use std::ffi::{OsStr, OsString};
 
 /// How long a game gets to save and close before nothing is started.
 pub const MAKE_ROOM: Duration = Duration::from_secs(30);
+/// How long the running game may take to stand still, after its bar has closed.
+pub const SET_ASIDE: Duration = Duration::from_secs(20);
 /// How long the service manager may take to start the window.
 const MANAGER_ANSWER: Duration = Duration::from_secs(5);
+
+/// How long after the bar has begun to change the game the next one may take to
+/// be asked for: until the first one stands still and its memory is out, and a
+/// minute more for the window to open.
+const CHANGES_WITHIN: Duration =
+    Duration::from_secs(SET_ASIDE.as_secs() + MOVES_WITHIN.as_secs() + 60);
+
+fn change_file(paths: &Paths) -> PathBuf {
+    paths.state_dir().join("next-game")
+}
+
+/// Another game is about to take this one's place, so that Ferestre's window
+/// does not come to the front between the two.
+pub fn begin_change(paths: &Paths) {
+    if let Err(error) = std::fs::write(change_file(paths), "") {
+        eprintln!("ferestre: {}: {error}", change_file(paths).display());
+    }
+}
+
+/// The next game was asked for, or will not be.
+pub fn end_change(paths: &Paths) {
+    let _ = std::fs::remove_file(change_file(paths));
+}
+
+pub fn is_changing(paths: &Paths) -> bool {
+    let began = std::fs::metadata(change_file(paths)).and_then(|file| file.modified());
+    // An error is a time that lies ahead.
+    began.is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago < CHANGES_WITHIN))
+}
 
 /// Why there is no room for another game. The running one goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +58,21 @@ pub enum NoRoom {
     /// It did not take the request: it is still starting, has no window, or
     /// its launch is not connected.
     NotAsked,
+    /// It was not suspended. Its launch tells the player why.
+    NotSuspended,
     /// It was asked and is still there. It may be asking the player something,
     /// and may yet close.
     StillOpen,
 }
 
 impl Overlay {
+    /// The same by suspending this launch's game, once the bar has closed.
+    pub fn set_aside(&self, launch: &Launch, limit: Duration) -> Result<(), NoRoom> {
+        let paths = Paths::from_env().map_err(|_| NoRoom::NotSuspended)?;
+        self.request_suspend(&launch.id);
+        wait_until_aside(&Games::of(&paths), &launch.product_id, limit)
+    }
+
     /// Make room for the next game: ask launch `id`'s game to close, and wait
     /// up to `limit` ([`MAKE_ROOM`]) until it has. Blocking. It is never ended
     /// for staying open.
@@ -55,6 +96,26 @@ impl Overlay {
                 _ => std::thread::sleep(Duration::from_millis(50)),
             }
         }
+    }
+}
+
+/// Until the game is suspended for good, or has ended. It has to stand still
+/// within `limit`.
+fn wait_until_aside(games: &Games, product_id: &str, limit: Duration) -> Result<(), NoRoom> {
+    let by = Instant::now() + limit;
+    loop {
+        let Some(game) = games.find(product_id) else {
+            return Ok(());
+        };
+        if game.state == State::Suspended || Instant::now() >= by {
+            return match games.finish_suspend(&game.record.id) {
+                Ok(true) => Ok(()),
+                _ if games.find(product_id).is_none() => Ok(()),
+                // Its window came back, or too little memory was free.
+                _ => Err(NoRoom::NotSuspended),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -251,6 +312,54 @@ time.sleep(float(sys.argv[5]))
         game.kill().unwrap();
         game.wait().unwrap();
         assert_eq!(overlay.make_room(ID, limit), Ok(()));
+    }
+
+    /// The launch would tell why, and nothing else is started.
+    #[test]
+    fn a_game_that_is_not_suspended_makes_no_room() {
+        let run = tempfile::tempdir().unwrap();
+        let env = crate::paths::Env::from_map([
+            ("HOME", "/nonexistent"),
+            ("XDG_STATE_HOME", run.path().to_str().unwrap()),
+        ]);
+        let games = Games::of(&Paths::resolve(&env).unwrap());
+        let limit = Duration::from_millis(200);
+        let id = "LOCAL-FIXTURE";
+        assert_eq!(wait_until_aside(&games, id, limit), Ok(()));
+        let details = crate::suspend::Details {
+            product_id: id.into(),
+            name: "Fixture".into(),
+            prefix: run.path().join("pfx"),
+            player: None,
+            refused: Some("It runs.".into()),
+        };
+        let _running = crate::suspend::Launch::begin(games.clone(), details).unwrap();
+        let waited = wait_until_aside(&games, id, limit);
+        assert_eq!(waited, Err(NoRoom::NotSuspended));
+    }
+
+    #[test]
+    fn a_change_of_games_that_was_left_behind_is_over_in_the_end() {
+        let state = tempfile::tempdir().unwrap();
+        let env = crate::paths::Env::from_map([
+            ("HOME", "/nonexistent"),
+            ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+        ]);
+        let paths = Paths::resolve(&env).unwrap();
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        assert!(!is_changing(&paths));
+        begin_change(&paths);
+        assert!(is_changing(&paths));
+        let began = std::time::SystemTime::now() - CHANGES_WITHIN;
+        let file = std::fs::File::options()
+            .write(true)
+            .open(change_file(&paths))
+            .unwrap();
+        file.set_modified(began).unwrap();
+        assert!(!is_changing(&paths));
+        begin_change(&paths);
+        end_change(&paths);
+        assert!(!is_changing(&paths));
     }
 
     #[test]

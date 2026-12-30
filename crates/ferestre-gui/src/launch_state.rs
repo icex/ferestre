@@ -16,6 +16,15 @@ pub fn tag() -> String {
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
 }
+/// The marker process `pid` was started with.
+pub fn tag_of(pid: u32) -> Option<String> {
+    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let entry = env
+        .split(|b| *b == 0)
+        .find_map(|entry| entry.strip_prefix(format!("{TAG}=").as_bytes()))?;
+    Some(String::from_utf8_lossy(entry).into_owned())
+}
+
 fn image(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }

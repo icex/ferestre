@@ -5,7 +5,8 @@
 //! never holds such a URL), and `[dlssnr] menu-key`, the key that opens
 //! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled = false`
 //! turns the in-game bar off; it is on until then. `[in-game-bar] shortcut`
-//! and `button` say what opens it.
+//! and `button` say what opens it. `[suspend-games] enabled = true` lets games
+//! be suspended, and `most` says how many at a time.
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
@@ -13,6 +14,7 @@
 use crate::bar::trigger::{Button, Shortcut};
 use crate::paths::Paths;
 use anyhow::{anyhow, bail, Result};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "settings.toml";
@@ -24,6 +26,11 @@ const DLL_URL: &str = "dll-url";
 const MENU_KEY: &str = "menu-key";
 const BAR: &str = "in-game-bar";
 const ENABLED: &str = "enabled";
+const SUSPEND: &str = "suspend-games";
+const MOST: &str = "most";
+/// How many games can be suspended at a time, and when nothing is set.
+pub const SUSPENDED_GAMES: RangeInclusive<usize> = 1..=10;
+pub const DEFAULT_SUSPENDED_GAMES: usize = 5;
 const SHORTCUT: &str = "shortcut";
 const BUTTON: &str = "button";
 /// NR Control's key when none is set. Upstream's End is missing from many
@@ -114,16 +121,54 @@ pub fn dlssnr_menu_key(config_dir: &Path) -> Result<String> {
 /// `[in-game-bar] enabled`: whether games are started with the in-game bar.
 /// On unless the file says `false`.
 pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
-    let table = read(config_dir)?;
-    match table.get(BAR).and_then(|t| t.get(ENABLED)) {
-        None => Ok(true),
+    enabled(config_dir, BAR, true)
+}
+
+fn enabled(config_dir: &Path, table: &str, default: bool) -> Result<bool> {
+    match read(config_dir)?.get(table).and_then(|t| t.get(ENABLED)) {
+        None => Ok(default),
         Some(value) => value.as_bool().ok_or_else(|| {
             anyhow!(
-                "{}: [{BAR}] {ENABLED} is not true or false",
+                "{}: [{table}] {ENABLED} is not true or false",
                 file(config_dir).display()
             )
         }),
     }
+}
+
+/// `[suspend-games] enabled`: whether games are started so that they can be
+/// suspended. Off unless the file says `true`.
+pub fn suspend_games(config_dir: &Path) -> Result<bool> {
+    enabled(config_dir, SUSPEND, false)
+}
+
+/// For the games started from now on. Off is the default, so it removes the
+/// key.
+pub fn set_suspend_games(config_dir: &Path, on: bool) -> Result<()> {
+    set(config_dir, SUSPEND, ENABLED, on.then_some(true))
+}
+
+/// `[suspend-games] most`: how many games can be suspended at a time.
+pub fn most_suspended_games(config_dir: &Path) -> Result<usize> {
+    let table = read(config_dir)?;
+    let Some(value) = table.get(SUSPEND).and_then(|t| t.get(MOST)) else {
+        return Ok(DEFAULT_SUSPENDED_GAMES);
+    };
+    let most = value.as_integer().and_then(|n| usize::try_from(n).ok());
+    most.filter(|n| SUSPENDED_GAMES.contains(n)).ok_or_else(|| {
+        anyhow!(
+            "{}: [{SUSPEND}] {MOST} is not a number from {} to {}",
+            file(config_dir).display(),
+            SUSPENDED_GAMES.start(),
+            SUSPENDED_GAMES.end()
+        )
+    })
+}
+
+/// It counts at once. The default removes the key.
+pub fn set_most_suspended_games(config_dir: &Path, most: usize) -> Result<()> {
+    let value = (most != DEFAULT_SUSPENDED_GAMES).then_some(most as i64);
+    set(config_dir, SUSPEND, MOST, value)
 }
 
 /// Turn the in-game bar on or off for the games started from now on. On is the
@@ -350,6 +395,41 @@ mod tests {
             in_game_bar_shortcut(c).unwrap_err(),
         ] {
             assert!(error.to_string().contains("[in-game-bar]"), "{error}");
+        }
+    }
+
+    #[test]
+    fn games_are_suspended_only_once_that_is_turned_on() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert!(!suspend_games(c).unwrap(), "off by default");
+        set_in_game_bar(c, false).unwrap();
+        set_suspend_games(c, true).unwrap();
+        assert!(suspend_games(c).unwrap());
+        assert!(!in_game_bar(c).unwrap());
+        set_suspend_games(c, false).unwrap();
+        assert!(!suspend_games(c).unwrap());
+        std::fs::write(c.join(FILE), "[suspend-games]\nenabled = 1\n").unwrap();
+        assert!(suspend_games(c).is_err());
+    }
+
+    #[test]
+    fn the_player_says_how_many_games_can_be_suspended() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert_eq!(most_suspended_games(c).unwrap(), 5);
+        set_suspend_games(c, true).unwrap();
+        set_most_suspended_games(c, 8).unwrap();
+        assert_eq!(most_suspended_games(c).unwrap(), 8);
+        assert!(suspend_games(c).unwrap());
+        set_most_suspended_games(c, 5).unwrap();
+        assert_eq!(most_suspended_games(c).unwrap(), 5);
+        assert!(!std::fs::read_to_string(c.join(FILE))
+            .unwrap()
+            .contains("most"));
+        for wrong in ["0", "11", "-1", "\"3\""] {
+            std::fs::write(c.join(FILE), format!("[suspend-games]\nmost = {wrong}\n")).unwrap();
+            assert!(most_suspended_games(c).is_err(), "{wrong}");
         }
     }
 

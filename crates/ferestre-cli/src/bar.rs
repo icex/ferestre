@@ -27,6 +27,9 @@ pub struct Launching<'a> {
     pub prefix: &'a Path,
     pub game_dir: &'a Path,
     pub player: Option<String>,
+    /// See `Launch::can_suspend` of `ferestre_core::bar`.
+    pub can_suspend: bool,
+    pub suspend_refusal: Option<String>,
 }
 
 /// The profile ID of the Player: the selected one, or the client's default
@@ -163,6 +166,8 @@ fn register(
             product_id: title.product_id.clone(),
             title_id,
             player: of.player.clone(),
+            can_suspend: of.can_suspend,
+            suspend_refusal: of.suspend_refusal.clone(),
             capabilities: of
                 .runtime
                 .provides

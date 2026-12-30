@@ -460,10 +460,10 @@ def everywhere(run):
         run.check('the bar leaves the pad alone', not grabbed)
     mark = now()
     until('the screen reader to see the bar', run.tree.names, 30)
-    run.check('nothing that was held is a press', run.tree.focus() == 'Resume', run.tree.focus())
+    run.check('nothing that was held is a press', run.tree.focus() == 'Back to game', run.tree.focus())
     run.let_go(pad)
     rest(SETTLE)
-    run.check('nor is letting go', run.tree.focus() == 'Resume' and not run.bar.is_closed(), run.tree.focus())
+    run.check('nor is letting go', run.tree.focus() == 'Back to game' and not run.bar.is_closed(), run.tree.focus())
 
     seen = []
     icons = [*WIDGETS[:-1], 'chat', 'discord']

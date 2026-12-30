@@ -67,6 +67,13 @@ class Recipes(unittest.TestCase):
             _, problems = check(install=f'[install]\ncontent = {content}\n')
             self.assertTrue(any("content" in p for p in problems), problems)
 
+    def test_a_suspend_problem_is_a_sentence(self):
+        _, problems = check(launch='suspend-problem = "It ends itself."')
+        self.assertFalse(any("suspend-problem" in p for p in problems), problems)
+        for text in ('""', '"no"', "true", f'"{"x" * 200}."'):
+            _, problems = check(launch=f"suspend-problem = {text}")
+            self.assertTrue(any("suspend-problem" in p for p in problems), (text, problems))
+
     def test_normal_exit_codes_are_checked(self):
         _, problems = check(launch="normal-exit-codes = [255]")
         self.assertEqual(problems, [])

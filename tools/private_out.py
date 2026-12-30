@@ -32,7 +32,7 @@ def default_root():
 
 
 def refuse(path, why):
-    raise SystemExit(f"!! refusing to use {path} for output: {why}")
+    raise SystemExit(f"!! refusing to use {path}: {why}")
 
 
 def check_owned_and_closed(path, uid):
@@ -60,6 +60,30 @@ def check_ancestors(path, uid):
             refuse(path, f"{parent} belongs to uid {info.st_uid}")
         if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
             refuse(path, f"other users can write to {parent}")
+
+
+def closed_dir(path, make=False):
+    """`path` itself, for a tool that runs programs, or takes orders, from what
+    is in there: a real directory of this user that nobody else can even read.
+    A link is refused wherever it leads. With `make` a missing one is created.
+    Returns the path to use from here on, with the links above it resolved."""
+    path = Path(path).absolute()
+    path = Path(os.path.realpath(path.parent)) / path.name
+    if make:
+        try:
+            path.mkdir(parents=True, mode=0o700)
+        except FileExistsError:
+            pass
+    uid = os.geteuid()
+    try:
+        check_owned_and_closed(path, uid)
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        refuse(path, "it does not exist")
+    if mode & 0o077:
+        refuse(path, f"it is open to other users (mode {mode:o}). If all in it is yours: chmod 700 {path}")
+    check_ancestors(path, uid)
+    return path
 
 
 def private_dir(override, name):

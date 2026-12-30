@@ -16,7 +16,7 @@ fn icon(state: State) -> &'static str {
         State::Stopping => "media-playback-stop-symbolic",
         State::Ready | State::Running => "media-playback-start-symbolic",
         State::Starting | State::Queued => "content-loading-symbolic",
-        State::Paused => "media-playback-pause-symbolic",
+        State::Paused | State::Suspended => "media-playback-pause-symbolic",
         State::Downloading(_) => "folder-download-symbolic",
         State::Update => "software-update-available-symbolic",
         State::Unavailable => "action-unavailable-symbolic",
@@ -67,6 +67,7 @@ impl Now<'_> {
             transfer,
             update: row.has_update(),
             running,
+            suspended: row.action == Action::Suspended,
             unavailable: row.unavailable.is_some(),
             tested: Some(model.compatibility(row).state),
         })
@@ -440,7 +441,8 @@ pub(crate) fn render_recent(ui: &Ui) {
         }
         content.append(&text);
         let action = match row.action {
-            Action::Stop => "Resume",
+            Action::Stop => "Return to game",
+            Action::Suspended => "Resume",
             _ => "Play",
         };
         let button = gtk::Button::builder()

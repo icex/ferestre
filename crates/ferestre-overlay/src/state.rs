@@ -12,7 +12,7 @@ use ferestre_core::bar::social::people::{Command, Item, Notice, View};
 use ferestre_core::bar::{Launch, StopResult};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::games::{Played, Stays};
+use crate::games::{Aside, Played, Stays};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -170,6 +170,8 @@ pub struct Update {
     pub stop_of: Option<String>,
     /// The games played last.
     pub games: Option<Played>,
+    /// Whether the game in front is suspended for another one.
+    pub aside: Option<Aside>,
     /// Why no other game came in place of this one.
     pub stays: Option<Stays>,
     /// Percent, and whether it is charging. For tests; otherwise it is read
@@ -221,10 +223,14 @@ pub enum Request {
     #[serde(serialize_with = "in_words")]
     Press(Item),
     Stop,
-    /// Close the game and play this one, as the player confirmed.
+    /// Suspend the game, once the bar has closed.
+    Suspend,
+    /// Close the game, or suspend it once the bar has closed, and play this
+    /// one, as the player chose.
     PlayInstead {
         product_id: String,
         name: String,
+        suspend: bool,
     },
 }
 
@@ -249,6 +255,7 @@ pub struct State {
     pub achievements: AchievementsState,
     pub stop: Option<Stop>,
     pub games: Option<Played>,
+    pub aside: Aside,
     pub battery: Option<(u8, bool)>,
     pub played_s: Option<u64>,
 }

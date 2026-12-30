@@ -160,6 +160,7 @@ impl Running {
 /// The runner for one launch, stopped when this is dropped.
 pub struct Presence {
     done: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -167,8 +168,20 @@ impl Presence {
     pub fn inert() -> Self {
         Self {
             done: Arc::new(AtomicBool::new(true)),
+            paused: Arc::default(),
             worker: None,
         }
+    }
+
+    /// Stop the runner while the game is suspended, and go on afterwards if
+    /// there was one.
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     /// Start the runner if the Player wants one. Called once the game is about
@@ -196,14 +209,18 @@ impl Presence {
         let mut running = begin(&setup);
         let done = Arc::new(AtomicBool::new(false));
         let finished = Arc::clone(&done);
+        let paused = Arc::new(AtomicBool::new(false));
+        let pause = Arc::clone(&paused);
         let worker = std::thread::spawn(move || {
             // Asked for a runner once the current one has gone. A runner that
             // ends by itself, on a fatal error or `busy`, is not restarted.
             let mut start = false;
+            let mut waiting = false;
             while !finished.load(Ordering::SeqCst) {
                 match REQUEST.swap(0, Ordering::SeqCst) {
                     libc::SIGUSR1 => {
                         start = false;
+                        waiting = false;
                         if let Some(runner) = running.as_mut() {
                             runner.ask_to_stop();
                         }
@@ -219,6 +236,15 @@ impl Presence {
                         _ => start = true,
                     },
                     _ => {}
+                }
+                if pause.load(Ordering::SeqCst) {
+                    if let Some(runner) = running.as_mut().filter(|r| !r.stopping()) {
+                        runner.ask_to_stop();
+                        waiting = true;
+                    }
+                    waiting |= std::mem::take(&mut start);
+                } else if std::mem::take(&mut waiting) {
+                    start = true;
                 }
                 if running.as_mut().is_some_and(Running::exited) {
                     if let Some(runner) = running.take() {
@@ -237,6 +263,7 @@ impl Presence {
         });
         Self {
             done,
+            paused,
             worker: Some(worker),
         }
     }
@@ -455,6 +482,29 @@ mod tests {
         });
         drop(launch);
         assert_eq!(fixture.count("gone"), runs + 1);
+    }
+
+    #[test]
+    fn nobody_is_shown_as_playing_a_suspended_game() {
+        let _turn = SIGNALS.lock().unwrap_or_else(|e| e.into_inner());
+        let fixture = Fixture::new("paused", "0");
+        let launch = Presence::start(Some(fixture.setup()));
+        wait_until("the first runner", || fixture.count("presence run") == 1);
+        launch.pause(true);
+        wait_until("the runner to be stopped", || fixture.count("gone") == 1);
+        std::thread::sleep(POLL * 3);
+        assert_eq!(fixture.count("presence run"), 1);
+        launch.pause(false);
+        wait_until("another runner", || fixture.count("presence run") == 2);
+        // Switched off in the window meanwhile: it stays off.
+        launch.pause(true);
+        wait_until("it to be stopped again", || fixture.count("gone") == 2);
+        fixture.share(false);
+        signal(libc::SIGUSR1);
+        std::thread::sleep(POLL * 3);
+        launch.pause(false);
+        std::thread::sleep(POLL * 3);
+        assert_eq!(fixture.count("presence run"), 2);
     }
 
     /// A runner that never finishes its goodbye does not keep the launch
