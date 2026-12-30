@@ -212,7 +212,8 @@ def selection(env, runtime, screen, gamescope_available):
     # with this game. In particular, global Proton flags reach every title.
     # Only a tested recipe or a deliberate Ferestre opt-in selects native
     # Wayland; automatic launches retain XWayland.
-    opted_in = env.get('FERESTRE_NATIVE_WAYLAND') == '1'
+    # The screen can also come from xrandr, on a desktop without Wayland.
+    opted_in = env.get('FERESTRE_NATIVE_WAYLAND') == '1' and bool(env.get('WAYLAND_DISPLAY'))
     native = opted_in and screen is not None and driver is not None
     # Older drivers use Wine's DPI for the Wayland viewport. On a scaled
     # desktop this enlarges/crops child rendering surfaces. Preserve XWayland
@@ -377,13 +378,21 @@ class GamescopeHold:
                     args = ['gamescope', '--backend', backend, '-f', '-w', str(width), '-h', str(height),
                             '-S', 'fit', '-F', 'linear', '--force-windows-fullscreen']
                 else:
-                    args = ['gamescope', '--backend', 'wayland', '--hdr-enabled',
+                    # Without -f the desktop shows Gamescope's own window, and
+                    # the game's fullscreen setting only fills that. On a scaled
+                    # desktop the window is larger than the screen, too.
+                    args = ['gamescope', '--backend', 'wayland', '-f', '--hdr-enabled',
                             '-W', str(screen['width']), '-H', str(screen['height']),
                             '-w', str(screen['width']), '-h', str(screen['height']),
                             '-r', str(round(screen['refresh']))]
                 args += ['--', sys.executable, '-I', str(Path(__file__).resolve()), '--report-display', address]
+                # Gamescope presents through Vulkan too, a window larger than
+                # the game's: with the frame counter layer in it, the in-game
+                # bar would show Gamescope's rate. It keeps FERESTRE_BAR_DIR,
+                # which tells the bar whose launch its window belongs to.
                 isolated = {k: v for k, v in env.items()
-                            if k not in ('WINE_DLL_FILE_MAP', 'WINE_PACKAGE_MANIFEST', 'FERESTRE_STOP_FD')}
+                            if k not in ('WINE_DLL_FILE_MAP', 'WINE_PACKAGE_MANIFEST', 'FERESTRE_STOP_FD',
+                                         'FERESTRE_BAR_FRAMES')}
                 # Keep the compositor in the title's process group so Home,
                 # Resume and Stop identify its outer desktop window too.
                 self.process = subprocess.Popen(args, env=isolated, close_fds=True)
@@ -502,6 +511,31 @@ def run_steam(command, env, app_id):
         hold.close()
 
 
+def no_x11_window(env, gamescope=None):
+    """Tell the launch that the game's window is not an X11 one. Not every
+    desktop lets the in-game bar find it: the launch then gives the bar up, and
+    with it the Xbox button (crates/ferestre-core/src/bar/launch.rs).
+
+    The bar knows the window by its process: one of Wine's, or this Gamescope.
+    One with file capabilities hides its environment, and then nothing can."""
+    folder = env.get('FERESTRE_BAR_DIR')
+    if folder:
+        said = ''
+        if gamescope is not None:
+            process = Path(f'/proc/{gamescope}')
+            try:
+                (process / 'environ').read_bytes()
+                # The 22nd field. The second one can hold brackets and spaces.
+                started = (process / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+                said = f'{gamescope} {started}'
+            except OSError:
+                said = 'hidden'
+        try:
+            (Path(folder) / 'wayland').write_text(said)
+        except OSError as error:
+            print(f'-- the in-game bar was not told about the display path: {error}', file=sys.stderr)
+
+
 def run(command, env, screen, performance_only=False):
     runtime = Path(env.get('PROTON_DIR', env.get('XODUS_PROTON_DIR', '')))
     if screen is None and env.get('FERESTRE_GAMESCOPE_RESOLUTION') and env.get('DISPLAY'):
@@ -530,6 +564,8 @@ def run(command, env, screen, performance_only=False):
             nested = compositor.start(selected, screen)
             if nested is not None:
                 selected = nested
+                if env.get('WAYLAND_DISPLAY'):
+                    no_x11_window(env, compositor.process.pid)
                 resolution = scaled_resolution(env, screen)
                 if resolution is not None:
                     print(f":: scaling {resolution[0]}x{resolution[1]} fullscreen through Gamescope", file=sys.stderr)
@@ -540,6 +576,7 @@ def run(command, env, screen, performance_only=False):
                 selected, _, _ = selection(env, runtime, screen, False)
                 print('-- Gamescope unavailable; continuing with the regular display path', file=sys.stderr)
         elif native:
+            no_x11_window(env)
             print(':: using the selected runtime\'s native Wayland display driver', file=sys.stderr)
         elif not performance_only and not env.get('GAMESCOPE_WAYLAND_DISPLAY'):
             print(':: using the compatibility display path (XWayland on a Wayland desktop); native Wayland requires FERESTRE_NATIVE_WAYLAND=1', file=sys.stderr)

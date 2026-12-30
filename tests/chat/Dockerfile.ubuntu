@@ -1,0 +1,11 @@
+# The desktops of the in-game bar's tests (tests/overlay/Dockerfile), with what
+# the chat needs. This WebKitGTK is built without WebRTC, as Debian's is.
+ARG BASE=ferestre-bar-overlay-test
+FROM $BASE
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libwebkit2gtk-4.1-dev libgtk-layer-shell-dev \
+        gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-nice \
+        gstreamer1.0-pipewire gstreamer1.0-pulseaudio \
+        pipewire pipewire-pulse wireplumber pipewire-bin pulseaudio-utils python3-numpy \
+        bubblewrap xdg-dbus-proxy openssl glib-networking rustfmt rust-clippy \
+    && rm -rf /var/lib/apt/lists/*

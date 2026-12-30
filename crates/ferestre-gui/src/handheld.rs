@@ -2,7 +2,7 @@
 //! larger screen has room for the sidebar, fullscreen or not.
 use super::*;
 
-pub(super) const SECTIONS: [Section; 7] = [
+pub(super) const SECTIONS: [Section; 8] = [
     Section::Home,
     Section::GamePass,
     Section::Installed,
@@ -10,6 +10,7 @@ pub(super) const SECTIONS: [Section; 7] = [
     Section::Elsewhere,
     Section::Updates,
     Section::Downloads,
+    Section::Friends,
 ];
 
 /// The window's class where a top bar of tabs stands in for the sidebar:

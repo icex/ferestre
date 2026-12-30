@@ -10,7 +10,19 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 
 ![Ferestre's Home: a featured-game carousel, quick links and a Jump back in shelf, with recent games and their status in the sidebar](docs/screenshots/home.png)
 
+![The in-game bar open over a game: a row of buttons at the top, and widgets for the last played games, the game's volume, the frame rate, the session, friends and achievements](docs/screenshots/in-game-bar.png)
+
+*The in-game bar (experimental) opens over a game with the Xbox or PS button.*
+
 <table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/friends.png" alt="The Friends page: a party invite, friend requests, and who is online and what they play"><br><strong>See who is online and what they play</strong></td>
+    <td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with a friend, with a field for a message and Send"><br><strong>Chat with your Xbox friends</strong></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/in-game-chat.png" alt="The same chat in the in-game bar, over a game"><br><strong>Answer without leaving the game</strong></td>
+    <td width="50%"><img src="docs/screenshots/pinned-widgets.png" alt="A game with the frame rate and the friends pinned over it, and a notice of an unlocked achievement"><br><strong>Pin what you want to see while you play</strong></td>
+  </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/library-handheld.png" alt="My games in the fullscreen handheld layout, with a top bar of tabs, compatibility labels, an Update badge and Xbox controller hints"><br><strong>Play from the couch with a controller</strong></td>
     <td width="50%"><img src="docs/screenshots/running-game.png" alt="A running game's card with Resume and Stop"><br><strong>Switch between running games</strong></td>
@@ -26,7 +38,13 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 </table>
 
 <details>
-<summary>More screenshots: launch settings, Stop confirmation, compact sidebar, a game already running, ultrawide</summary>
+<summary>More screenshots: a friend's profile, player search, chats in the bar, launch settings, Stop confirmation, compact sidebar, a game already running, ultrawide</summary>
+
+![A friend's profile with their gamerscore, what can be done, and the games they played last](docs/screenshots/friend-card.png)
+
+![Players found on Xbox by a search on the Friends page](docs/screenshots/player-search.png)
+
+![The list of Xbox chats in the in-game bar](docs/screenshots/in-game-chats.png)
 
 ![The launch settings editor and its tabs](docs/screenshots/launch-settings.png)
 
@@ -40,7 +58,7 @@ Play compatible **Xbox PC and Microsoft Store games on Linux** using your Micros
 
 </details>
 
-*Screenshots use a demo library and synthetic account data. `tools/readme-screenshots.py` regenerates them.*
+*The games, people and artwork in these pictures are made up. `tools/readme-screenshots.py` regenerates them.*
 
 ## Quick start
 
@@ -180,6 +198,14 @@ The sidebar lists recently played games and their status. Turn on **Compact side
 
 Results such as "Starting…" or a finished install appear together in the bottom-right corner, newest at the bottom. The bell beside your account keeps this session's notifications for any you missed. Behind a dialog the window blurs; it only dims instead when your desktop turns animations off or the graphics are too slow for blur.
 
+### See friends and chats
+
+**Friends** in the sidebar shows your Xbox friends, who is online and what they play, friend requests, party invites and your chats. They are the friends of the Player account named at the top; **Change Player** leads to the accounts. Accept or decline a request beside its name, and open the menu beside a friend for their chat, profile and more.
+
+To find another player, type a name in the search field and press **Enter** or **Search Xbox for "..."** below your own matches. Choose somebody to see their profile, and **Add friend** there to send a friend request. Nothing is sent to Xbox while you type.
+
+Open a one-to-one chat in **Friends** in Ferestre or with **Chat** in the in-game bar. Type up to 256 characters and press **Enter** or **Send**. Your message is in the chat at once, marked **Sending…** until Xbox has it. If it fails, choose **Send again** or **Take back**. This uses the selected Player's Xbox sign-in. If delivery is uncertain, check the chat before trying again. Ferestre never resends automatically.
+
 ### Pause or resume a download
 
 Open **My Library → Install queue** and choose **Pause** or **Resume**. The queue survives restarts and runs one transfer at a time. Resume keeps the saved destination and verified progress.
@@ -196,7 +222,7 @@ Running game cards show **Resume** and **Stop**. Resume returns to the existing 
 
 If a game is already running from somewhere else, such as a Steam shortcut, **Play** does not start a second copy. Ferestre asks instead: **Leave It Running**, **Close It**, or **Close and Start Again**. Closing asks the game to quit and ends it after 15 seconds if it has not, so unsaved progress may be lost.
 
-Keep Ferestre open while playing to use the controller's **Xbox/Home** or **PS** button to return to the launcher. Select another game, resume one already running, or stop it from its card.
+During a game the controller's **Xbox/Home** or **PS** button opens the [in-game bar](#open-a-bar-over-the-game). With the bar turned off, or another button chosen for it, that button returns to the launcher: keep Ferestre open while playing. Then select another game, resume one already running, or stop it from its card.
 
 ### Use a controller or handheld PC
 
@@ -207,10 +233,28 @@ Use the header's fullscreen button or **F11** to enter the handheld layout. Butt
 | Move focus | D-pad / left stick | D-pad / left stick |
 | Select | A | ✕ |
 | Back / cancel | B | ○ |
-| Game options | Menu | Options |
-| Return to Ferestre | Xbox/Home | PS |
+| Game options, or the menu of a friend | Menu | Options |
+| Friends or Chats, on the Friends page | LB, RB | L1, R1 |
+| Return to Ferestre, or open the in-game bar during a game | Xbox/Home | PS |
 
 Text entry, destination selection, installation, queues and confirmation dialogs work inside the app. PlayStation controllers need the [host SDL2 library](docs/DEPENDENCIES.md#sdl2-for-playstation-controllers).
+
+### Open a bar over the game
+
+Press the controller's **Xbox** or **PS** button during a game. On X11 **Super+Shift+G** opens the bar too; on Wayland set a shortcut up in **Settings → In-game bar (experimental)**. The bar has a button for each widget:
+
+- **Session:** how long you have played, and **Stop game**.
+- **Games:** what you played last. Choose another game, and the bar asks before it closes this one. Save first.
+- **Audio** and **Performance:** the game's volume, and its frame rate.
+- **Achievements** (Xbox games): the game's list. A notice says what you just unlocked.
+- **Friends** and **Chat:** who is online, and your Xbox chats.
+- **Discord**, the **#** button: Discord's web page, with its own sign-in. It is new, and was not tested with a real account yet.
+
+Pin a widget, such as the frame rate or your friends, to keep it on screen after the bar closes. Games and Discord cannot be pinned.
+
+The bar runs on KDE Plasma, GNOME, Sway and X11. Some games have a Wayland window, such as those with **Native Wayland** in their launch settings. Over these the bar needs KDE Plasma 6.8 or newer.
+
+The bar is experimental and may not work over every game. To do without it, turn it off in the same place. See [the in-game bar](docs/IN-GAME-BAR.md) for its controls, how Discord and its calls treat your microphone and sign-ins, and where it does not work.
 
 ### Update Ferestre and its runtime
 
@@ -311,6 +355,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Updates](docs/UPDATES.md) | Signed application/runtime updates and recovery |
 | [Desktop integration](docs/DESKTOP-INTEGRATION.md) | HDR, scaling, refresh rate, window controls and performance helpers |
 | [Accounts](docs/ACCOUNTS.md) | Sign-in, Store/Player selection, saves and sign-out |
+| [In-game bar](docs/IN-GAME-BAR.md) | Experimental: opening the bar over a game, its controls, Xbox chats, Discord and calls, and where it works |
 | [Online presence](docs/PRESENCE.md) | What Xbox friends see while you play |
 | [Neural rendering](docs/NEURAL-RENDERING.md) | Experimental DLSS 5 neural rendering on RX 9000 cards, per game |
 | [Pinned source forks](docs/SOURCES.md) | Component repositories, commits and source verification |

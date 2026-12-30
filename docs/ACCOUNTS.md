@@ -10,7 +10,7 @@ If sign-in cannot open, follow Ferestre's missing-library prompt or check the [W
 
 ## Choose Store and Player accounts
 
-The **Store account** supplies game purchases, Game Pass subscriptions and content licences. The **Player account** supplies the Xbox identity used for play, achievements, friends and saves.
+The **Store account** supplies game purchases, Game Pass subscriptions and content licences. The **Player account** supplies the Xbox identity used for play, achievements, friends and saves. The **Friends** page shows the Player's friends and chats, and nothing of the earlier account after a change.
 
 1. Add the accounts you want through Microsoft's sign-in window.
 2. Choose the **Store account** whose games you want to use.
@@ -40,5 +40,7 @@ My Library lists account titles and local installations. Browse the separate Gam
 ## Sign out
 
 Choose the account's **Sign out** action and review the in-app confirmation. **Cancel** is selected first and keeps the account signed in. Check which account you selected before confirming.
+
+The account's Discord in the [in-game bar](IN-GAME-BAR.md#discord-and-calls) ends with it, also during a call, and its sign-in there is deleted from this computer, as is its sign-in to [Xbox's page](IN-GAME-BAR.md#xboxs-page). If that fails, a message says so. The friends and achievements that the bar kept for the account are deleted too.
 
 For runtime and launcher implementation details, see the [original account-role design](ACCOUNT-SHARING-PROPOSAL.md).

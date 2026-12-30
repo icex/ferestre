@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Settings mouse hover, controller section focus and one game selection outline."""
-import argparse,ctypes,ctypes.util,os,subprocess,tempfile,time,struct,zlib
+import argparse,ctypes,ctypes.util,os,subprocess,tempfile,threading,time,struct,zlib
 from pathlib import Path
 import gui_smoke as s
 from gui_launch import prepare
@@ -53,11 +53,26 @@ def check_settings_hover(pid,frame):
     s.check(pixel_row(pid,button,8,box.height//2,1)[0]==normal,'Settings clears its hover state when the pointer leaves')
 
 
+def open_bar(runtime):
+    """What the in-game bar does while it is open over a game. Returns what closes it."""
+    folder=Path(runtime)/'ferestre/bar/00000000000000aa';folder.mkdir(parents=True,exist_ok=True)
+    file=(folder/'input').open('wb',buffering=0);over=threading.Event()
+    def say(paused):
+        file.seek(0);file.write(struct.pack('<4sIIIQ40x',b'FBIN',1,paused,0,time.monotonic_ns()))
+    def beat():
+        while not over.wait(.1):say(1)
+        say(0)
+    say(1);thread=threading.Thread(target=beat,daemon=True);thread.start()
+    return lambda:(over.set(),thread.join())
+
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--binary',default='target/debug/ferestre-gui');args=p.parse_args()
     s.Atspi.init();gui=app=wm=None
     with tempfile.TemporaryDirectory(prefix='ferestre-controller-focus-') as tmp:
         h=Path(tmp);ids,_,pad,env=prepare(h,args.binary)
+        # Its own: open_bar writes there.
+        (h/'run').mkdir(mode=0o700);env['XDG_RUNTIME_DIR']=str(h/'run')
         if theme:=os.environ.get('FERESTRE_TEST_THEME_DIR'):
             (h/'.themes').mkdir();(h/'.themes'/Path(theme).name).symlink_to(theme,target_is_directory=True)
             env['GTK_THEME']=Path(theme).name
@@ -100,6 +115,14 @@ def main():
             print('Queue focus:',focus(app).get_name() if focus(app) is not None else None,flush=True)
             wait(lambda root:(n:=focus(root)) is not None and n.get_name()=='Install queue','selected queue tab keeps focus')
             s.check(True,'Install queue selection never leaves focus on Installed')
+            # The desktop can put this window in front of a game under its
+            # open bar, and the controller is the bar's then.
+            close_bar=open_bar(env['XDG_RUNTIME_DIR']);time.sleep(.3)
+            for bit in (11,13,14,12,0,9,10):driver.pulse(bit)
+            held=focus(app)
+            s.check(held is not None and held.get_name()=='Install queue' and s.find_all(app,name='Downloads page'),
+                    'the controller does nothing here while the in-game bar is open')
+            close_bar();time.sleep(.3)
             # Redraw the queue through a second navigation without accepting a
             # different tab merely because GTK assigned fallback focus to it.
             driver.seek('Installed');driver.press(0,lambda r:s.find_all(r,name='Installed page'),'Installed tab')

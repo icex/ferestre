@@ -26,13 +26,14 @@ pub const MAX_DLL: u64 = 512 * 1024 * 1024;
 /// A file of the right name and a size outside this is not hashed.
 const DLL_SIZES: RangeInclusive<u64> = 50 * 1024 * 1024..=MAX_DLL;
 /// Directories a scan never enters: prefixes, caches and partial downloads,
-/// and Ferestre's own backups.
+/// and what Ferestre keeps of the person's files.
 const SKIPPED_DIRS: &[&str] = &[
     "compatdata",
     "shadercache",
     "downloading",
     "temp",
-    ".ferestre-dlssnr-backup",
+    super::apply::BACKUP_DIR,
+    super::apply::KEPT_DIR,
 ];
 const XBOX_NOTE: &str = "(this copy may be encrypted on disk or still downloading)";
 
@@ -684,6 +685,7 @@ pub(crate) mod tests {
             "compatdata/123/pfx/drive_c/nvngx_dlssnr.dll",
             "shadercache/1/nvngx_dlssnr.dll",
             "common/Game/.ferestre-dlssnr-backup/nvngx_dlssnr.dll",
+            "common/Game/.ferestre-dlssnr-kept/added/OptiScaler/custom/nvngx_dlssnr.dll",
             "downloading/1/nvngx_dlssnr.dll",
         ] {
             write(&skipped.join(sub), b"wrong");

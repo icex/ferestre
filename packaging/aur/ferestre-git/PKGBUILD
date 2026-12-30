@@ -2,13 +2,14 @@
 
 # The front end.
 #
-# This package builds and installs the Rust launcher, its window and its launch
-# scripts.
+# This package builds and installs the Rust launcher, its window, the in-game
+# bar and its launch scripts.
 # It remains a -git package; tagged releases are distributed as AppImages and
 # portable archives while the non-git AUR package is prepared.
 #
 # The layout deliberately matches the AppImage's AppDir (usr/bin/ferestre,
-# usr/lib/ferestre/scripts, usr/lib/ferestre/sources.lock.json, usr/lib/ferestre/VERSION) so the same
+# usr/lib/ferestre/scripts, usr/lib/ferestre/sources.lock.json, usr/lib/ferestre/VERSION,
+# usr/lib/ferestre/bar-layer) so the same
 # command behaves identically however it was installed. In particular the
 # the launcher finds its scripts through ../lib/ferestre, which is why they go
 # to /usr/lib/ferestre and not /usr/share.
@@ -38,13 +39,27 @@ depends=(
   'util-linux'             # private executable views use unshare/mount/umount
   # ferestre-gui, the window the desktop entry opens. The workspace build links
   # it against both (gtk4 0.9 with v4_10, libadwaita 0.7 with v1_5), so they
-  # are needed to build the package as well as to run it.
+  # are needed to build the package as well as to run it. ferestre-overlay, the
+  # in-game bar, links GTK 4 alone.
   'gtk4' 'libadwaita'
+  # ferestre-chat-view, the bar's chat. ferestre-client needs both already.
+  'webkit2gtk-4.1' 'gtk3'
 )
-makedepends=('git' 'cargo')
+makedepends=(
+  'git' 'cargo'
+  # The bar's frame counter, a Vulkan layer. 32-bit games need a 32-bit one.
+  'vulkan-headers' 'lib32-glibc' 'lib32-gcc-libs'
+)
 optdepends=(
   'steam: Proton wants STEAM_COMPAT_CLIENT_INSTALL_PATH, and a title can be added as a non-Steam shortcut'
   'vulkan-tools: `vulkaninfo`, for checking the GPU side before blaming the launcher'
+  # Loaded by name when the bar opens. The AppImage carries copies of these two
+  # for systems without them; here they are packages like any other.
+  'gtk4-layer-shell: the in-game bar on Wayland desktops with layer-shell, such as KDE Plasma and Sway'
+  'gtk-layer-shell: Discord in the in-game bar on the same desktops'
+  'gst-plugins-good: voice calls in Discord in the in-game bar'
+  'gst-plugins-bad: voice calls in Discord in the in-game bar'
+  'libnice: voice calls in Discord in the in-game bar'
   # `ferestre install-runtime` builds the runtime from source instead of using the
   # ferestre-runtime-bin package. It is the developer path, and it needs a
   # container engine plus the tools install-xodus-proton.sh drives.
@@ -87,8 +102,16 @@ build() {
 
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+  # The bar's chat is a workspace of its own: GTK 3 and GTK 4 do not go into
+  # one. It is built as it is by default, never with a feature.
+  local chat=crates/ferestre-chat/Cargo.toml host
+  host=$(rustc -vV | sed -n 's/host: //p')
+  cargo fetch --locked --target "$host"
+  cargo fetch --locked --target "$host" --manifest-path "$chat"
   cargo build --frozen --release
+  cargo build --frozen --release --manifest-path "$chat"
+
+  BAR_LAYER_32=1 native/bar-layer/build.sh build/bar-layer
 }
 
 package() {
@@ -116,6 +139,14 @@ package() {
   # without this binary desktops hide the entry and there is no window at all.
   install -Dm755 target/release/ferestre-gui "$pkgdir/usr/bin/ferestre-gui"
 
+  # The in-game bar and its chat. The launcher starts the first, that the
+  # second, and that the window; each is looked for beside the one before.
+  install -Dm755 target/release/ferestre-overlay   "$pkgdir/usr/bin/ferestre-overlay"
+  install -Dm755 target/release/ferestre-chat      "$pkgdir/usr/bin/ferestre-chat"
+  install -Dm755 target/release/ferestre-chat-view "$pkgdir/usr/bin/ferestre-chat-view"
+  # Not in /usr/share/vulkan: only a launch with the bar may load it.
+  cp -r build/bar-layer "$pkgdir/usr/lib/ferestre/bar-layer"
+
   # Desktop integration is shared with the AppImage, which owns these files.
   # A rename over there should not break the package, since the window is
   # still on PATH -- but it should be visible.
@@ -140,6 +171,8 @@ package() {
   install -Dm644 docs/ROADMAP.md  "$pkgdir/usr/share/doc/ferestre/ROADMAP.md"
   install -Dm644 docs/UPDATES.md  "$pkgdir/usr/share/doc/ferestre/UPDATES.md"
   install -Dm644 docs/DESKTOP-INTEGRATION.md "$pkgdir/usr/share/doc/ferestre/DESKTOP-INTEGRATION.md"
+  install -Dm644 docs/IN-GAME-BAR.md "$pkgdir/usr/share/doc/ferestre/IN-GAME-BAR.md"
+  install -Dm644 docs/CHAT.md     "$pkgdir/usr/share/doc/ferestre/CHAT.md"
 
   install -Dm644 LICENSE            "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 LICENSE.LGPL-2.1   "$pkgdir/usr/share/licenses/$pkgname/LICENSE.LGPL-2.1"

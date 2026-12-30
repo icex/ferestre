@@ -32,6 +32,12 @@ pub fn find_sdl2(runtime: &Path) -> Result<Option<PathBuf>> {
     Ok(x86_64_entry(&cache, SDL2_SONAME))
 }
 
+/// Whether the loader's cache has a 64-bit library of this name. `false` also
+/// when the cache cannot be read.
+pub fn is_installed(soname: &str) -> bool {
+    ldconfig_cache().is_ok_and(|cache| x86_64_entry(&cache, soname).is_some())
+}
+
 /// `ldconfig -p`, from wherever the distribution keeps it. `/sbin` is often
 /// not on an ordinary user's PATH.
 fn ldconfig_cache() -> Result<String> {

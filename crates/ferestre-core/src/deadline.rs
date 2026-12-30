@@ -1,13 +1,13 @@
 //! Running a child process with a time limit.
 //!
-//! The window asks the Xbox client things in the background: who is signed in,
-//! what the account owns, whether an update is waiting. The client builds its
-//! HTTP client with no timeout and may wait on a keyring prompt, so a stalled
-//! request -- a half-open connection after a suspend, a captive portal, an
-//! unlock prompt nobody answers -- used to keep a task waiting until the window
-//! was restarted, and every task that shares the window's busy flag with it
-//! refused to start. Each of those children now gets a deadline, after which it
-//! is killed and the call reports that it timed out.
+//! The window and the in-game bar ask the Xbox client things in the background:
+//! who is signed in, what the account owns, whether an update is waiting. The
+//! client builds its HTTP client with no timeout and may wait on a keyring
+//! prompt, so a stalled request -- a half-open connection after a suspend, a
+//! captive portal, an unlock prompt nobody answers -- used to keep a task
+//! waiting until the window was restarted, and every task that shares the
+//! window's busy flag with it refused to start. Each of those children now gets
+//! a deadline, after which it is killed and the call reports that it timed out.
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -181,8 +181,7 @@ mod tests {
 
     #[test]
     fn a_timeout_ends_what_the_child_started_too() {
-        let marker =
-            std::env::temp_dir().join(format!("ferestre-gui-deadline-{}", std::process::id()));
+        let marker = std::env::temp_dir().join(format!("ferestre-deadline-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let script = format!("(sleep 1; touch {}) & sleep 30", marker.display());
         let _ = status(&mut sh(&script), Duration::from_millis(200));

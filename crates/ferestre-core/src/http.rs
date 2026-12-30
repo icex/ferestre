@@ -235,7 +235,12 @@ fn starts_like_an_image(path: &Path) -> bool {
             Err(_) => return false,
         }
     }
-    let head = &head[..filled];
+    is_image(&head[..filled])
+}
+
+/// The same for a picture in memory.
+pub(crate) fn is_image(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(12)];
     head.starts_with(b"\x89PNG\r\n\x1a\n")
         || head.starts_with(&[0xff, 0xd8, 0xff])
         || head.starts_with(b"GIF87a")

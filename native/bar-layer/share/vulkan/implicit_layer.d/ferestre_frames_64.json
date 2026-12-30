@@ -1,0 +1,17 @@
+{
+    "file_format_version": "1.1.2",
+    "layer": {
+        "name": "VK_LAYER_FERESTRE_frames_64",
+        "type": "GLOBAL",
+        "library_path": "../../../lib64/libferestre_frames.so",
+        "library_arch": "64",
+        "api_version": "1.4.0",
+        "implementation_version": "1",
+        "description": "Counts frames for Ferestre's in-game bar",
+        "functions": {
+            "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+        },
+        "enable_environment": { "FERESTRE_BAR_FRAMES": "1" },
+        "disable_environment": { "DISABLE_FERESTRE_BAR_FRAMES": "1" }
+    }
+}

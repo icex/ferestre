@@ -13,7 +13,7 @@ Ferestre builds the components it modifies directly from forks. Fixes live as co
 
 [`sources.lock.json`](../sources.lock.json) records full commit hashes, upstream bases and the source files changed relative to those bases. The launcher submodules pin Xodus and Proton. Proton in turn pins Wine, vkd3d-proton and DXVK; Wine pins xgameruntime. Other, unmodified runtime dependencies retain their existing upstream submodule pins.
 
-`sources.lock.json` also pins, under `packages`, the unmodified upstream commit of [DLSSNR-AMD](https://github.com/TheAutomatic/DLSSNR-AMD) that `scripts/build-dlssnr.sh` builds into the neural rendering package (see [Neural rendering](NEURAL-RENDERING.md)). It is not a fork: Ferestre builds it as released, and `.github/workflows/dlssnr.yml` publishes the result on a `dlssnr-<version>` tag.
+`sources.lock.json` also pins, under `packages`, the upstream commit of [DLSSNR-AMD](https://github.com/TheAutomatic/DLSSNR-AMD) that `scripts/build-dlssnr.sh` builds into the neural rendering package (see [Neural rendering](NEURAL-RENDERING.md)), and the OptiScaler and ReShade downloads that go into it, each with the source commit it was built from. None of them is a fork. OptiScaler and ReShade are packed as released; DLSSNR-AMD is built with the patches in [`scripts/dlssnr-patches`](../scripts/dlssnr-patches), which make it fit those two versions. Each patch says why it is there. `.github/workflows/dlssnr.yml` publishes the result on a `dlssnr-<version>` tag.
 
 The existing `Proton-UWP` default branch is preserved. Ferestre uses its separate `ferestre` branch. Builds use the locked commit, even after that branch advances.
 
@@ -24,6 +24,7 @@ git submodule sync -- third_party/xodus-cli
 git submodule update --init third_party/xodus-cli
 scripts/check-sources.sh --remote
 cargo build --locked --release --manifest-path third_party/xodus-cli/Cargo.toml -p xodus-cli -p xodus-service
+packaging/client-source.sh third_party/xodus-cli third_party/xodus-cli/target/release  # only to package it
 cargo build --locked --release --workspace
 ```
 
@@ -46,4 +47,4 @@ To update a component, commit its changes in its fork. Update its parent's gitli
 
 The initial migration reconstructs the former build inputs and verifies their source trees against the imported commits. Changes to `.gitmodules` and nested gitlinks select those forks; they do not add new Wine/runtime behaviour. The previous runtime binaries remain usable.
 
-Component licences remain with their source repositories. The source lock travels with installed launcher resources, so binary downloads identify the exact corresponding source. See [NOTICE](../NOTICE).
+The Xodus client goes out with its licence and its exact source: `LICENSE` and `SOURCE` (the repository and the commit it was built from) are beside its programs in `usr/lib/ferestre/client` of the AppImage and the release archive, and in `/usr/share/licenses/ferestre-client` of the AUR package. `packaging/client-source.sh` writes both from the checkout the client was built from, and no package with a client is built without them. The other components' licences remain with their source repositories. The source lock travels with installed launcher resources and names the commits this Ferestre was made for. See [NOTICE](../NOTICE).

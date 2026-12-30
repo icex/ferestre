@@ -3,11 +3,14 @@
 //! Today `[dlssnr] dll-url`, the one place a download URL for
 //! `nvngx_dlssnr.dll` may come from besides [`DLL_URL_ENV`] (this repository
 //! never holds such a URL), and `[dlssnr] menu-key`, the key that opens
-//! DLSSNR-AMD's NR Control menu in every game.
+//! DLSSNR-AMD's NR Control menu in every game. `[in-game-bar] enabled = false`
+//! turns the in-game bar off; it is on until then. `[in-game-bar] shortcut`
+//! and `button` say what opens it.
 //!
 //! The file is edited as a plain TOML table, so tables and keys this build
 //! does not know survive a write.
 
+use crate::bar::trigger::{Button, Shortcut};
 use crate::paths::Paths;
 use anyhow::{anyhow, bail, Result};
 use std::path::{Path, PathBuf};
@@ -19,6 +22,10 @@ pub const DLL_URL_ENV: &str = "FERESTRE_DLSSNR_DLL_URL";
 const TABLE: &str = "dlssnr";
 const DLL_URL: &str = "dll-url";
 const MENU_KEY: &str = "menu-key";
+const BAR: &str = "in-game-bar";
+const ENABLED: &str = "enabled";
+const SHORTCUT: &str = "shortcut";
+const BUTTON: &str = "button";
 /// NR Control's key when none is set. Upstream's End is missing from many
 /// compact keyboards (a Mac's, an iPad's); `menu-key = "End"` keeps it.
 pub const DEFAULT_MENU_KEY: &str = "Ctrl+Y";
@@ -104,13 +111,80 @@ pub fn dlssnr_menu_key(config_dir: &Path) -> Result<String> {
     Ok(key.to_string())
 }
 
+/// `[in-game-bar] enabled`: whether games are started with the in-game bar.
+/// On unless the file says `false`.
+pub fn in_game_bar(config_dir: &Path) -> Result<bool> {
+    let table = read(config_dir)?;
+    match table.get(BAR).and_then(|t| t.get(ENABLED)) {
+        None => Ok(true),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            anyhow!(
+                "{}: [{BAR}] {ENABLED} is not true or false",
+                file(config_dir).display()
+            )
+        }),
+    }
+}
+
+/// Turn the in-game bar on or off for the games started from now on. On is the
+/// default, so it removes the key.
+pub fn set_in_game_bar(config_dir: &Path, on: bool) -> Result<()> {
+    set(config_dir, BAR, ENABLED, (!on).then_some(false))
+}
+
+/// One key of `[in-game-bar]` that is text, read by `parse`.
+fn bar_text<T>(
+    config_dir: &Path,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>> {
+    let table = read(config_dir)?;
+    let Some(value) = table.get(BAR).and_then(|t| t.get(name)) else {
+        return Ok(None);
+    };
+    match value.as_str().and_then(parse) {
+        Some(value) => Ok(Some(value)),
+        None => bail!(
+            "{}: [{BAR}] {name} is not one Ferestre knows",
+            file(config_dir).display()
+        ),
+    }
+}
+
+/// `[in-game-bar] shortcut`: the keys that open the bar. On X11 they are the
+/// shortcut; elsewhere they are what the desktop is asked for.
+pub fn in_game_bar_shortcut(config_dir: &Path) -> Result<Shortcut> {
+    Ok(bar_text(config_dir, SHORTCUT, Shortcut::parse)?.unwrap_or_else(default_shortcut))
+}
+
+fn default_shortcut() -> Shortcut {
+    Shortcut::parse(Shortcut::DEFAULT).expect("the default is a shortcut")
+}
+
+/// Set `[in-game-bar] shortcut`. The default removes the key.
+pub fn set_in_game_bar_shortcut(config_dir: &Path, shortcut: &Shortcut) -> Result<()> {
+    let own = (*shortcut != default_shortcut()).then(|| shortcut.to_string());
+    set(config_dir, BAR, SHORTCUT, own)
+}
+
+/// `[in-game-bar] button`: what opens the bar on a controller.
+pub fn in_game_bar_button(config_dir: &Path) -> Result<Button> {
+    Ok(bar_text(config_dir, BUTTON, Button::from_name)?.unwrap_or_default())
+}
+
+/// Set `[in-game-bar] button`. The default removes the key.
+pub fn set_in_game_bar_button(config_dir: &Path, button: Button) -> Result<()> {
+    let own = (button != Button::default()).then(|| button.name());
+    set(config_dir, BAR, BUTTON, own)
+}
+
 /// Set or, with `None`, remove `[dlssnr] menu-key` (back to
 /// [`DEFAULT_MENU_KEY`]).
 pub fn set_dlssnr_menu_key(config_dir: &Path, key: Option<&str>) -> Result<()> {
     if let Some(key) = key {
         check_menu_key(key)?;
     }
-    set(config_dir, MENU_KEY, key)
+    set(config_dir, TABLE, MENU_KEY, key)
 }
 
 /// Set or, with `None`, remove `[dlssnr] dll-url`. Only `https://` URLs.
@@ -118,24 +192,29 @@ pub fn set_dlssnr_dll_url(config_dir: &Path, url: Option<&str>) -> Result<()> {
     if let Some(url) = url {
         check_https(url)?;
     }
-    set(config_dir, DLL_URL, url)
+    set(config_dir, TABLE, DLL_URL, url)
 }
 
-/// Set or, with `None`, remove one key of `[dlssnr]`, keeping the rest.
-fn set(config_dir: &Path, name: &str, value: Option<&str>) -> Result<()> {
+/// Set or, with `None`, remove one key of `[in_table]`, keeping the rest.
+fn set(
+    config_dir: &Path,
+    in_table: &str,
+    name: &str,
+    value: Option<impl Into<toml::Value>>,
+) -> Result<()> {
     let mut table = read(config_dir)?;
     match value {
         Some(value) => {
             let section = table
-                .entry(TABLE)
+                .entry(in_table)
                 .or_insert_with(|| toml::Value::Table(toml::Table::new()));
             let Some(section) = section.as_table_mut() else {
-                bail!("{}: {TABLE} is not a table", file(config_dir).display());
+                bail!("{}: {in_table} is not a table", file(config_dir).display());
             };
-            section.insert(name.into(), toml::Value::String(value.into()));
+            section.insert(name.into(), value.into());
         }
         None => {
-            let now_empty = match table.get_mut(TABLE).and_then(toml::Value::as_table_mut) {
+            let now_empty = match table.get_mut(in_table).and_then(toml::Value::as_table_mut) {
                 Some(section) => {
                     section.remove(name);
                     section.is_empty()
@@ -143,7 +222,7 @@ fn set(config_dir: &Path, name: &str, value: Option<&str>) -> Result<()> {
                 None => false,
             };
             if now_empty {
-                table.remove(TABLE);
+                table.remove(in_table);
             }
         }
     }
@@ -238,6 +317,63 @@ mod tests {
         set_dlssnr_menu_key(c, None).unwrap();
         assert_eq!(dlssnr_menu_key(c).unwrap(), "Ctrl+Y");
         assert!(file_dlssnr_dll_url(c).unwrap().is_some());
+    }
+
+    #[test]
+    fn what_opens_the_bar_is_kept_beside_the_switch() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert_eq!(in_game_bar_button(c).unwrap(), Button::Xbox);
+        assert_eq!(
+            in_game_bar_shortcut(c).unwrap().to_string(),
+            Shortcut::DEFAULT
+        );
+        set_in_game_bar(c, false).unwrap();
+        set_in_game_bar_button(c, Button::ViewMenu).unwrap();
+        set_in_game_bar_shortcut(c, &Shortcut::parse("ctrl+f9").unwrap()).unwrap();
+        assert!(!in_game_bar(c).unwrap());
+        assert_eq!(in_game_bar_button(c).unwrap(), Button::ViewMenu);
+        assert_eq!(in_game_bar_shortcut(c).unwrap().to_string(), "Ctrl+F9");
+        set_in_game_bar_button(c, Button::Xbox).unwrap();
+        set_in_game_bar_shortcut(c, &default_shortcut()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(c.join(FILE)).unwrap(),
+            "[in-game-bar]\nenabled = false\n"
+        );
+        std::fs::write(
+            c.join(FILE),
+            "[in-game-bar]\nbutton = 3\nshortcut = \"G\"\n",
+        )
+        .unwrap();
+        for error in [
+            in_game_bar_button(c).unwrap_err(),
+            in_game_bar_shortcut(c).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("[in-game-bar]"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_in_game_bar_is_on_until_turned_off() {
+        let config = tempfile::tempdir().unwrap();
+        let c = config.path();
+        assert!(in_game_bar(c).unwrap(), "on by default");
+        set_dlssnr_menu_key(c, Some("End")).unwrap();
+        assert!(in_game_bar(c).unwrap());
+        set_in_game_bar(c, false).unwrap();
+        assert!(!in_game_bar(c).unwrap());
+        let text = std::fs::read_to_string(c.join(FILE)).unwrap();
+        assert!(text.contains("enabled = false"), "{text}");
+        assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
+        set_in_game_bar(c, true).unwrap();
+        assert!(in_game_bar(c).unwrap());
+        assert_eq!(dlssnr_menu_key(c).unwrap(), "End");
+        // As it was written while the bar was off by default.
+        std::fs::write(c.join(FILE), "[in-game-bar]\nenabled = true\n").unwrap();
+        assert!(in_game_bar(c).unwrap());
+        std::fs::write(c.join(FILE), "[in-game-bar]\nenabled = \"yes\"\n").unwrap();
+        let err = in_game_bar(c).unwrap_err().to_string();
+        assert!(err.contains("enabled"), "{err}");
     }
 
     #[test]

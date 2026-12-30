@@ -378,6 +378,76 @@ class SessionProcessTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_the_bar_is_told_of_a_game_without_an_x11_window(self):
+        """The in-game bar finds games by their X11 windows. One on Wine's
+        Wayland driver, or in a Gamescope that is itself a Wayland window, has
+        none."""
+        native = dict(WAYLAND, FERESTRE_NATIVE_WAYLAND='1')
+        scaled = dict(WAYLAND, FERESTRE_GAMESCOPE_RESOLUTION='1280x720')
+        x11 = dict(FERESTRE_GAMESCOPE_RESOLUTION='1280x720', XDG_SESSION_TYPE='x11', DISPLAY=':fixture')
+        cases = {
+            'native': (native, True, True),
+            'native, with a runtime that cannot': (native, False, False),
+            'compatibility': (WAYLAND, True, False),
+            'in Gamescope': (scaled, True, True),
+            'in Gamescope, which does not start': (dict(scaled, BROKEN='1'), True, False),
+            'in Gamescope on X11': (x11, True, False),
+            'in Gamescope on X11, where Wayland is asked for': (dict(x11, FERESTRE_NATIVE_WAYLAND='1'), True, False),
+        }
+        for case, (display, driver, expected) in cases.items():
+            with self.subTest(case), tempfile.TemporaryDirectory(prefix='ferestre-bar-session-') as directory:
+                root = Path(directory)
+                runtime, bar = root / 'runtime', root / 'bar'
+                bar.mkdir()
+                write(runtime / 'proton', '#!/bin/sh\n# PROTON_ENABLE_WAYLAND\n')
+                if driver:
+                    write(runtime / 'files/lib/wine/x86_64-unix/winewayland.so', 'driver')
+                    write(runtime / 'files/lib/wine/x86_64-windows/winewayland.drv', 'driver')
+                    write(runtime / 'files/share/default_pfx/drive_c/windows/system32/winewayland.drv', 'driver')
+                write(root / 'bin/kscreen-doctor', f'#!{sys.executable}\nimport json\nprint(json.dumps(' +
+                      repr({'outputs': [{'enabled': True, 'hdr': False, 'currentModeId': '1', 'modes': [
+                          {'id': '1', 'refreshRate': 60, 'size': {'width': 3840, 'height': 2160}}]}]}) + '))\n')
+                write(root / 'bin/xrandr', '#!/bin/sh\necho "DP-1 connected primary 3840x2160+0+0"\n')
+                write(root / 'bin/gamescope', f'#!{sys.executable}\nimport os,sys\nfrom pathlib import Path\n'
+                      "if os.environ.get('BROKEN'): sys.exit(1)\n"
+                      "Path(os.environ['RECEIPT']).write_text(sys.argv[2])\n"
+                      "os.environ['DISPLAY']=':nested';os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"
+                      "args=sys.argv[sys.argv.index('--')+1:];os.execv(args[0],args)\n")
+                env = {k: v for k, v in os.environ.items() if k not in (*session.DISPLAY_ENV, *session.FLAGS)}
+                env.update(display, FERESTRE_PERFORMANCE_READY='1', PROTON_DIR=str(runtime),
+                           FERESTRE_BAR_DIR=str(bar), RECEIPT=str(root / 'backend'),
+                           PATH=str(root / 'bin') + ':' + os.environ['PATH'])
+                # The game sees it: the launch knows before there is a window.
+                code = ("import os,sys;"
+                        "sys.exit(10 + os.path.exists(os.environ['FERESTRE_BAR_DIR'] + '/wayland'))")
+                result = subprocess.run([sys.executable, str(SCRIPT), '--', sys.executable, '-c', code],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 10 + expected, result.stderr)
+                if 'Gamescope' in case and 'not start' not in case:
+                    backend = 'sdl' if 'X11' in case else 'wayland'
+                    self.assertEqual((root / 'backend').read_text(), backend)
+                # A bar that is off has no folder, and one that is gone is no
+                # reason not to start.
+                env['FERESTRE_BAR_DIR'] = str(root / 'gone')
+                result = subprocess.run([sys.executable, str(SCRIPT), '--', 'true'],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_bar_is_told_whose_window_it_is(self):
+        with tempfile.TemporaryDirectory(prefix='ferestre-session-bar-') as directory:
+            env = {'FERESTRE_BAR_DIR': directory}
+            session.no_x11_window(env)
+            self.assertEqual((Path(directory) / 'wayland').read_text(), '')
+            session.no_x11_window(env, os.getpid())
+            started = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
+            self.assertEqual((Path(directory) / 'wayland').read_text(), f'{os.getpid()} {started}')
+            # A process whose environment is not for this user, as that of a
+            # Gamescope with file capabilities.
+            gone = subprocess.Popen(['true'])
+            gone.wait()
+            session.no_x11_window(env, gone.pid)
+            self.assertEqual((Path(directory) / 'wayland').read_text(), 'hidden')
+
     def test_inherited_images_and_stop_channel_survive_game_session(self):
         with tempfile.TemporaryDirectory(prefix='ferestre-session-fds-') as directory:
             root = Path(directory)
@@ -484,17 +554,23 @@ class SessionProcessTests(unittest.TestCase):
                   "assert sys.argv[1:12] == ['--backend','wayland','-f','-w','1280','-h','720','-S','fit','-F','linear']\n"
                   "assert '--force-windows-fullscreen' in sys.argv and '--hdr-enabled' not in sys.argv\n"
                   "assert 'WINE_DLL_FILE_MAP' not in os.environ\n"
+                  "assert 'FERESTRE_BAR_FRAMES' not in os.environ\n"
+                  "assert os.environ['FERESTRE_BAR_DIR'] == '/run/bar'\n"
                   "os.environ['DISPLAY']=':fixture';os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"
                   "args=sys.argv[sys.argv.index('--')+1:];os.execv(args[0],args)\n")
             env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'],
                        WAYLAND_DISPLAY='fixture-parent', FERESTRE_GAMESCOPE_RESOLUTION='1280x720',
-                       WINE_DLL_FILE_MAP='Game.exe=200')
+                       WINE_DLL_FILE_MAP='Game.exe=200', FERESTRE_BAR_FRAMES='1',
+                       FERESTRE_BAR_DIR='/run/bar')
             hold = session.GamescopeHold()
             try:
                 nested = hold.start(env, dict(HDR, width=3840, height=2160))
                 self.assertIsNotNone(nested)
                 self.assertEqual(nested['DISPLAY'], ':fixture')
                 self.assertEqual(nested['WINE_DLL_FILE_MAP'], 'Game.exe=200')
+                # The game itself is measured.
+                self.assertEqual(nested['FERESTRE_BAR_FRAMES'], '1')
+                self.assertEqual(nested['FERESTRE_BAR_DIR'], '/run/bar')
             finally:
                 hold.close()
 
@@ -503,7 +579,8 @@ class SessionProcessTests(unittest.TestCase):
             root = Path(directory)
             fake = root / 'gamescope'
             write(fake, f'#!{sys.executable}\nimport os,sys\n'
-                  "assert '--force-windows-fullscreen' not in sys.argv and '-f' not in sys.argv\n"
+                  "assert sys.argv[1:5] == ['--backend','wayland','-f','--hdr-enabled']\n"
+                  "assert '--force-windows-fullscreen' not in sys.argv\n"
                   "assert 'WINE_DLL_FILE_MAP' not in os.environ\nassert 'FERESTRE_STOP_FD' not in os.environ\n"
                   "os.closerange(3,1024)\nos.environ['DISPLAY']=':fixture'\n"
                   "os.environ['GAMESCOPE_WAYLAND_DISPLAY']='nested'\n"

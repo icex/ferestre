@@ -427,6 +427,31 @@ impl Toasts {
         }
     }
 
+    /// Take these out of what is shown and out of the history.
+    pub(crate) fn forget(&self, titles: &[String]) {
+        if titles.is_empty() {
+            return;
+        }
+        let is_one = |title: &String| titles.contains(title);
+        let shown: Vec<u64> = {
+            let entries = self.0.entries.borrow();
+            let shown = entries.iter().filter(|entry| is_one(&entry.title));
+            shown.map(|entry| entry.id).collect()
+        };
+        for id in shown {
+            self.remove(id);
+        }
+        let left = {
+            let mut history = self.0.history.borrow_mut();
+            history.retain(|title| !is_one(title));
+            history.len()
+        };
+        self.0.unread.set(self.0.unread.get().min(left));
+        for listener in self.0.listeners.borrow().iter() {
+            listener();
+        }
+    }
+
     fn remove(&self, id: u64) {
         let entry = {
             let mut entries = self.0.entries.borrow_mut();

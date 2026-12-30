@@ -1,0 +1,22 @@
+[package]
+name = "ferestre-trigger"
+description = "What opens Ferestre's in-game bar: a controller button, a desktop shortcut or a command"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ferestre-core = { path = "../ferestre-core" }
+libc.workspace = true
+# D-Bus, for the desktop's shortcut service. The same as ferestre-gui's and
+# ferestre-overlay's GTK uses; ferestre-core stays free of it.
+gio = "0.20"
+glib = "0.20"
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
+x11rb = "0.13"
+
+[dev-dependencies]
+serde_json.workspace = true

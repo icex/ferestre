@@ -65,10 +65,19 @@ def main():
             s.check(calls()[1] == ['install', ids[1], str(folders[1])], 'queued update also uses the exact recorded folder')
             for n, folder in enumerate(folders):
                 s.check((folder / 'keep-existing-data').read_text() == f'existing game {n}', 'existing files remain intact')
-            button = wait(lambda r: s.row_button(r, 'Launch Game 0', 'Update'), 'completed fixture still offers cached update')
+            wait(lambda r: s.row_button(r, 'Launch Game 0', 'Update'), 'completed fixture still offers cached update')
             folders[0].rename(folders[0].with_name('disconnected-install'))
-            s.click(button)
-            wait(lambda r: any('installed game folder is unavailable' in t for t in s.texts(r)), 'unavailable installed folder is explained')
+            # The rows are made anew after an update, and a press on an old one is lost.
+            def explained(r):
+                if any('installed game folder is unavailable' in t for t in s.texts(r)):
+                    return True
+                button = s.row_button(r, 'Launch Game 0', 'Update')
+                if button and time.monotonic() >= explained.again:
+                    s.click(button)
+                    explained.again = time.monotonic() + 3
+                return False
+            explained.again = 0
+            wait(explained, 'unavailable installed folder is explained')
             s.check(len(queue()) == 1 and queue()[0]['product_id'] == ids[1], 'missing folder never queues a replacement installation elsewhere')
             s.check(not s.find_all(app, role='button', name='Choose install folder'), 'missing folder does not fall back to an install prompt')
             s.click_named(frame, 'Stop Download')

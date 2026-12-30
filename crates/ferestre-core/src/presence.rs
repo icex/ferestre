@@ -118,7 +118,7 @@ pub fn player<'a>(profiles: &'a Profiles, roles: Option<&Selection>) -> Option<&
     profiles.profiles.iter().find(|p| p.id == id)
 }
 
-fn for_player(client: &OsStr, player: &str) -> Command {
+pub(crate) fn for_player(client: &OsStr, player: &str) -> Command {
     let mut command = Command::new(client);
     command.arg("--profile").arg(player);
     // The flag is the only selector. Launch variables name the Store account

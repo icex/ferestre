@@ -26,7 +26,7 @@
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Written beside the state directory, one file per title.
@@ -1049,6 +1049,32 @@ pub fn is_partial(dir: &Path) -> bool {
     dir.join(PARTIAL_CONTAINER).exists() || update_incomplete(dir)
 }
 
+/// Whether `dir` holds a finished install. The package header and manifest
+/// land early in a download, so their being there is not enough while the
+/// temporary container is still beside them.
+pub fn is_complete(dir: &Path) -> bool {
+    looks_installed(dir) && !is_partial(dir)
+}
+
+/// Finished installs directly below `games_dir`, by the product id their
+/// package names, with the folder each is in.
+pub fn products_in(games_dir: &Path) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(games_dir) else {
+        return found;
+    };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        if dir.is_dir() && is_complete(&dir) {
+            if let Some(id) = store_id(&dir) {
+                found.entry(id).or_insert(dir);
+            }
+        }
+    }
+    found
+}
+
 /// Product ids named by installed packages below a games directory.
 ///
 /// Install directories are deliberately not used as identities. Older client
@@ -1109,7 +1135,7 @@ pub fn package_identity(install_dir: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-fn store_id(install_dir: &Path) -> Option<String> {
+pub fn store_id(install_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(game_config(install_dir)?).ok()?;
     let open = "<StoreId>";
     let start = text.find(open)? + open.len();

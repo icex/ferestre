@@ -18,7 +18,7 @@
 use crate::keep_awake::{self, KeepAwake};
 use crate::paths::Paths;
 use crate::recipe::Recipe;
-use crate::{epic_games, running};
+use crate::{detached, epic_games, running};
 use anyhow::{Context, Result};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -217,9 +217,10 @@ pub fn remove_entry(config_dir: &Path) -> Result<Option<PathBuf>> {
 }
 
 fn background_command(program: &Path) -> Command {
-    // Without the variables of the AppImage mount this process runs from.
+    // Without the variables of the AppImage mount this process runs from, and
+    // without what would keep that mounted.
     let mut command = crate::updater::image_command(program);
-    command
+    detached::without_our_files(&mut command)
         .arg(COMMAND)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -306,6 +307,7 @@ pub fn exec_quote(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
     #[test]
     fn imported_epic_and_own_games_count_and_other_prefixes_do_not() {
@@ -355,6 +357,27 @@ mod tests {
         std::fs::write(&path, "[Desktop Entry]\nName=mine\n").unwrap();
         assert_eq!(remove_entry(tmp.path()).unwrap(), None);
         assert!(path.is_file());
+    }
+
+    /// The AppImage runtime leaves one open that keeps the image mounted.
+    #[test]
+    fn the_watcher_gets_none_of_our_open_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = std::fs::File::create(tmp.path().join("ours")).unwrap();
+        // Safety: it changes a flag of a file that is open here.
+        assert_eq!(
+            unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_SETFD, 0) },
+            0
+        );
+        let look = "for open in /proc/$$/fd/*; do [ $open -ef ours ] && exit 1; done; exit 0";
+        std::fs::write(tmp.path().join(COMMAND), look).unwrap();
+        let has_none = |command: &mut Command| {
+            let status = command.current_dir(tmp.path()).status();
+            status.unwrap().success()
+        };
+        let sh = Path::new("/bin/sh");
+        assert!(!has_none(Command::new(sh).arg(COMMAND)));
+        assert!(has_none(&mut background_command(sh)));
     }
 
     #[test]

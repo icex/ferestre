@@ -53,7 +53,7 @@ elif command=='update':print(json.dumps({'version':'1.0.0.0'}))
 elif command=='logout':
  for p in profiles['profiles']:
   if p['id']==profile:p['signed_in']=False
- (root/'profiles.json').write_text(json.dumps(profiles))
+ (root/'profiles.new').write_text(json.dumps(profiles));(root/'profiles.new').replace(root/'profiles.json')
 elif command=='presence' and args[1]=='get':
  status=json.loads((root/'presence-get.json').read_text())
  if (root/'posted').exists():
@@ -108,9 +108,12 @@ OFFLINE = {"schema": 1, "state": "Offline", "devices": []}
 
 def write(path, text, executable=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    # Whole or not at all: somebody may be reading it.
+    part = path.with_name(path.name + ".new")
+    part.write_text(text)
     if executable:
-        path.chmod(0o755)
+        part.chmod(0o755)
+    part.replace(path)
 
 
 def deadline():
@@ -180,6 +183,10 @@ summary="Synthetic presence fixture"
         for key in ("APPIMAGE", "FERESTRE_ACCOUNT_ROLES", "XODUS_ACCOUNT_PROFILE", "XODUS_STORE_PROFILE", "XODUS_PLAYER_PROFILE"):
             env.pop(key, None)
         env["FERESTRE_APPLICATION_ID"] = "io.github.icex.ferestre.PresenceTest"
+        # The in-game bar is on unless it is turned off: none for these launches.
+        env["FERESTRE_OVERLAY"] = str(home / "no-bar")
+        # The launch scripts, also for programs that were built outside this tree.
+        env["XODUS_REPO_DIR"] = str(Path(__file__).resolve().parents[1])
 
         def calls():
             path = home / "client.log"
