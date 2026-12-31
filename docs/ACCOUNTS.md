@@ -25,7 +25,7 @@ Separate Store/Player selection requires a compatible runtime. Ferestre's runtim
 
 Each Player has separate game save storage. Switching Player accounts can therefore show a different set of saves. Keep using the same Player to continue that Player's progress; changing the Store account does not select another Player's saves.
 
-Cloud-save and online features depend on the game. Check its [compatibility notes](COMPATIBILITY.md#the-matrix) for the tested scope.
+Saves stay on this PC unless you turn on [Xbox cloud saves](CLOUD-SAVES.md), which is experimental and off. Online features depend on the game. Check its [compatibility notes](COMPATIBILITY.md#the-matrix) for the tested scope.
 
 ## Refresh purchases or subscriptions
 

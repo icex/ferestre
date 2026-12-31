@@ -40,7 +40,8 @@ while IFS= read -r path; do
         tests/gui_*.py|tests/controller_driver.py|tests/test_gui_actions.py|\
         tests/run_wayland_gui.py|tests/wayland_focus.py|tests/fake_packagekit.py|\
         tests/fake_shortcuts_portal.py|tests/fake_session_end.py|\
-        tests/run_gui_ci.py|tests/gui_ci.json|tests/fixtures/*|titles/*)
+        tests/run_gui_ci.py|tests/gui_ci.json|tests/cloud_saves_fixture.py|\
+        tests/fixtures/*|titles/*)
             gui=true ;;
     esac
     case "$path" in

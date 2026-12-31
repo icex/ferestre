@@ -71,6 +71,7 @@ game. Each is `python3 tests/<name>.py`; CI's `test` job lists them all.
 | `test_proton_wine_shim.py`, `test_launch_gdk.py`, `test_fix_xcurl.py`, `test_install_xodus_proton.py` | the launch scripts in `scripts/` |
 | `test_run_already_running.py` | `ferestre run` refuses, with exit code 4, a title already running in its prefix (a fake `FakeGame.exe` in a throwaway prefix under `/var/tmp`), or one another `run` is still starting (it holds `<prefix>/.ferestre-run.lock`); `--force` does not get past it, `--dry-run` does not check; the refusal is appended to the launch log and, outside the window, sent to a fake `gdbus` as a desktop notification |
 | `test_bar_launch.py` | the in-game bar's side of `ferestre run`, with a fake overlay, Proton and Wine: a launch registers and its entry ends with it, the game gets its folder and no descriptor, a stop is one `taskkill` by name, and one by process ID for a Store game, which Wine has no name for, unless another title runs in the prefix; it never goes on to end the game (it watches for 18 s) and is not claimed for a game still starting or one whose image name something else in the prefix has, also in the real-path image view (needs unprivileged user namespaces), a missing, stuck or crashed overlay holds nothing up, and nothing happens with the setting off or `--steam`; the overlay is started with only the listed environment and at most three times; setup steps get the folder too; under a stand-in for Steam's subreaper nothing is left once a launch has ended or was killed, and another launch then starts the overlay it needs; an AppImage's overlay gets nothing from the launch's mount (the shipped `AppRun` in two folders), but shares the unpacked files where there is no FUSE; Wine left in the prefix is waited for and never ended; and the frame counter is added to the player's layers but not to a game with anti-cheat; a game with a Wayland window keeps the bar only if the overlay finds such windows, and otherwise one notification says that there is none |
+| `test_cloud_saves.py` | Xbox cloud saves with the real `ferestre run` and `ferestre saves`, and a client and a game that are scripts (`cloud_saves_fixture.py`): nothing is asked while syncing is off, a download before the start and an upload once the game and its Wine have ended, each question from the window, Steam and a terminal, no connection, an upload cut short, Stop during a game and during an upload, two Players, damaged saves, a cloud that lost all saves, a sign-out during an upload, a failed look-up of the accounts, no folder's name in an error, backups brought back, and that `look` and `copy` only read |
 | `test_bar_trigger.py` | what opens the in-game bar: a stand-in GlobalShortcuts portal (`fake_shortcuts_portal.py`) on a private bus, a key grab on an Xvfb of its own, and `ferestre bar toggle`; and that the overlay goes about ten seconds after the last game. The player is never asked over a game without having agreed on that desktop, nor again after a refusal, and an overlay that is there takes a changed shortcut. The portal acts as KDE's does, or as GNOME's: it sends presses only to a session that has bound the shortcut, and KDE's never asks twice, so its settings have to open. `bar_stand_in`, an example of `ferestre-trigger`, stands in for the overlay: build it first |
 | `test_keep_awake_watch.py` | `ferestre keep-awake-watch` on a private D-Bus with a fake desktop and a fake Epic game: it asks for the screen while the game runs, lets go after, and runs once per user |
 | `test_game_session.py` | display path, HDR and performance-profile selection, and what the in-game bar is told about the game's window |
@@ -128,6 +129,7 @@ also runs there where there is no Xvfb; `gui_smoke.py` needs X.
 | `gui_local_games.py` | a local game's row, menu, anti-cheat caution, Add to Steam and forget-only removal |
 | `gui_accounts.py`, `gui_accounts_controller.py` | separate Store and Player accounts, and that signing out first has the in-game bar's chat forget the account (a stand-in for `ferestre-chat`) |
 | `gui_presence.py` | "Show me online" while a game runs |
+| `gui_cloud_saves.py` | "Sync saves with Xbox": the switch, the line on a game's page during and after a sync, and every question, that none has an answer chosen in advance and that Escape and B start and change nothing; `--controller` answers them with a controller, `--shots DIR` keeps pictures |
 | `gui_suspend_place.py` (`--shots DIR` for pictures) | Settings, "Suspend games": where they go, with a stand-in for `/sys` (`FERESTRE_SYS_DIR`) that makes the drive below the test an NVMe drive, a SATA SSD, a hard disk, a USB drive or an unknown one: the default, each warning, memory only, a folder chosen in the folder browser, one that is gone, and that `ferestre suspend-to` says and sets the same |
 | `gui_friends.py` (also `--narrow`, `--controller`, `--by-accident`, `--sign-out`) | the Friends page with two invented accounts (`fake-social-v2.py`) and a stand-in browser: requests, favourites, chats, cards, questions, a search for other players and a friend request to one, Xbox's page, a Player change that leaves nothing behind, slow and failing answers, messages that are there at once and once, also with an older client, 500 friends, one page at a time, a controller only, presses at the moment when what has the focus goes, which answer no request, and a slow, a failing and an early sign-out during which nothing of the account is read or kept and the in-game bar can see who leaves |
 | `gui_in_game_bar.py` | Settings, "In-game bar": on by default, one notification about it with a button that leads there, no question about the shortcut until the player asks for one, that on X11 and from a stand-in portal that refuses and then grants it, the reason where the bar cannot work, and that turning it off is kept and ends a call in a bar that runs (a stand-in for the bar) |
@@ -1022,6 +1024,26 @@ brings them back **on the real card, which it can reset**. `tests/card/trial-whe
 a moment when nobody is there. `tests/card/lets-go.py` and `kernel-files.c` need a card but do not
 stop or change anything, and run on an Intel one too. Without any card, `tests/card/run-fake.sh` tries the
 same with a stand-in for the driver, which refuses what the kernel refuses. See `tests/card/README.md`.
+
+### Xbox cloud saves
+
+[Xbox cloud saves](CLOUD-SAVES.md) are tested without Xbox, an account or a real
+save. **No test may talk to Xbox's storage, not even to read.** From small to
+whole:
+
+| | Covers |
+|---|---|
+| `cargo test -p ferestre-core cloud_saves` | the save folder read strictly and cut off at every byte, the choice of folder, the table of decisions, backups, an end at every step, and a model: several PCs, Players and a cloud do random things, also with prefixes deleted and old copies put back. No save may be lost without a backup, and none replaced in the cloud that this prefix has not had or the player has not decided against. `FERESTRE_SEEDS=5000` or `200-400` runs other rounds of it |
+| `tests/test_cloud_saves.py` | the real `ferestre`, with scripts for the client and the game. In CI |
+| `tests/gui_cloud_saves.py` | the window. In CI, see section 3 |
+| `tests/cloud_saves_end_to_end.py` | the real client too, against the stand-in service in the client's sources: two PCs in turn, without a connection and at once, the connection cut at every request of a sync, all saves deleted on one of them, parts that come compressed, and that `look` and `copy` send nothing but GET. By hand, about eight minutes |
+| `tests/cloud_saves_wine.py` | the shipped runtime too: a Windows program (`cloud_saves_wine.c`) reads through XGameSave what Ferestre wrote into a prefix that Proton has not seen, changes it, and Ferestre uploads that. By hand |
+
+The two that are run by hand say at their top what they need. The client for the
+first is built with `--features saves-test-server`: it signs in nobody and never
+talks to Xbox. Build the program for the second as `run-tests.sh` builds
+`xgr_tests.c`. Both belong before a release that changes how saves are read,
+written or decided on.
 
 ### README screenshots
 

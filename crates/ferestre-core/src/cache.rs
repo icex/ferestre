@@ -56,7 +56,7 @@ pub(crate) fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
             .mode(mode)
             .open(&temporary)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        flush(&file)?;
         drop(file);
         std::fs::rename(&temporary, path)?;
         sync_directory(parent);
@@ -128,7 +128,16 @@ fn is_digits(s: &str) -> bool {
 /// sync a directory, and the file itself is already on disk by then.
 pub(crate) fn sync_directory(dir: &Path) {
     if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
+        let _ = flush(&handle);
+    }
+}
+
+/// Bring a file to the disk. Not in unit tests: no power fails there, and on a
+/// busy disk each one takes long.
+pub(crate) fn flush(file: &std::fs::File) -> std::io::Result<()> {
+    match cfg!(test) {
+        true => Ok(()),
+        false => file.sync_all(),
     }
 }
 

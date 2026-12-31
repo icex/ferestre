@@ -115,7 +115,7 @@ fn environment(bytes: &[u8]) -> Vec<(OsString, OsString)> {
 
 /// The same directory, however the two spellings differ: a trailing slash
 /// (Proton writes one), or a symlink on the way.
-pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
+pub fn same_dir(a: &Path, b: &Path) -> bool {
     let trim = |p: &Path| PathBuf::from(p.as_os_str().to_string_lossy().trim_end_matches('/'));
     let (a, b) = (trim(a), trim(b));
     a == b

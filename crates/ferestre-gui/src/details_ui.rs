@@ -299,6 +299,9 @@ pub fn open(
         overview.append(&line);
     }
     overview.append(&compat::section(report));
+    if !local {
+        overview.append(&cloud_saves_ui::line(ui, product_id, name));
+    }
     overview.append(&report_buttons(ui, product_id, name));
     let mut page_parts = None;
     if !local {

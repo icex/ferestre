@@ -259,8 +259,14 @@ fn redact_word(word: &str, secret_keys: &[&str]) -> String {
     }
     // A long hex id: a device id, a profile hash, also as one folder of a
     // path.
-    let hex =
-        |part: &str| part.len() >= 32 && part.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    // Two with a line between them are an XUID and a game, as in the name of a
+    // folder with saves.
+    let hex = |part: &str| {
+        part.len() >= 32
+            && part
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | '_'))
+    };
     word.split('/')
         .map(|part| if hex(part) { "<hex>" } else { part })
         .collect::<Vec<_>>()
@@ -650,6 +656,10 @@ mod tests {
         }
         assert!(!out.to_lowercase().contains("tudor"), "{out}");
         assert!(out.contains("~/xbox-games/players/<hex>/pfx"), "{out}");
+        // Fifteen digits in a row are masked anyhow, but not every game has them.
+        let folder = "making SystemAppData/wgs/0009A1B2C3D4E5F6_7A1B2C3D4E5F60718293A4B5C6D7E8F9";
+        let out = redact(folder, &private());
+        assert_eq!(out, "making SystemAppData/wgs/<hex>");
     }
 
     #[test]

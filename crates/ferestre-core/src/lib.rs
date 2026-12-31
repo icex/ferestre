@@ -25,6 +25,7 @@ pub mod capability;
 pub mod catalog;
 pub mod client_deps;
 pub mod closing;
+pub mod cloud_saves;
 pub mod cpu_topology;
 pub mod crash_report;
 mod dbus;

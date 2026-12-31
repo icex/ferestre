@@ -255,7 +255,8 @@ pub fn feature(name: &str) -> String {
         "XblCrossPlatformCoop" => "Cross-platform co-op".into(),
         "SharedSplitScreen" => "Shared or split screen".into(),
         "XblAchievements" => "Achievements".into(),
-        "XblCloudSaves" => "Cloud saves".into(),
+        // What the game does there, not what Ferestre does.
+        "XblCloudSaves" => "Cloud saves on Xbox and Windows".into(),
         "XblClubs" => "Clubs".into(),
         "XblPresence" => "Presence".into(),
         "XboxLive" => "Xbox network".into(),

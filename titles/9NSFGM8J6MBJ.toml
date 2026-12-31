@@ -29,5 +29,5 @@ verified-with = "Ferestre 0.1.36 (local build), Trailmakers 262.520.937.0, one S
 
 [[issues]]
 symptom = "Blueprints made on Windows or Xbox do not appear."
-cause = "Ferestre keeps Xbox game saves (WGS) local and does not sync them with Xbox cloud saves."
+cause = "Blueprints are Xbox game saves, which stay on this PC unless syncing is turned on. Syncing is experimental and was not tried with this game."
 fix = "none known."

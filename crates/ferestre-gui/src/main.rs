@@ -15,6 +15,7 @@ mod artwork;
 mod bar_ui;
 mod cancel;
 mod client_check;
+mod cloud_saves_ui;
 mod compat;
 mod controller;
 mod crash_ui;
@@ -613,6 +614,8 @@ struct Ui {
     /// Online status: the Player's switch, what Xbox shows, and the runners
     /// this window's launches report.
     presence: Rc<RefCell<presence_ui::State>>,
+    /// Xbox cloud saves: whose they are, and the syncs under way.
+    saves: Rc<RefCell<cloud_saves_ui::State>>,
     controller_hints: gtk::Label,
     controller_family: Rc<Cell<controller::Family>>,
     controller_connected: Rc<Cell<bool>>,
@@ -1074,6 +1077,7 @@ fn build_ui(app: &adw::Application) {
         package_cancel: Rc::new(RefCell::new(None)),
         cancel_package: cancel_package.clone(),
         presence: Rc::new(RefCell::new(Default::default())),
+        saves: Rc::new(RefCell::new(Default::default())),
     };
 
     sidebar_top.add_bell(&notification_bell(&ui));
@@ -2079,6 +2083,9 @@ fn render_runtime(ui: &Ui, page: &gtk::Box) {
         drop(model);
         page.append(&bar_ui::settings_group(ui, &paths));
         page.append(&suspend_ui::settings_group(ui, &paths));
+        if let Some(saves) = cloud_saves_ui::settings_group(ui, &paths) {
+            page.append(&saves);
+        }
         page.append(&neural_ui::settings_group(ui, &paths));
     }
 }
@@ -4136,6 +4143,16 @@ fn library_components(ui: &Ui, row: &LibraryRow, with_icon: bool) -> Components 
             item(icon, label, Box::new(move || run(&ui, &product_id, &name)));
         }
     }
+    if row.installed && !row.local {
+        if let Some(label) = cloud_saves_ui::menu_item(ui, &row.product_id) {
+            let (ui, product_id) = (ui.clone(), row.product_id.clone());
+            item(
+                "folder-remote-symbolic",
+                label,
+                Box::new(move || cloud_saves_ui::switch_game(&ui, &product_id)),
+            );
+        }
+    }
     if row.has_recipe || row.installed || row.local {
         for (icon, label, kind) in [
             (
@@ -5016,8 +5033,24 @@ fn accounts_allow(ui: &Ui, product_id: &str) -> bool {
     refusal.is_none()
 }
 
+/// What a launch says for the window, among the rest of its output.
+enum Relayed {
+    Presence(ferestre_core::presence::Event),
+    Saves(ferestre_core::cloud_saves::events::Event),
+}
+
 /// Start a title that nothing is in the way of. Returns whether it runs.
 fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
+    start_title_with(ui, product_id, name, None)
+}
+
+/// The same, with the answer to a question about its saves.
+fn start_title_with(
+    ui: &Ui,
+    product_id: &str,
+    name: &str,
+    saves: Option<(ferestre_core::cloud_saves::sync::Answer, String)>,
+) -> bool {
     let key = product_id.to_ascii_uppercase();
     if ui.running.borrow().contains_key(&key) {
         // Meanwhile, while the player was asked.
@@ -5048,6 +5081,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
     let mut command = suspend_ui::launch_command(ui, product_id)
         .unwrap_or_else(|| std::process::Command::new(&program));
     command.arg("run").arg(product_id);
+    command.args(saves.iter().flat_map(cloud_saves_ui::arguments));
     let launch_tag = launch_state::tag();
     command.env(launch_state::TAG, &launch_tag);
     match &roles {
@@ -5150,6 +5184,8 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
             finished.clone(),
         );
     }
+    // Tells when all that the launch said was heard.
+    let (heard, all_heard) = futures_channel::oneshot::channel::<()>();
     // A local game runs no presence runner: there is nothing to follow.
     if let Some(path) = output.clone().filter(|_| uses_accounts) {
         // The launch's runner reports on its stderr, which goes to the
@@ -5159,7 +5195,9 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
         std::thread::spawn(move || {
             state::follow_lines(&path, &following, |line| {
                 if let Some(event) = ferestre_core::presence::parse_relay(line) {
-                    let _ = sender.unbounded_send(event);
+                    let _ = sender.unbounded_send(Relayed::Presence(event));
+                } else if let Some(event) = ferestre_core::cloud_saves::events::parse_relay(line) {
+                    let _ = sender.unbounded_send(Relayed::Saves(event));
                 }
             });
         });
@@ -5168,10 +5206,20 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
             ui,
             #[strong]
             key,
+            #[to_owned]
+            name,
             async move {
                 use futures_util::StreamExt;
+                let _heard = heard;
                 while let Some(event) = events.next().await {
-                    presence_ui::launch_event(&ui, &key, pgid, event);
+                    match event {
+                        Relayed::Presence(event) => {
+                            presence_ui::launch_event(&ui, &key, pgid, event);
+                        }
+                        Relayed::Saves(event) => {
+                            cloud_saves_ui::event(&ui, &key, &name, Some(pgid), event);
+                        }
+                    }
                 }
             }
         ));
@@ -5198,10 +5246,14 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
                 .as_ref()
                 .and_then(|lines| ferestre_core::suspend::ended_text(lines))
                 .map(str::to_string);
+            let question = lines.as_deref().and_then(cloud_saves_ui::question);
             let reason = lines.and_then(|lines| model::launch_failure(&lines));
-            (status, reason, lost)
+            (status, reason, lost, question)
         })
         .await;
+        // What became of its saves is the last that it says.
+        let _ = all_heard.await;
+        let mut skips_sync = false;
         let stopped = ui
             .running
             .borrow()
@@ -5218,6 +5270,7 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
             ui.running_channels.borrow_mut().remove(&key);
             if uses_accounts {
                 presence_ui::launch_ended(&ui, &key);
+                skips_sync = cloud_saves_ui::launch_ended(&ui, &key);
             }
         }
         ui.model.borrow().forget_probes();
@@ -5225,20 +5278,31 @@ fn start_title(ui: &Ui, product_id: &str, name: &str) -> bool {
         let said = status
             .as_ref()
             .ok()
-            .and_then(|(_, reason, _)| reason.as_deref());
+            .and_then(|(_, reason, ..)| reason.as_deref());
+        // The game was not started: it waits for an answer, or for nothing any
+        // more.
+        if skips_sync {
+            let skip = ferestre_core::cloud_saves::sync::Answer::Skip;
+            start_title_with(&ui, &key, &name, Some((skip, String::new())));
+            return;
+        }
+        if let Ok((_, _, _, Some(question))) = &status {
+            cloud_saves_ui::ask(&ui, &key, &name, question.clone(), true);
+            return;
+        }
         if suspend_ui::still_there(&ui, &key, &name, said) {
             return;
         }
         match status {
             Ok((Ok(status), ..)) if status.success() => {}
             // No crash of the game's.
-            Ok((Ok(_), _, Some(text))) => suspend_ui::tell(&ui, &text),
+            Ok((Ok(_), _, Some(text), _)) => suspend_ui::tell(&ui, &text),
             // Asked to stop, and it did: the exit status says how it was
             // ended, not that anything went wrong.
             Ok((Ok(_), ..)) if stopped => {
                 ui.toasts.add_toast(toast(format!("{name} closed")));
             }
-            Ok((Ok(status), reason, _)) => {
+            Ok((Ok(status), reason, ..)) => {
                 if reason.as_deref().is_some_and(model::is_licence_refusal) {
                     ui.model.borrow_mut().refused.insert(key.clone());
                     render(&ui);
@@ -5302,19 +5366,29 @@ fn confirm_stop_title(ui: &Ui, product_id: &str, name: &str) {
         return;
     }
     let force = launch.asked.is_some();
+    let uploads = cloud_saves_ui::is_uploading(ui, &key);
+    let heading = match (uploads, force) {
+        (true, _) => "Stop uploading?".to_string(),
+        (_, true) => format!("Force stop {name}?"),
+        (_, false) => format!("Stop {name}?"),
+    };
     let dialog = adw::AlertDialog::new(
-        Some(&format!(
-            "{} {name}?",
-            if force { "Force stop" } else { "Stop" }
-        )),
-        Some(if force {
+        Some(&heading),
+        Some(if uploads {
+            "The game has closed. Its save is on this PC, and is uploaded the next time."
+        } else if force {
             "The game has not closed yet. Force stopping can lose unsaved progress."
         } else {
             "Unsaved progress may be lost. Ferestre will ask the game to close before ending it."
         }),
     );
     dialog.add_response("cancel", "Cancel");
-    dialog.add_response("stop", if force { "Force Stop" } else { "Stop Game" });
+    let stop = match (uploads, force) {
+        (true, _) => "Stop Uploading",
+        (_, true) => "Force Stop",
+        (_, false) => "Stop Game",
+    };
+    dialog.add_response("stop", stop);
     dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -5482,7 +5556,9 @@ fn ask_title_to_close(ui: &Ui, key: &str, pgid: u32, name: &str) {
         )));
         let remaining = stop::CLOSE_WAIT.saturating_sub(asked_at.elapsed());
         glib::timeout_add_local_once(remaining, move || {
-            if still_asking(&ui, &key, pgid, asked_at) {
+            // One that has closed may still upload its save.
+            let is_over = cloud_saves_ui::is_uploading(&ui, &key);
+            if still_asking(&ui, &key, pgid, asked_at) && !is_over {
                 end_title(&ui, &key, pgid, &name);
             }
         });
