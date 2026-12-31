@@ -1,6 +1,6 @@
 # Ferestre 0.2.0
 
-Pairs with runtime 11.0.TODO.1. It keeps the controller and the mouse from the game while the in-game bar is open. A game or a default that you set to a certain runtime stays on that one: choose the new one there, or **Automatic**.
+Pairs with runtime 11.0.20261231.1. It keeps the controller and the mouse from the game while the in-game bar is open. A game or a default that you set to a certain runtime stays on that one: choose the new one there, or **Automatic**.
 
 Ferestre now goes with you into the game: a bar that opens over it, and your Xbox friends and chats, in the window and in the bar. You can also put a game aside, play another and go on later. The bar is experimental, and it is on: **Settings → In-game bar (experimental)** turns it off. Putting games aside is experimental too, and off.
 
@@ -29,7 +29,7 @@ Like Quick Resume on an Xbox: a suspended game stands still, and **Resume** goes
 - **You are warned before a shutdown.** While a game is suspended, Ferestre holds up a shutdown, restart or sign-out and names the games, so that you can go back and save.
 - **A game that cannot go on is started again** from its last save, and you are told why.
 
-It needs KDE Plasma on Wayland. Games with anti-cheat cannot be suspended, nor can those that Steam or Epic starts, nor Minecraft Dungeons II, which ends itself after a pause of about a minute. More is in [Suspend games](SUSPEND-GAMES.md).
+It needs KDE Plasma on Wayland. Games with anti-cheat cannot be suspended, nor can those that Steam or Epic starts, nor Minecraft Dungeons II and Age of Empires II: Definitive Edition, which end themselves after a pause of a minute or less. More is in [Suspend games](SUSPEND-GAMES.md).
 
 ### Suspended games after a restart (experimental, off)
 
@@ -44,7 +44,7 @@ No real game has been over a restart in our tests yet, only test programs of our
 
 ## Age of Empires II: Definitive Edition
 
-- **Age of Empires II: Definitive Edition starts and plays** against the computer. It said "Tampering detected" before, with most of the menu grey. Long matches, campaigns and online play were not checked. To host a game in your own network, your firewall has to let in UDP 9999 and TCP 27012 and 27212; that others can join was not tried. It was played with a test build that has the same repair, not yet with the released runtime.
+- **Age of Empires II: Definitive Edition starts and plays** against the computer. It said "Tampering detected" before, with most of the menu grey. Long matches, campaigns and online play were not checked. To host a game in your own network, your firewall has to let in UDP 9999 and TCP 27012 and 27212; that others can join was not tried. It was played with a test build that has the same repair; with this runtime it was started to its full menu, signed in. It cannot be suspended.
 
 ## Friends and chats
 
@@ -71,7 +71,7 @@ Party actions and that page open in your browser, with a sign-in of its own. It 
 
 ## Fixes
 
-- **Xbox downloads no longer wait for the slowest part.** Up to eight parts are fetched at a time without a pause between groups. How much quicker that is depends on your connection; we have not measured it on a real download. Thanks to [@ExposedCat](https://github.com/ExposedCat).
+- **Xbox downloads no longer wait for the slowest part.** Up to eight parts are fetched at a time without a pause between groups. How much quicker that is depends on your connection; we have not compared it with 0.1.37. Thanks to [@ExposedCat](https://github.com/ExposedCat).
 - **An incomplete Microsoft sign-in is not saved over a good one.** It could leave an account that seemed signed in but could not download or renew its licences. Ferestre now asks Microsoft for the missing part, and says so if it does not come. Also by [@ExposedCat](https://github.com/ExposedCat).
 - **Stop closes Store games properly.** Many never heard that they should close, and were ended by force after 15 seconds. They now close by themselves and can save.
 - **View + Menu can be the bar's button without side effects.** Pressed together, they no longer open the navigation and a help window in Ferestre. That help is in Settings, under **Controller controls**.
@@ -104,6 +104,7 @@ The Xodus client's licence (GPL-3.0) and the address of its exact source are bes
 - Stop with Stardew Valley and Minecraft for Windows: each closed within a second.
 - Suspend with real games, off-screen on one PC with an AMD card and KDE Plasma's window manager, all on earlier builds. With compressed memory: Stardew Valley went on after up to an hour, and Minecraft for Windows after some minutes, in its menus. With the memory going to the disk: two other Windows games, suspended 12 times, nine of them to the disk, and resumed 10 times. None was lost.
 - A big Linux game was suspended on that PC with KDE Plasma. Its normal memory was cleared, 3.9 GB. Its graphics memory, about 20 GB, stayed: 12 GB on the card and 8 GB in the computer's memory. Test programs of ours had theirs moved to the disk and back.
+- With this runtime, off-screen on that PC: Stardew Valley, Minecraft for Windows, Minecraft Dungeons II and Age of Empires II: Definitive Edition start to their menus. The first two went on after pauses of 65 seconds. The first two also start with Ferestre 0.1.37 on it.
 - After a real restart of that PC, two test programs of ours, Direct3D 11 and 12, went on where they were, with every picture right. No real game has been tried.
 - The shutdown window on KDE Plasma and GNOME, and the taskbar icons on Plasma, in automated sessions with stand-in games.
 - Friends and chats against the client's own code, and three real messages between two accounts of ours. Each arrived once. That was before messages went out over a connection that stays open. It was not repeated with the final build.

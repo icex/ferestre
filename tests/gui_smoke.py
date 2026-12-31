@@ -1604,6 +1604,13 @@ print(":: done", flush=True)
         # Only recipe-backed games in this fixture's library have these
         # actions. Adding an unrelated support recipe must not add a row.
         recipe_titles = {"Minecraft for Windows", "Smoke Test Broken Game", "Forza Horizon 5"}
+        # The page before can name a game too, and the rows come after it.
+        wait_for(
+            frame,
+            lambda root: recipe_titles <= set(row_menus(root)),
+            "the menus of the library's rows",
+            time.monotonic() + TIMEOUT,
+        )
         offered = {name: row_menu_offers(app, frame, name) for name in list(row_menus(frame))}
         edit = [name for name, items in offered.items() if "Edit launch settings" in items]
         steam = [name for name, items in offered.items() if "Add to Steam" in items]
