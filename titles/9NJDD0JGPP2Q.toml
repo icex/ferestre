@@ -16,6 +16,9 @@ package-identity = "Microsoft.MSPhoenix"
 
 [launch]
 executable = 'Game\AoE2DE.exe'
+# In its menu it went on after pauses of 5 seconds, and ended itself about 2
+# seconds after each pause of 30 or 65 seconds, on two runtimes (2026-12-31).
+suspend-problem = "Age of Empires II: Definitive Edition ends itself when it goes on after more than some seconds, so it cannot be suspended."
 
 [runtime]
 requires = [

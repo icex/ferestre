@@ -657,7 +657,8 @@ The button is grey then, and says why.
   it in the game's folder and eight folders deep; one that it does not know is
   not found.
 - Minecraft Dungeons II, which ends itself when it goes on after more than about
-  a minute.
+  a minute, and Age of Empires II: Definitive Edition, which does so after less
+  than half a minute.
 - Games that Steam or Epic starts, or that run with Steam's overlay.
 - Games that run in a separate view of their files, such as Halo Infinite.
 - Everything outside of KDE Plasma on Wayland, but for games that are [kept over a
