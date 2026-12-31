@@ -262,6 +262,10 @@ The bar is experimental and may not work over every game. To do without it, turn
 
 Turn on **Settings → Suspend games (experimental)** and start the game. **Suspend**, in its card's **More actions** or in the in-game bar, then puts it aside where it is, and **Resume** goes on there. Choosing another game suspends the one that runs, without a question. It is like Quick Resume on an Xbox, but a suspended game is lost at a restart, shutdown or sign-out. You are warned before that, but save first. You can close Ferestre and keep the game suspended. For now it needs KDE Plasma on Wayland, and games with anti-cheat cannot be suspended. See [Suspend games](docs/SUSPEND-GAMES.md).
 
+### Sync saves with Xbox
+
+**Settings → Sync saves with Xbox (experimental)** downloads your saves before a game starts and uploads them after it ends. It is off, and has only been tested against a stand-in for Xbox's service, never with a real account. If two different saves exist, Ferestre asks and keeps a copy of the other. See [Xbox cloud saves](docs/CLOUD-SAVES.md).
+
 ### Update Ferestre and its runtime
 
 Open **Settings → Check for Updates**, then use the **Update** banner. Downloads are signature-checked; a writable AppImage is replaced with a backup kept for recovery. New runtimes install alongside previous versions, and a restart waits for current work to finish.
@@ -363,6 +367,7 @@ Use `ferestre --help` for all commands. `run` refuses to start a game that is al
 | [Accounts](docs/ACCOUNTS.md) | Sign-in, Store/Player selection, saves and sign-out |
 | [Suspend games](docs/SUSPEND-GAMES.md) | Experimental, off by default: putting a game aside and going on later, what is lost and which games cannot |
 | [In-game bar](docs/IN-GAME-BAR.md) | Experimental: opening the bar over a game, its controls, Xbox chats, Discord and calls, and where it works |
+| [Xbox cloud saves](docs/CLOUD-SAVES.md) | Experimental, off by default: what is synced and when, the questions, backups, and what is not known yet |
 | [Online presence](docs/PRESENCE.md) | What Xbox friends see while you play |
 | [Neural rendering](docs/NEURAL-RENDERING.md) | Experimental DLSS 5 neural rendering on RX 9000 cards, per game |
 | [Pinned source forks](docs/SOURCES.md) | Component repositories, commits and source verification |

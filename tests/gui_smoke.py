@@ -529,7 +529,8 @@ def toggle_row_menu(app, frame, title, want_open):
     raise Failure(f"timed out waiting for {title}'s menu to " + ("open" if want_open else "close"))
 
 
-MENU_ITEMS = {"Launch", "Game details", "Move location", "Remove from library", "Add to Steam", "Edit launch settings", "Delete"}
+MENU_ITEMS = {"Launch", "Game details", "Move location", "Remove from library", "Add to Steam", "Edit launch settings", "Delete",
+              "Sync saves", "Stop syncing saves"}
 
 
 def row_menu_offers(app, frame, title):

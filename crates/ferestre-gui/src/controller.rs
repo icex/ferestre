@@ -477,6 +477,10 @@ fn move_surface(root: &gtk::Widget, focus: Option<gtk::Widget>, action: Action) 
         .iter()
         .position(|w| *w == focus || focus.is_ancestor(w) || w.is_ancestor(&focus))
     else {
+        // The text of a question that has no answer to start from.
+        if let Some(first) = controls.first() {
+            first.grab_focus();
+        }
         return;
     };
     let bounds: Option<Vec<Rect>> = controls

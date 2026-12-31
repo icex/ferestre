@@ -99,6 +99,17 @@ pub(super) fn has_session() -> bool {
         .is_ok_and(|answer| is_active(&String::from_utf8_lossy(&answer.stdout)))
 }
 
+/// Whether the login's systemd, or that of the computer, is on its way out.
+pub(super) fn is_stopping() -> bool {
+    [&["--user", "is-system-running"][..], &["is-system-running"]]
+        .into_iter()
+        .any(|args| {
+            // It ends with an error for all but "running".
+            crate::deadline::output(Command::new("systemctl").args(args), MANAGER_ANSWER)
+                .is_ok_and(|answer| answer.stdout.trim_ascii() == b"stopping")
+        })
+}
+
 /// With a job, an active unit waits to be stopped.
 fn is_active(shown: &str) -> bool {
     let has_job = |line: &str| !matches!(line.strip_prefix("Job="), None | Some("" | "0"));

@@ -2438,6 +2438,18 @@ pub enum Ended {
     NotYet,
 }
 
+/// Whether the login's systemd has a desktop session now.
+pub fn has_desktop_session() -> bool {
+    cgroup::has_session()
+}
+
+/// Whether the login or the computer is about to end. What only saves time later
+/// is not to hold that up. `had_desktop` is what [`has_desktop_session`] said
+/// earlier: some desktops never begin one there.
+pub fn is_login_ending(had_desktop: bool) -> bool {
+    had_desktop && !cgroup::has_session() || cgroup::is_stopping()
+}
+
 /// What to say when the suspended games `held` leave only `free` bytes for
 /// `next`.
 pub fn tight_text(held: &[Game], free: u64, next: &str) -> String {

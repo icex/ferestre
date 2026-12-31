@@ -112,6 +112,7 @@ pub(super) fn refresh(ui: &Ui, probe: bool) {
             state.server = Server::Unknown;
             state.asked = None;
             drop(state);
+            cloud_saves_ui::set_player(ui, None);
             update(ui);
             return;
         }
@@ -131,9 +132,12 @@ pub(super) fn refresh(ui: &Ui, probe: bool) {
     glib::spawn_future_local(async move {
         let expected = roles.clone();
         let answer = gio::spawn_blocking(move || {
+            let mut saves = None;
             let (availability, player) = match known {
                 Some(player) => (Availability::Ready, Some(player)),
-                None => match accounts::fetch(&client) {
+                None => match accounts::fetch(&client).inspect(|profiles| {
+                    saves = Some(cloud_saves_ui::Player::of(profiles, roles.as_ref()));
+                }) {
                     Ok(profiles) if presence::supported(&profiles) => {
                         match presence::player(&profiles, roles.as_ref()) {
                             Some(p) if p.signed_in => (Availability::Ready, Some(p.id.clone())),
@@ -155,7 +159,7 @@ pub(super) fn refresh(ui: &Ui, probe: bool) {
                     .map_or(Server::Failed, Server::Known),
                 _ => Server::Unknown,
             };
-            (availability, player, server)
+            (availability, player, server, saves)
         })
         .await;
         let owed = {
@@ -173,11 +177,15 @@ pub(super) fn refresh(ui: &Ui, probe: bool) {
             return;
         }
         if ui.model.borrow().account.is_none() {
+            cloud_saves_ui::set_player(&ui, None);
             return;
         }
-        let Ok((availability, player, server)) = answer else {
+        let Ok((availability, player, server, saves)) = answer else {
             return;
         };
+        if let Some(player) = saves {
+            cloud_saves_ui::set_player(&ui, player);
+        }
         {
             let mut state = ui.presence.borrow_mut();
             state.sharing = player

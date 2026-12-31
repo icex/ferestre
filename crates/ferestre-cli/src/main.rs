@@ -23,6 +23,7 @@
 
 mod bar;
 mod cancel;
+mod cloud_saves;
 mod desktop;
 mod launch_log;
 mod presence;
@@ -43,6 +44,7 @@ use ferestre_core::autofix;
 use ferestre_core::capability;
 use ferestre_core::catalog;
 use ferestre_core::closing::Asking;
+use ferestre_core::cloud_saves::sync::Answer;
 use ferestre_core::detached;
 use ferestre_core::http;
 use ferestre_core::install;
@@ -153,7 +155,8 @@ enum Cmd {
     #[command(
         after_help = "Exit status: the title's own, once it has started. Before that: \
         1 a failure, 2 a usage error, 3 a refused runtime downgrade, 4 the title is already \
-        running or starting in its prefix. A title that exits 1 to 4 itself looks the same."
+        running or starting in its prefix, 6 a question about its saves for Ferestre's window. A \
+        title that exits with one of these itself looks the same."
     )]
     Run {
         /// Product id or slug, as `ferestre titles` lists them.
@@ -170,6 +173,8 @@ enum Cmd {
         /// Input controller layout, which works without it.
         #[arg(long)]
         steam: bool,
+        #[command(flatten)]
+        saves: cloud_saves::Answered,
         /// Arguments for a local game, after its recipe's own. A Store title
         /// takes none.
         #[arg(last = true, value_name = "ARG")]
@@ -308,6 +313,13 @@ enum Cmd {
         /// Ferestre, and a folder is where to write.
         #[arg(value_name = "ram|disk|default|FOLDER")]
         to: Option<String>,
+    },
+
+    /// A game's saves and the Xbox cloud: look at them, sync them, and bring back
+    /// an earlier one. Experimental, and off until `ferestre saves mode sync`.
+    Saves {
+        #[command(subcommand)]
+        command: cloud_saves::SavesCmd,
     },
 
     /// Open Wine's settings (winecfg) for a game's Wine prefix, with the game's
@@ -564,8 +576,17 @@ fn dispatch(cli: &Cli) -> Result<ExitCode> {
             dry_run,
             force,
             steam,
+            saves,
             args,
-        } => cmd_run(cli, title, *dry_run, *force, *steam, args),
+        } => {
+            let request = LaunchRequest {
+                dry_run: *dry_run,
+                force: *force,
+                steam: *steam,
+            };
+            cmd_run(cli, title, request, saves, args)
+        }
+        Cmd::Saves { command } => cloud_saves::cmd(cli, command),
         Cmd::Install { product_id, dir } => cmd_install(cli, product_id, dir.as_deref()),
         Cmd::Move {
             product_id,
@@ -1513,19 +1534,14 @@ fn update_state(result: &Value) -> &'static str {
 fn cmd_run(
     cli: &Cli,
     title: &str,
-    dry_run: bool,
-    force: bool,
-    steam: bool,
+    request: LaunchRequest,
+    saves: &cloud_saves::Answered,
     args: &[String],
 ) -> Result<ExitCode> {
+    let answer = saves.parse()?;
     let paths = Paths::from_env()?;
-    let request = LaunchRequest {
-        dry_run,
-        force,
-        steam,
-    };
     suspend::take_told();
-    run_title(cli, &paths, title, request, args)
+    run_title(cli, &paths, title, request, answer, args)
         // Everything that was held for the game has been let go of by now.
         .or_else(suspend::start_again)
 }
@@ -1536,6 +1552,7 @@ fn run_title(
     paths: &Paths,
     title: &str,
     request: LaunchRequest,
+    saves_answer: Option<(Answer, String)>,
     args: &[String],
 ) -> Result<ExitCode> {
     if !args.is_empty() {
@@ -1602,6 +1619,7 @@ fn run_title(
             prepared = prepare_launch(cli, paths, title, request)?;
         }
     }
+    prepared.saves_answer = saves_answer;
     launch_prepared(paths, prepared, request.force)
 }
 
@@ -1855,6 +1873,8 @@ struct PreparedLaunch {
     roles: Option<accounts::Selection>,
     profiles: Option<accounts::Profiles>,
     related: Vec<ferestre_core::related::Package>,
+    /// What the player answered to a question about the saves.
+    saves_answer: Option<(Answer, String)>,
 }
 
 /// Everything a launch decides before it starts anything: the recipe, the
@@ -2139,6 +2159,7 @@ fn prepare_launch(
         roles,
         profiles,
         related,
+        saves_answer: None,
     })
 }
 
@@ -2165,6 +2186,7 @@ fn launch_prepared_with(
         roles,
         mut profiles,
         related,
+        saves_answer,
     } = prepared;
     // Held while the title runs: an install, update or removal of it waits
     // for this, and this does not start while one of those is under way.
@@ -2326,6 +2348,27 @@ fn launch_prepared_with(
     // From here on a signal must not end this process outright: it holds a
     // claim on the service, released only by finishing.
     let forwarding = Forwarding::install()?;
+    // Nothing runs in the prefix yet. Not for a game that comes back: it goes on
+    // with the files that it has open.
+    let launching = cloud_saves::Launching {
+        paths,
+        recipe: &recipe,
+        dirs: &dirs,
+        plan: &plan,
+        game_dir: &game_dir,
+        prefix: &prefix,
+        roles: roles.as_ref(),
+    };
+    let mut saves = match local {
+        true => None,
+        false => cloud_saves::Launch::of(&launching, &mut profiles),
+    };
+    if let Some(saves) = saves.as_mut().filter(|_| back.is_none()) {
+        let is_stopped = || forwarding.received().is_some();
+        if let Some(code) = saves.before(saves_answer, &is_stopped) {
+            return Ok(code);
+        }
+    }
     let stops = PrefixSession::for_runtime(&runtime.path, &prefix, &recipe.launch.executable);
     let stops = Arc::new(stops);
     forwarding.set_session(Some(Arc::clone(&stops)));
@@ -2346,7 +2389,7 @@ fn launch_prepared_with(
     // Player. Without roles the client's default account is the Player, and
     // only the profile listing says which one that is. A client that cannot
     // answer goes without, quietly.
-    if !local && roles.is_none() {
+    if !local && roles.is_none() && profiles.is_none() {
         profiles = accounts::fetch(&dirs.xodus_cli()).ok();
     }
     // Dropped when this returns, once the title has exited: the runner then
@@ -2433,7 +2476,7 @@ fn launch_prepared_with(
         });
     }
     // Dropped when this returns: the game's entry for the taskbar is put away.
-    let _taskbar = ferestre_core::taskbar::begin(&mut plan, paths, &recipe);
+    let taskbar = ferestre_core::taskbar::begin(&mut plan, paths, &recipe);
     let mut command = plan.to_command_with(session.is_file().then_some(session.as_path()));
     if let Some(cpus) = cpus {
         use std::os::unix::process::CommandExt;
@@ -2471,6 +2514,13 @@ fn launch_prepared_with(
         None => Ok(()),
     };
     let how = suspendable.map(|launch| launch.finish(has_crashed, is_stopped));
+    if let Some(saves) = saves.filter(|_| code.is_ok() && cloud_saves::is_over(how.as_ref())) {
+        // The game is over for everybody else.
+        drop((presence, bar, taskbar));
+        // One signal may have ended the game. Another one is to end this.
+        let signals = forwarding.signals();
+        saves.after(&|| forwarding.signals() != signals);
+    }
     came_back?;
     suspend::told(how, &recipe.title.name, code?)
 }
@@ -5318,6 +5368,11 @@ impl Forwarding {
             0
         };
         Some(if last != 0 { last } else { caught }).filter(|s| *s != 0)
+    }
+
+    /// How many signals were caught.
+    fn signals(&self) -> u32 {
+        self.shared.lock().signals
     }
 
     /// The Wine session a signal should end, once there is one.
@@ -9787,6 +9842,7 @@ summary = "Added by hand"
                 &paths,
                 title,
                 LaunchRequest::default(),
+                None,
                 &["-x".into()],
             )
             .unwrap_err();
@@ -11040,7 +11096,7 @@ fi
             ..LaunchRequest::default()
         };
         assert_eq!(
-            code(run_title(&cli(), &paths, "testgame", dry_run, &[]).unwrap()),
+            code(run_title(&cli(), &paths, "testgame", dry_run, None, &[]).unwrap()),
             code(ExitCode::SUCCESS)
         );
         assert_eq!(listing(&dir), before, "a dry run writes nothing");

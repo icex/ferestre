@@ -15,6 +15,8 @@
     {"name": "sidebar-narrow", "script": "tests/gui_sidebar.py", "args": ["--narrow"], "screen": "800x720", "weight": 5},
     {"name": "accounts", "script": "tests/gui_accounts.py", "screen": "1280x900", "weight": 29},
     {"name": "presence", "script": "tests/gui_presence.py", "screen": "1280x900", "weight": 28},
+    {"name": "cloud-saves", "script": "tests/gui_cloud_saves.py", "screen": "1280x900", "weight": 60},
+    {"name": "cloud-saves-controller", "script": "tests/gui_cloud_saves.py", "args": ["--controller"], "screen": "800x720", "weight": 45},
     {"name": "updater", "script": "tests/gui_updater.py", "screen": "1280x900", "weight": 75},
     {"name": "artwork-fullscreen", "script": "tests/gui_artwork.py", "args": ["--fullscreen"], "screen": "1280x720", "weight": 11},
     {"name": "controller", "script": "tests/gui_controller.py", "screen": "1280x900", "weight": 8},

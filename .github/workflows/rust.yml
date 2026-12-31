@@ -60,6 +60,7 @@ on:
       - 'tests/gui_smoke.py'
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
+      - 'tests/gui_cloud_saves.py'
       - 'tests/gui_in_game_bar.py'
       - 'tests/gui_suspend_place.py'
       - 'tests/gui_friends.py'
@@ -126,6 +127,8 @@ on:
       - 'tests/test_launch_gdk.py'
       - 'tests/test_run_already_running.py'
       - 'tests/test_bar_launch.py'
+      - 'tests/test_cloud_saves.py'
+      - 'tests/cloud_saves_fixture.py'
       - 'tests/test_bar_trigger.py'
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
@@ -155,6 +158,7 @@ on:
       - 'tests/gui_smoke.py'
       - 'tests/gui_accounts.py'
       - 'tests/gui_presence.py'
+      - 'tests/gui_cloud_saves.py'
       - 'tests/gui_in_game_bar.py'
       - 'tests/gui_suspend_place.py'
       - 'tests/gui_friends.py'
@@ -221,6 +225,8 @@ on:
       - 'tests/test_launch_gdk.py'
       - 'tests/test_run_already_running.py'
       - 'tests/test_bar_launch.py'
+      - 'tests/test_cloud_saves.py'
+      - 'tests/cloud_saves_fixture.py'
       - 'tests/test_bar_trigger.py'
       - 'tests/test_keep_awake_watch.py'
       - 'tests/test_install_xodus_proton.py'
@@ -392,6 +398,7 @@ jobs:
           python3 tests/test_launch_gdk.py
           python3 tests/test_run_already_running.py
           python3 tests/test_bar_launch.py
+          python3 tests/test_cloud_saves.py
           cargo build --locked -p ferestre-trigger --example bar_stand_in
           python3 tests/test_bar_trigger.py
           python3 tests/test_keep_awake_watch.py

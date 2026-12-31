@@ -137,6 +137,8 @@ scripts/launch-exp33.sh
   `%LOCALAPPDATA%\Packages\KeplerInteractive.Expedition33_ymj30pw7xe604\SystemAppData\wgs`
   to the same path inside the prefix:
   `exp33-proton/pfx/drive_c/users/steamuser/AppData/Local/Packages/KeplerInteractive.Expedition33_ymj30pw7xe604/SystemAppData/wgs`.
+  [Xbox cloud saves](CLOUD-SAVES.md) are meant to do this by themselves, but are
+  experimental and off.
   Existing save folders are found by their SCID suffix whatever XUID prefix they
   carry; set `XGR_XUID=<the 16-hex prefix of your Windows save folders>` so new
   saves are named identically and can be copied back.
@@ -241,8 +243,9 @@ The launch inherits its package manifest into child processes.
 
 Campaign, Academy and multiplayer have live confirmation, as does local saving.
 The earlier intermittent offline display was reported resolved by the player on
-2026-11-24; it was not retested. Cloud saves and purchases are not
-qualified. A Store/Xbox account mismatch dialog can be dismissed to play.
+2026-11-24; it was not retested. [Xbox cloud
+saves](CLOUD-SAVES.md) and purchases are not qualified. A Store/Xbox account
+mismatch dialog can be dismissed to play.
 Remove an older personal Halo recipe override, or update it to match the shipped
 recipe, since personal overrides take precedence (see Troubleshooting).
 
@@ -251,8 +254,9 @@ recipe, since personal overrides take precedence (see Troubleshooting).
 Use the shipped `9P5786PJB9RP.toml` recipe and matching updated runtime/service.
 Complete the Squid Coast tutorial before evaluating campaign progress after a
 restart: the user confirmed saving after tutorial completion. Mid-tutorial
-restarts alone did not establish a save failure. Cloud sync and multiplayer
-remain unqualified. Accept the bundled Visual C++ installer on a fresh prefix.
+restarts alone did not establish a save failure. [Cloud
+sync](CLOUD-SAVES.md) and multiplayer remain unqualified. Accept the bundled
+Visual C++ installer on a fresh prefix.
 
 ### Goat Simulator 3 — **playable, player-confirmed offline and online**
 
@@ -291,7 +295,8 @@ turns that off. Launching without the launcher needs the variable set by hand.
 [Autodetection](AUTODETECTION.md) has the exact order.
 
 The player confirmed it playable; an isolated run also reached the catalogue
-and streamed Tennis. Cloud save synchronization, save restoration and broad
+and streamed Tennis. [Cloud save
+synchronization](CLOUD-SAVES.md), save restoration and broad
 game/controller coverage are not separately qualified.
 
 ## 5. Troubleshooting (every error we actually hit, and its fix)
