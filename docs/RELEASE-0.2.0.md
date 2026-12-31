@@ -1,6 +1,6 @@
 # Ferestre 0.2.0
 
-Pairs with runtime 11.0.TODO.1. It keeps the controller and the mouse from the game while the in-game bar is open. A game or a default that you set to a certain runtime stays on that one: choose the new one there, or **Automatic**.
+Pairs with runtime 11.0.20261231.1. It keeps the controller and the mouse from the game while the in-game bar is open. A game or a default that you set to a certain runtime stays on that one: choose the new one there, or **Automatic**.
 
 Ferestre now goes with you into the game: a bar that opens over it, and your Xbox friends and chats, in the window and in the bar. You can also put a game aside, play another and go on later. The bar is experimental, and it is on: **Settings → In-game bar (experimental)** turns it off. Putting games aside is experimental too, and off.
 
