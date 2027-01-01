@@ -166,7 +166,7 @@
     },
     "wine": {
       "repository": "https://github.com/icex/wine.git",
-      "commit": "d566ae46600c7686d902d4568a5094327a150186",
+      "commit": "c5da453dc925e1fab98f3c5e9b5820d958bbfe4a",
       "upstream": "https://github.com/xodus-gaming/wine.git",
       "upstream_commit": "b1dd32734a34472a28eb5be9922df06e07ac0834",
       "modified_paths": [
@@ -329,6 +329,7 @@
         "libs/nghttp2/nghttp2_version.c",
         "libs/nghttp2/sfparse.c",
         "libs/nghttp2/sfparse.h",
+        "loader/wine.inf.in",
         "tools/bar-input-test/README.md",
         "tools/bar-input-test/filter_test.c",
         "tools/bar-input-test/padtest.c",
@@ -343,7 +344,7 @@
     },
     "proton": {
       "repository": "https://github.com/icex/Proton-UWP.git",
-      "commit": "66b13c4f41b1e6f55811348a6331e543411f24cb",
+      "commit": "f2cc44140437abf579af8d6d7388868733e0a9cb",
       "upstream": "https://github.com/xodus-gaming/Proton.git",
       "upstream_commit": "7c0b435495814349735c913fde78da906aecea52",
       "modified_paths": [
